@@ -385,7 +385,7 @@ V036_H_T01_B_HEAD_REF = "feature/594-release-preparation"
 V036_H_T01_B_TAG_SHA = "3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de"
 V036_H_T01_B_PROPOSAL_SHA = "15238f4659111cbdc3a51a66ef3ad0a454d08d8d"
 V036_H_T01_B_NOTES_BLOB = "651178526e3e64c506ecaf293771653238e51a92"
-V036_H_T01_B_WORKFLOW_BLOB = "1cc20d32af3c2f3f606bf376c73a1426406224d0"
+V036_H_T01_B_WORKFLOW_BLOB = "438c3e7f61b0e3f99d3668c0896b20bc931bacdc"
 V036_H_T01_B_NOTES_NAME = "docs/releases/v0.3.6.0.md"
 V036_H_T01_B_GATE_SCRIPT = ".github/scripts/release_correction.py"
 V036_H_T01_B_GATE_WORKFLOW = ".github/workflows/git-flow-policy.yml"
@@ -743,6 +743,55 @@ def _test_v036_h_t01_b_validator():
             failures += 1
         else:
             print(f"ok: V036 H-T01=B {label}")
+    return failures, tested
+
+
+def _test_v036_h_t01_b_workflow_binding() -> tuple[int, int]:
+    """Keep the reviewed validator live in the PR gate and pin the exact workflow blob."""
+    failures = 0
+    tested = 0
+    root = Path(__file__).resolve().parents[2]
+    workflow_path = root / V036_H_T01_B_GATE_WORKFLOW
+    try:
+        workflow = workflow_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"FAIL V036 H-T01=B workflow binding: cannot read workflow: {exc}")
+        return 1, 1
+
+    checks = (
+        ("imports the H-T01=B validator",
+         "from release_correction import V036_H_T01_B_BASE_SHA, validate_v036_h_t01_b" in workflow),
+        ("dispatches only the exact release base and preparation branch",
+         "elif (actual_base == V036_H_T01_B_BASE_SHA" in workflow
+         and 'and head == "feature/594-release-preparation")' in workflow
+         and "stage = validate_v036_h_t01_b(" in workflow),
+        ("passes both base and head CMake plus exact refs",
+         "base_cmake=old_cmake, head_cmake=new_cmake" in workflow
+         and "actual_base_sha=actual_base, head_ref=head" in workflow),
+    )
+    for label, passed in checks:
+        tested += 1
+        if passed:
+            print(f"ok: V036 H-T01=B workflow {label}")
+        else:
+            print(f"FAIL V036 H-T01=B workflow {label}")
+            failures += 1
+
+    tested += 1
+    try:
+        actual_blob = _run(root, "git", "rev-parse",
+                           f"HEAD:{V036_H_T01_B_GATE_WORKFLOW}").decode("ascii").strip()
+    except subprocess.CalledProcessError as exc:
+        actual_blob = ""
+        print(f"FAIL V036 H-T01=B workflow blob pin: git lookup failed: {exc}")
+        failures += 1
+    else:
+        if actual_blob == V036_H_T01_B_WORKFLOW_BLOB:
+            print("ok: V036 H-T01=B workflow blob pin")
+        else:
+            print("FAIL V036 H-T01=B workflow blob pin: "
+                  f"expected {V036_H_T01_B_WORKFLOW_BLOB}, found {actual_blob}")
+            failures += 1
     return failures, tested
 
 
@@ -1206,6 +1255,10 @@ def self_test() -> int:
     v036_h01b_failures, v036_h01b_cases = _test_v036_h_t01_b_validator()
     failures += v036_h01b_failures
     cases += v036_h01b_cases
+
+    workflow_failures, workflow_cases = _test_v036_h_t01_b_workflow_binding()
+    failures += workflow_failures
+    cases += workflow_cases
 
     if failures:
         print(f"release-correction self test: {failures} of {cases} case(s) failed")
