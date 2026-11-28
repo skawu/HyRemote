@@ -376,6 +376,376 @@ def validate_v036_lineage(*, git, version, notes_name, base_notes, head_notes,
     return "v036-exact-maintenance-lineage"
 
 
+
+# #594 / H-T01=B: exact selective candidate from the current release head.
+# This is deliberately separate from the older D/A lineage and generic full-develop correction.
+V036_H_T01_B_BASE_SHA = "650a5b10edd628201985291b2356c0a8954c745f"
+V036_H_T01_B_SOURCE_SHA = "e60f8812f4ffde377085ba2015037992b53ab421"
+V036_H_T01_B_HEAD_REF = "feature/594-release-preparation"
+V036_H_T01_B_TAG_SHA = "3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de"
+V036_H_T01_B_PROPOSAL_SHA = "15238f4659111cbdc3a51a66ef3ad0a454d08d8d"
+V036_H_T01_B_NOTES_BLOB = "077b2f4c8e1a3cf268f818fce8fc27917ff4f759"
+V036_H_T01_B_WORKFLOW_BLOB = "1cc20d32af3c2f3f606bf376c73a1426406224d0"
+V036_H_T01_B_NOTES_NAME = "docs/releases/v0.3.6.0.md"
+V036_H_T01_B_GATE_SCRIPT = ".github/scripts/release_correction.py"
+V036_H_T01_B_GATE_WORKFLOW = ".github/workflows/git-flow-policy.yml"
+V036_H_T01_B_SOURCE_FILES = frozenset(
+[
+    ".github/release/release-trains.json",
+    "AGENTS.md",
+    "docs/adr/0008-stage02-human-approved-architecture-decisions.md",
+    "docs/en/adr/0008-stage02-human-approved-architecture-decisions.md",
+    "docs/en/versioning.md",
+    "docs/internal/architecture-stage02-g6-decision-record-2026-11-04.md",
+    "docs/internal/architecture-stage02-g7-freeze-record-2026-11-04.md",
+    "docs/internal/architecture-v8-edge-view-impact-2026-11-04.md",
+    "docs/internal/hyremote-tool-plan.md",
+    "docs/internal/hyremote-tool-workbench-prd-2026-10-22.md",
+    "docs/internal/hyremote-watermark-i18n-storage-docker-rfc-2026-10-22.md",
+    "docs/internal/managed-edge-detail-01-module-contracts-2026-11-04.md",
+    "docs/internal/managed-edge-detail-02-protocol-session-2026-11-04.md",
+    "docs/internal/managed-edge-detail-03-threat-acceptance-2026-11-04.md",
+    "docs/internal/managed-edge-detail-04-wbs-and-gates-2026-11-04.md",
+    "docs/internal/managed-edge-detail-05-hmi-native-trust-2026-11-04.md",
+    "docs/internal/managed-edge-detail-06-view-ux-and-windows-service-candidates-2026-11-04.md",
+    "docs/internal/module-detail-d1-consistency-review-2026-11-05.md",
+    "docs/internal/module-detail-d1-device-protocols-2026-11-05.md",
+    "docs/internal/module-detail-d1-framework-boundaries-2026-11-05.md",
+    "docs/internal/module-detail-d2-hyremoteview-client-2026-11-05.md",
+    "docs/internal/module-detail-d3-managed-integration-2026-11-05.md",
+    "docs/internal/module-detail-d4-tool-delivery-quality-2026-11-05.md",
+    "docs/internal/module-detail-d5-unified-plan-human-decision-2026-11-05.md",
+    "docs/internal/module-detail-source-audit-v15-v8-2026-11-05.md",
+    "docs/internal/module-detail-w00-native-v8-delta01-approved-2026-11-05.md",
+    "docs/internal/module-detail-w00-native-v8-golden-vectors-design-2026-11-05.md",
+    "docs/internal/module-detail-w00-native-wire-contract-gaps-2026-11-05.md",
+    "docs/internal/module-detail-w00-native-wire-value-proposal-2026-11-05.md",
+    "docs/internal/module-detail-w00-v15-behavior-trace-2026-11-05.md",
+    "docs/internal/module-detail-w00-v15-table6-xp-coverage-2026-11-05.md",
+    "docs/internal/module-detail-w00-v8-architecture-contract-index-2026-11-05.md",
+    "docs/internal/owner-execution-brief-2026-10-21.md",
+    "docs/internal/product-v15-edge-view-amendment-2026-11-04.md",
+    "docs/internal/product-version-delivery-roadmap-2026-10-23.md",
+    "docs/internal/stage04-managed-edge-acceptance-dag-2026-11-04.md",
+    "docs/internal/stage04-managed-edge-module-design-2026-11-04.md",
+    "docs/internal/stage04-managed-edge-protocol-security-2026-11-04.md",
+    "docs/internal/stage05-managed-edge-control-idl-2026-11-04.md",
+    "docs/internal/stage05-managed-edge-implementation-dag-2026-11-04.md",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_contact_sheet.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_en_800_environment.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_en_800_integration.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_fix_contact_sheet.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_fix_environment_positive.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_fix_integration_mismatch.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_fix_version_sentinel.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_legacy_connected.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_legacy_deactivated.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_legacy_input.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_legacy_reconnected.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_zh_1366_connection.png",
+    "docs/internal/ux-evidence/hy_tool_dev_workbench_zh_1366_diagnostics.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_compact.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_contact_sheet.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_en_integration.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_environment_positive.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_integration_mismatch.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_integration_positive.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_zh_connection.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_zh_diagnostics.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_zh_environment.png",
+    "docs/internal/ux-evidence/hy_tool_workbench_visual_zh_integration.png",
+    "docs/internal/v15-v8-edge-document-plan-2026-11-04.md",
+    "docs/versioning.md",
+    "tests/TEST_CATALOG.md",
+    "tests/release-readiness/check_release_documentation_layout.cmake",
+    "tools/hyremote-tool/CMakeLists.txt",
+    "tools/hyremote-tool/HyToolWorkbench.qml",
+    "tools/hyremote-tool/hy_sdk_inspector.cpp",
+    "tools/hyremote-tool/hy_sdk_inspector.hpp",
+    "tools/hyremote-tool/hy_tool_workbench.cpp",
+    "tools/hyremote-tool/hy_tool_workbench.hpp",
+    "tools/hyremote-tool/main.cpp"
+]
+)
+V036_H_T01_B_BASE_BLOBS = {
+    "CMakeLists.txt": "94535d72778c8b14dcc8c5c51813e0724aa7fcc1",
+    ".github/release/release-trains.json": "ff936855886670be555140841e4e54d31cb1d530",
+    "docs/releases/v0.3.5.1.md": "ffc00d7b70c0bb657b9b7d022ee82b3fe140c9b8",
+    "docs/releases/v0.3.6.0.md": "46a560e4de98d9bd3b175bcebc0eb84f55304740",
+}
+
+
+def _git_blob_or_none(git, ref: str, path: str) -> str | None:
+    try:
+        return git("rev-parse", f"{ref}:{path}").decode("ascii").strip()
+    except subprocess.CalledProcessError:
+        return None
+
+
+def _validate_v036_selective_candidate(
+    *, git, version, notes_name, base_notes, head_notes, base_cmake, head_cmake,
+    actual_base_sha, head_ref, expected_version, expected_base_sha, expected_head_ref,
+    source_sha, tag_sha, proposal_sha, source_files, base_blobs, notes_blob,
+    workflow_blob, governance_ref=DEVELOP_REF,
+):
+    if version != expected_version or actual_base_sha != expected_base_sha:
+        raise SystemExit("V036 H-T01=B candidate denied: version/base")
+    if head_ref != expected_head_ref or notes_name != V036_H_T01_B_NOTES_NAME:
+        raise SystemExit("V036 H-T01=B candidate denied: branch/notes")
+    if not base_notes.startswith(CANDIDATE_MARKER) or not head_notes.startswith(CANDIDATE_MARKER):
+        raise SystemExit("V036 H-T01=B candidate denied: pending candidate notes")
+
+    base_version = PROJECT_VERSION.search(base_cmake)
+    if not base_version or base_version.group("version").decode("ascii") != version:
+        raise SystemExit("V036 H-T01=B candidate denied: base VERSION")
+
+    source_cmake = git("show", f"{source_sha}:CMakeLists.txt")
+    if head_cmake != versioned_cmake(source_cmake, version):
+        raise SystemExit("V036 H-T01=B candidate denied: candidate VERSION/CMake")
+
+    try:
+        git("cat-file", "-e", f"{source_sha}^{{commit}}")
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit("V036 H-T01=B candidate denied: missing reviewed source SHA") from exc
+
+    for path, expected_blob in base_blobs.items():
+        if _git_blob_or_none(git, actual_base_sha, path) != expected_blob:
+            raise SystemExit("V036 H-T01=B candidate denied: base lineage blob " + path)
+
+    if git("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0").strip():
+        raise SystemExit("V036 H-T01=B candidate denied: version already tagged")
+    peeled = git("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.1^{}").decode().split()
+    if peeled != [tag_sha, "refs/tags/v0.3.5.1^{}"]:
+        raise SystemExit("V036 H-T01=B candidate denied: V0.3.5.1 tag identity")
+
+    try:
+        git("merge-base", "--is-ancestor", tag_sha, actual_base_sha)
+        git("merge-base", "--is-ancestor", proposal_sha, actual_base_sha)
+        git("merge-base", "--is-ancestor", actual_base_sha, "HEAD")
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit("V036 H-T01=B candidate denied: missing release/tag ancestry") from exc
+
+    try:
+        git("merge-base", "--is-ancestor", source_sha, "HEAD")
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise SystemExit("V036 H-T01=B candidate denied: develop ancestry must not be imported")
+
+    parents = git("rev-list", "--parents", "-n", "1", "HEAD").decode("ascii").split()
+    if len(parents) != 2 or parents[1] != actual_base_sha:
+        raise SystemExit("V036 H-T01=B candidate denied: candidate must be one commit directly on release base")
+    if git("rev-list", "--count", f"{actual_base_sha}..HEAD").decode("ascii").strip() != "1":
+        raise SystemExit("V036 H-T01=B candidate denied: candidate must be one commit directly on release base")
+
+    expected_changed = set(source_files) | {
+        "CMakeLists.txt", notes_name, V036_H_T01_B_GATE_SCRIPT, V036_H_T01_B_GATE_WORKFLOW,
+    }
+    changed = set(git("diff", "--name-only", actual_base_sha, "HEAD").decode("utf-8").splitlines())
+    if changed != expected_changed:
+        raise SystemExit("V036 H-T01=B candidate denied: changed-file scope")
+
+    for path in sorted(source_files):
+        source_blob = _git_blob_or_none(git, source_sha, path)
+        head_blob = _git_blob_or_none(git, "HEAD", path)
+        if source_blob != head_blob:
+            raise SystemExit("V036 H-T01=B candidate denied: unreviewed source blob " + path)
+
+    if _git_blob_or_none(git, "HEAD", notes_name) != notes_blob:
+        raise SystemExit("V036 H-T01=B candidate denied: candidate notes blob")
+    if _git_blob_or_none(git, "HEAD", V036_H_T01_B_GATE_WORKFLOW) != workflow_blob:
+        raise SystemExit("V036 H-T01=B candidate denied: workflow blob")
+    if (_git_blob_or_none(git, "HEAD", V036_H_T01_B_GATE_SCRIPT)
+            != _git_blob_or_none(git, governance_ref, V036_H_T01_B_GATE_SCRIPT)):
+        raise SystemExit("V036 H-T01=B candidate denied: gate script blob")
+    return "v036-h-t01-b-exact-selective-candidate"
+
+
+def validate_v036_h_t01_b(*, git, version, notes_name, base_notes, head_notes,
+                          base_cmake, head_cmake, actual_base_sha, head_ref,
+                          governance_ref=DEVELOP_REF):
+    """Admit only the reviewed H-T01=B file surfaces on the current release lineage."""
+    return _validate_v036_selective_candidate(
+        git=git, version=version, notes_name=notes_name,
+        base_notes=base_notes, head_notes=head_notes,
+        base_cmake=base_cmake, head_cmake=head_cmake,
+        actual_base_sha=actual_base_sha, head_ref=head_ref,
+        expected_version="0.3.6.0", expected_base_sha=V036_H_T01_B_BASE_SHA,
+        expected_head_ref=V036_H_T01_B_HEAD_REF,
+        source_sha=V036_H_T01_B_SOURCE_SHA,
+        tag_sha=V036_H_T01_B_TAG_SHA,
+        proposal_sha=V036_H_T01_B_PROPOSAL_SHA,
+        source_files=V036_H_T01_B_SOURCE_FILES,
+        base_blobs=V036_H_T01_B_BASE_BLOBS,
+        notes_blob=V036_H_T01_B_NOTES_BLOB,
+        workflow_blob=V036_H_T01_B_WORKFLOW_BLOB,
+        governance_ref=governance_ref,
+    )
+
+
+def _test_v036_h_t01_b_validator():
+    failures = 0
+    faults = (
+        ("exact selective candidate", "none", None),
+        ("wrong version/base", "wrong-base", "version/base"),
+        ("wrong branch", "wrong-branch", "branch/notes"),
+        ("missing pending marker", "pending", "pending candidate notes"),
+        ("wrong base VERSION", "base-version", "base VERSION"),
+        ("wrong candidate CMake", "cmake", "candidate VERSION/CMake"),
+        ("missing source commit", "source-missing", "missing reviewed source SHA"),
+        ("wrong base lineage blob", "base-blob", "base lineage blob"),
+        ("published candidate tag", "tag", "already tagged"),
+        ("wrong maintenance tag", "old-tag", "V0.3.5.1 tag identity"),
+        ("missing ancestry", "ancestry", "missing release/tag ancestry"),
+        ("develop merge ancestry", "source-ancestor", "develop ancestry"),
+        ("multiple candidate commits", "multi-commit", "one commit directly on release base"),
+        ("merge commit candidate", "merge-parent", "one commit directly on release base"),
+        ("extra candidate file", "extra", "changed-file scope"),
+        ("missing candidate file", "missing", "changed-file scope"),
+        ("wrong source file blob", "source-blob", "unreviewed source blob"),
+        ("wrong pending notes blob", "notes-blob", "candidate notes blob"),
+        ("wrong workflow blob", "workflow-blob", "workflow blob"),
+        ("unreviewed gate script", "script-blob", "gate script blob"),
+    )
+    source_files = frozenset({"src/keep.cpp", "docs/new.md", "docs/old.md"})
+    deleted_files = {"docs/old.md"}
+    base_sha = "1" * 40
+    source_sha = "2" * 40
+    tag_sha = "3" * 40
+    proposal_sha = "4" * 40
+    governance_ref = "refs/remotes/origin/develop"
+    notes_name = V036_H_T01_B_NOTES_NAME
+    script_path = V036_H_T01_B_GATE_SCRIPT
+    workflow_path = V036_H_T01_B_GATE_WORKFLOW
+    notes_blob = "5" * 40
+    workflow_blob = "6" * 40
+    script_blob = "7" * 40
+    base_blobs = {
+        "CMakeLists.txt": "8" * 40,
+        ".github/release/release-trains.json": "9" * 40,
+        "docs/releases/v0.3.5.1.md": "a" * 40,
+        notes_name: "b" * 40,
+    }
+    source_cmake = b'project(HyRemote VERSION 0.0.0 DESCRIPTION "fixture" LANGUAGES C CXX)\n'
+    base_cmake = b'project(HyRemote VERSION 0.3.6.0 DESCRIPTION "fixture" LANGUAGES C CXX)\n'
+    head_cmake = versioned_cmake(source_cmake, "0.3.6.0")
+    base_notes = CANDIDATE_MARKER + "\nold pending notes\n"
+    head_notes = CANDIDATE_MARKER + "\nH-T01=B pending notes\n"
+    expected_changed = set(source_files) | {
+        "CMakeLists.txt", notes_name, script_path, workflow_path,
+    }
+
+    def fake_git_for(fault):
+        def git(*args):
+            if args[0] == "ls-remote":
+                if args[-1] == "refs/tags/v0.3.6.0":
+                    return b"tagged" if fault == "tag" else b""
+                if args[-1] == "refs/tags/v0.3.5.1^{}":
+                    tag = ("0" * 40) if fault == "old-tag" else tag_sha
+                    return f"{tag}\trefs/tags/v0.3.5.1^{{}}\n".encode()
+            if args[0] == "cat-file":
+                if fault == "source-missing":
+                    raise subprocess.CalledProcessError(1, args)
+                return b""
+            if args[0] == "merge-base":
+                if args[2] == source_sha and args[3] == "HEAD":
+                    if fault == "source-ancestor":
+                        return b""
+                    raise subprocess.CalledProcessError(1, args)
+                if fault == "ancestry" and args[2] in (tag_sha, proposal_sha, base_sha):
+                    raise subprocess.CalledProcessError(1, args)
+                return b""
+            if args[0] == "rev-list":
+                if args[1] == "--parents":
+                    return (f"{'f' * 40} {base_sha} {'e' * 40 if fault == 'merge-parent' else ''}").encode()
+                if args[1] == "--count":
+                    return b"2" if fault == "multi-commit" else b"1"
+            if args[0] == "diff":
+                files = set(expected_changed)
+                if fault == "extra":
+                    files.add("src/unapproved.cpp")
+                if fault == "missing":
+                    files.remove("src/keep.cpp")
+                return "\n".join(sorted(files)).encode()
+            if args[0] == "show" and args[1] == f"{source_sha}:CMakeLists.txt":
+                return source_cmake
+            if args[0] == "rev-parse":
+                ref, path = args[1].split(":", 1)
+                if ref == base_sha:
+                    value = base_blobs.get(path)
+                    if fault == "base-blob" and path == ".github/release/release-trains.json":
+                        value = "c" * 40
+                    if value is None:
+                        raise subprocess.CalledProcessError(1, args)
+                    return value.encode()
+                if ref == source_sha:
+                    if path in deleted_files:
+                        raise subprocess.CalledProcessError(1, args)
+                    if path in source_files:
+                        return ("d" * 40).encode()
+                    raise subprocess.CalledProcessError(1, args)
+                if ref == "HEAD":
+                    if path in deleted_files:
+                        raise subprocess.CalledProcessError(1, args)
+                    if path in source_files:
+                        value = "d" * 40
+                        if fault == "source-blob" and path == "src/keep.cpp":
+                            value = "e" * 40
+                        return value.encode()
+                    if path == notes_name:
+                        return (("c" * 40) if fault == "notes-blob" else notes_blob).encode()
+                    if path == workflow_path:
+                        return (("c" * 40) if fault == "workflow-blob" else workflow_blob).encode()
+                    if path == script_path:
+                        return (("c" * 40) if fault == "script-blob" else script_blob).encode()
+                    raise subprocess.CalledProcessError(1, args)
+                if ref == governance_ref and path == script_path:
+                    return script_blob.encode()
+                raise AssertionError("unexpected rev-parse query: " + repr(args))
+            raise AssertionError("unexpected Git query: " + repr(args))
+        return git
+
+    tested = 0
+    for label, fault, expected_error in faults:
+        tested += 1
+        actual_base = "0" * 40 if fault == "wrong-base" else base_sha
+        head_ref = "feature/594-wrong" if fault == "wrong-branch" else V036_H_T01_B_HEAD_REF
+        version = "0.3.5.1" if fault == "wrong-base" else "0.3.6.0"
+        test_head_notes = "not pending" if fault == "pending" else head_notes
+        test_base_cmake = (b'project(HyRemote VERSION 0.3.5.1 LANGUAGES CXX)\n'
+                           if fault == "base-version" else base_cmake)
+        test_head_cmake = b"wrong" if fault == "cmake" else head_cmake
+        try:
+            result = _validate_v036_selective_candidate(
+                git=fake_git_for(fault), version=version, notes_name=notes_name,
+                base_notes=base_notes, head_notes=test_head_notes,
+                base_cmake=test_base_cmake, head_cmake=test_head_cmake,
+                actual_base_sha=actual_base, head_ref=head_ref,
+                expected_version="0.3.6.0", expected_base_sha=base_sha,
+                expected_head_ref=V036_H_T01_B_HEAD_REF,
+                source_sha=source_sha, tag_sha=tag_sha, proposal_sha=proposal_sha,
+                source_files=source_files, base_blobs=base_blobs,
+                notes_blob=notes_blob, workflow_blob=workflow_blob,
+                governance_ref=governance_ref,
+            )
+            error = None
+        except SystemExit as exc:
+            result = None
+            error = str(exc)
+        if expected_error is None:
+            if error is not None or result != "v036-h-t01-b-exact-selective-candidate":
+                print(f"FAIL V036 H-T01=B {label}: {error or result}")
+                failures += 1
+            else:
+                print(f"ok: V036 H-T01=B {label}")
+        elif error is None or expected_error not in error:
+            print(f"FAIL V036 H-T01=B {label}: {error}")
+            failures += 1
+        else:
+            print(f"ok: V036 H-T01=B {label}")
+    return failures, tested
+
+
 def self_test() -> int:
     failures = 0
     cases = 0
@@ -832,6 +1202,10 @@ def self_test() -> int:
             failures += 1
         else:
             print(f"ok: V036 lineage {fault}")
+
+    v036_h01b_failures, v036_h01b_cases = _test_v036_h_t01_b_validator()
+    failures += v036_h01b_failures
+    cases += v036_h01b_cases
 
     if failures:
         print(f"release-correction self test: {failures} of {cases} case(s) failed")
