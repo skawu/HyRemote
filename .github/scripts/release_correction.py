@@ -482,6 +482,24 @@ def _git_blob_or_none(git, ref: str, path: str) -> str | None:
         return None
 
 
+def _git_tree_entry_or_none(git, ref: str, path: str):
+    """Return the exact Git tree mode/type/object for one path, or None when absent."""
+    try:
+        output = git("ls-tree", ref, path).decode("utf-8").rstrip("\n")
+    except subprocess.CalledProcessError:
+        return None
+    if not output:
+        return None
+    entries = output.splitlines()
+    if len(entries) != 1:
+        raise SystemExit("V036 H-T01=B candidate denied: ambiguous tree entry " + path)
+    metadata, separator, returned_path = entries[0].partition("\t")
+    fields = metadata.split()
+    if not separator or returned_path != path or len(fields) != 3:
+        raise SystemExit("V036 H-T01=B candidate denied: malformed tree entry " + path)
+    return tuple(fields)
+
+
 def _validate_v036_selective_candidate(
     *, git, version, notes_name, base_notes, head_notes, base_cmake, head_cmake,
     actual_base_sha, head_ref, expected_version, expected_base_sha, expected_head_ref,
@@ -507,6 +525,12 @@ def _validate_v036_selective_candidate(
         git("cat-file", "-e", f"{source_sha}^{{commit}}")
     except subprocess.CalledProcessError as exc:
         raise SystemExit("V036 H-T01=B candidate denied: missing reviewed source SHA") from exc
+
+    source_cmake_entry = _git_tree_entry_or_none(git, source_sha, "CMakeLists.txt")
+    head_cmake_entry = _git_tree_entry_or_none(git, "HEAD", "CMakeLists.txt")
+    if (source_cmake_entry is None or head_cmake_entry is None
+            or source_cmake_entry[:2] != head_cmake_entry[:2]):
+        raise SystemExit("V036 H-T01=B candidate denied: candidate CMake file mode/type")
 
     for path, expected_blob in base_blobs.items():
         if _git_blob_or_none(git, actual_base_sha, path) != expected_blob:
@@ -546,18 +570,19 @@ def _validate_v036_selective_candidate(
         raise SystemExit("V036 H-T01=B candidate denied: changed-file scope")
 
     for path in sorted(source_files):
-        source_blob = _git_blob_or_none(git, source_sha, path)
-        head_blob = _git_blob_or_none(git, "HEAD", path)
-        if source_blob != head_blob:
-            raise SystemExit("V036 H-T01=B candidate denied: unreviewed source blob " + path)
+        source_entry = _git_tree_entry_or_none(git, source_sha, path)
+        head_entry = _git_tree_entry_or_none(git, "HEAD", path)
+        if source_entry != head_entry:
+            raise SystemExit("V036 H-T01=B candidate denied: unreviewed source file tree entry " + path)
 
-    if _git_blob_or_none(git, "HEAD", notes_name) != notes_blob:
-        raise SystemExit("V036 H-T01=B candidate denied: candidate notes blob")
-    if _git_blob_or_none(git, "HEAD", V036_H_T01_B_GATE_WORKFLOW) != workflow_blob:
-        raise SystemExit("V036 H-T01=B candidate denied: workflow blob")
-    if (_git_blob_or_none(git, "HEAD", V036_H_T01_B_GATE_SCRIPT)
-            != _git_blob_or_none(git, governance_ref, V036_H_T01_B_GATE_SCRIPT)):
-        raise SystemExit("V036 H-T01=B candidate denied: gate script blob")
+    if _git_tree_entry_or_none(git, "HEAD", notes_name) != ("100644", "blob", notes_blob):
+        raise SystemExit("V036 H-T01=B candidate denied: candidate notes tree entry")
+    if _git_tree_entry_or_none(git, "HEAD", V036_H_T01_B_GATE_WORKFLOW) != (
+            "100644", "blob", workflow_blob):
+        raise SystemExit("V036 H-T01=B candidate denied: workflow tree entry")
+    if (_git_tree_entry_or_none(git, "HEAD", V036_H_T01_B_GATE_SCRIPT)
+            != _git_tree_entry_or_none(git, governance_ref, V036_H_T01_B_GATE_SCRIPT)):
+        raise SystemExit("V036 H-T01=B candidate denied: gate script tree entry")
     return "v036-h-t01-b-exact-selective-candidate"
 
 
@@ -602,10 +627,16 @@ def _test_v036_h_t01_b_validator():
         ("merge commit candidate", "merge-parent", "one commit directly on release base"),
         ("extra candidate file", "extra", "changed-file scope"),
         ("missing candidate file", "missing", "changed-file scope"),
-        ("wrong source file blob", "source-blob", "unreviewed source blob"),
-        ("wrong pending notes blob", "notes-blob", "candidate notes blob"),
-        ("wrong workflow blob", "workflow-blob", "workflow blob"),
-        ("unreviewed gate script", "script-blob", "gate script blob"),
+        ("wrong CMake mode", "cmake-mode", "candidate CMake file mode/type"),
+        ("wrong source file blob", "source-blob", "unreviewed source file tree entry"),
+        ("wrong source file mode", "source-mode", "unreviewed source file tree entry"),
+        ("source file replaced by symlink", "source-type", "unreviewed source file tree entry"),
+        ("wrong pending notes blob", "notes-blob", "candidate notes tree entry"),
+        ("wrong pending notes mode", "notes-mode", "candidate notes tree entry"),
+        ("wrong workflow blob", "workflow-blob", "workflow tree entry"),
+        ("wrong workflow mode", "workflow-mode", "workflow tree entry"),
+        ("unreviewed gate script blob", "script-blob", "gate script tree entry"),
+        ("unreviewed gate script mode", "script-mode", "gate script tree entry"),
     )
     source_files = frozenset({"src/keep.cpp", "docs/new.md", "docs/old.md"})
     deleted_files = {"docs/old.md"}
@@ -667,6 +698,44 @@ def _test_v036_h_t01_b_validator():
                 if fault == "missing":
                     files.remove("src/keep.cpp")
                 return "\n".join(sorted(files)).encode()
+            if args[0] == "ls-tree":
+                ref, path = args[1], args[2]
+                def entry(mode, object_type, object_sha):
+                    return f"{mode} {object_type} {object_sha}\t{path}\n".encode()
+                if ref == source_sha:
+                    if path == "CMakeLists.txt":
+                        return entry("100644", "blob", "8" * 40)
+                    if path in deleted_files:
+                        return b""
+                    if path in source_files:
+                        return entry("100644", "blob", "d" * 40)
+                if ref == "HEAD":
+                    if path == "CMakeLists.txt":
+                        mode = "100755" if fault == "cmake-mode" else "100644"
+                        return entry(mode, "blob", "e" * 40)
+                    if path in deleted_files:
+                        return b""
+                    if path in source_files:
+                        mode = "100755" if fault == "source-mode" and path == "src/keep.cpp" else "100644"
+                        if fault == "source-type" and path == "src/keep.cpp":
+                            mode = "120000"
+                        blob = ("e" * 40) if fault == "source-blob" and path == "src/keep.cpp" else ("d" * 40)
+                        return entry(mode, "blob", blob)
+                    if path == notes_name:
+                        mode = "100755" if fault == "notes-mode" else "100644"
+                        blob = ("c" * 40) if fault == "notes-blob" else notes_blob
+                        return entry(mode, "blob", blob)
+                    if path == workflow_path:
+                        mode = "100755" if fault == "workflow-mode" else "100644"
+                        blob = ("c" * 40) if fault == "workflow-blob" else workflow_blob
+                        return entry(mode, "blob", blob)
+                    if path == script_path:
+                        mode = "100755" if fault == "script-mode" else "100644"
+                        blob = ("c" * 40) if fault == "script-blob" else script_blob
+                        return entry(mode, "blob", blob)
+                if ref == governance_ref and path == script_path:
+                    return entry("100644", "blob", script_blob)
+                raise AssertionError("unexpected ls-tree query: " + repr(args))
             if args[0] == "show" and args[1] == f"{source_sha}:CMakeLists.txt":
                 return source_cmake
             if args[0] == "rev-parse":
