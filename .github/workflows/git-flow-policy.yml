@@ -211,6 +211,21 @@ jobs:
       # constrained to the exact version change/notes plus the initial
       # governance bootstrap for this protection fix. This is NOT the
       # release/v* -> main promotion or permission to cut a release tag.
+      - name: Check out the actual PR head for protected release validation
+        if: startsWith(github.base_ref, 'release/v')
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "${PR_HEAD_SHA}^{commit}"
+          git checkout --detach "${PR_HEAD_SHA}"
+          actual="$(git rev-parse HEAD)"
+          if [ "${actual}" != "${PR_HEAD_SHA}" ]; then
+            echo "::error::protected release validation must inspect the actual PR head SHA"
+            exit 1
+          fi
+          echo "protected release validation commit: ${actual}"
       - name: Validate protected release preparation PR
         if: startsWith(github.base_ref, 'release/v')
         shell: python
