@@ -385,7 +385,7 @@ V036_H_T01_B_HEAD_REF = "feature/594-release-preparation"
 V036_H_T01_B_TAG_SHA = "3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de"
 V036_H_T01_B_PROPOSAL_SHA = "15238f4659111cbdc3a51a66ef3ad0a454d08d8d"
 V036_H_T01_B_NOTES_BLOB = "651178526e3e64c506ecaf293771653238e51a92"
-V036_H_T01_B_WORKFLOW_BLOB = "57e976969b97128e852dd3fc8386d28e2e3f64e0"
+V036_H_T01_B_WORKFLOW_BLOB = "211c8c3388f418647c10d8801b27da377d53c929"
 V036_H_T01_B_NOTES_NAME = "docs/releases/v0.3.6.0.md"
 V036_H_T01_B_GATE_SCRIPT = ".github/scripts/release_correction.py"
 V036_H_T01_B_GATE_WORKFLOW = ".github/workflows/git-flow-policy.yml"
@@ -841,6 +841,7 @@ def _test_v036_h_t01_b_workflow_binding() -> tuple[int, int]:
          (0 <= workflow.find("name: Check out the actual PR head for protected release validation")
           < workflow.find("name: Validate protected release preparation PR"))
          and "PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}" in workflow
+         and "if: github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation'" in workflow
          and 'git cat-file -e "${PR_HEAD_SHA}^{commit}"' in workflow
          and 'git checkout --detach "${PR_HEAD_SHA}"' in workflow
          and 'git rev-parse HEAD' in workflow),

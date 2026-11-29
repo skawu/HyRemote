@@ -212,7 +212,7 @@ jobs:
       # governance bootstrap for this protection fix. This is NOT the
       # release/v* -> main promotion or permission to cut a release tag.
       - name: Check out the actual PR head for protected release validation
-        if: startsWith(github.base_ref, 'release/v')
+        if: github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation'
         shell: bash
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
