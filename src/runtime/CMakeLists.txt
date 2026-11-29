@@ -71,9 +71,16 @@ if(HYREMOTE_BUILD_TESTS AND HYREMOTE_ENABLE_CPU_PROBE
     set_tests_properties(hyremote-linux-cpu-probe-test PROPERTIES TIMEOUT 15)
 endif()
 
-# #335 build/process identity. SOURCE_SHA deliberately uses the same git fact that build.cmd install writes into
-# HYREMOTE-MANIFEST.txt; source archives or non-git consumers fall back to "unknown" rather than inventing an id.
+# #335/#1008 build/process identity. A Git checkout is authoritative. When
+# an authorized target builder consumes a *detached source archive* (as the
+# existing Buildroot Generic integration does), it may explicitly name the
+# frozen 40-hex Git commit from which that archive was obtained.
+# This is an attribution *claim*, not a digest of the resulting ELF. Its origin
+# remains visible in diagnostics; exact deployed bytes still need SHA-256.
+set(HYREMOTE_SOURCE_SHA "" CACHE STRING
+    "Optional 40-hex source commit for a Git-less source archive (must match HEAD when Git exists)")
 set(_hyremote_diagnostic_source_sha "unknown")
+set(_hyremote_diagnostic_source_origin "unknown")
 # git -C can walk up into a consuming application's repository. Accept a SHA only when the
 # Git worktree root is this HyRemote source tree, not an enclosing checkout.
 execute_process(
@@ -94,7 +101,28 @@ if(_hyremote_diagnostic_root_rc EQUAL 0 AND NOT _hyremote_diagnostic_git_root ST
         )
         if(_hyremote_diagnostic_git_rc EQUAL 0 AND NOT _hyremote_diagnostic_git_out STREQUAL "")
             set(_hyremote_diagnostic_source_sha "${_hyremote_diagnostic_git_out}")
+            set(_hyremote_diagnostic_source_origin "git")
         endif()
+    endif()
+endif()
+if(NOT HYREMOTE_SOURCE_SHA STREQUAL "")
+    string(LENGTH "${HYREMOTE_SOURCE_SHA}" _hyremote_supplied_sha_length)
+    if(NOT _hyremote_supplied_sha_length EQUAL 40
+       OR NOT HYREMOTE_SOURCE_SHA MATCHES "^[0123456789abcdefABCDEF]+$")
+        message(FATAL_ERROR
+            "HYREMOTE_SOURCE_SHA must be exactly 40 hexadecimal characters; "
+            "do not use an abbreviated commit or a non-Git version string")
+    endif()
+    string(TOLOWER "${HYREMOTE_SOURCE_SHA}" _hyremote_supplied_sha)
+    if(_hyremote_diagnostic_source_origin STREQUAL "git"
+       AND NOT _hyremote_supplied_sha STREQUAL _hyremote_diagnostic_source_sha)
+        message(FATAL_ERROR
+            "HYREMOTE_SOURCE_SHA differs from the actual HyRemote Git HEAD; "
+            "a checked-out source tree cannot claim an unrelated commit")
+    endif()
+    if(_hyremote_diagnostic_source_origin STREQUAL "unknown")
+        set(_hyremote_diagnostic_source_sha "${_hyremote_supplied_sha}")
+        set(_hyremote_diagnostic_source_origin "supplied")
     endif()
 endif()
 set(_hyremote_diagnostic_arch "${CMAKE_SYSTEM_PROCESSOR}")
@@ -104,6 +132,7 @@ endif()
 target_compile_definitions(hyremote-remoteaccess PRIVATE
     HYREMOTE_DIAGNOSTIC_VERSION="${PROJECT_VERSION}"
     HYREMOTE_DIAGNOSTIC_SOURCE_SHA="${_hyremote_diagnostic_source_sha}"
+    HYREMOTE_DIAGNOSTIC_SOURCE_ORIGIN="${_hyremote_diagnostic_source_origin}"
     HYREMOTE_DIAGNOSTIC_OS="${CMAKE_SYSTEM_NAME}"
     HYREMOTE_DIAGNOSTIC_ARCH="${_hyremote_diagnostic_arch}"
     HYREMOTE_DIAGNOSTIC_BUILD_TYPE="$<CONFIG>"
@@ -112,6 +141,9 @@ unset(_hyremote_diagnostic_arch)
 unset(_hyremote_diagnostic_git_out)
 unset(_hyremote_diagnostic_git_rc)
 unset(_hyremote_diagnostic_source_sha)
+unset(_hyremote_diagnostic_source_origin)
+unset(_hyremote_supplied_sha)
+unset(_hyremote_supplied_sha_length)
 
 generate_export_header(hyremote-remoteaccess
     BASE_NAME HYREMOTE_REMOTEACCESS
@@ -178,13 +210,22 @@ if(HYREMOTE_BUILD_WIDGETS_ADAPTER)
     endif()
 endif()
 
-# Diagnostic only: true Qt6.8.3 OpenGL-RHI PBO/Fence frame capture path.
-# The public grabToImage route stays the default for all products. This flag
-# is not enabled in releases and NEVER extends QtGuiPrivate permissions.
+# Qualified Qt6.8.3 OpenGL-RHI PBO/Fence capture is a product path, but it is
+# enabled only by an explicit qualified-build opt-in. The public grabToImage
+# route remains the default everywhere so an unqualified GL environment cannot
+# silently inherit a backend that has not been qualified on that host.
+set(HYREMOTE_QUICK_GL_PBO_EXPLICIT FALSE)
+if(DEFINED HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
+    set(HYREMOTE_QUICK_GL_PBO_EXPLICIT TRUE)
+endif()
 option(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
-    "TEST ONLY: enable Qt6.8.3 public OpenGL RHI PBO CaptureSource" OFF)
+    "Opt in to qualified Qt6.8.3 OpenGL RHI PBO capture (public fallback retained)" OFF)
+set(HYREMOTE_QUICK_D3D11_EXPLICIT FALSE)
+if(DEFINED HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
+    set(HYREMOTE_QUICK_D3D11_EXPLICIT TRUE)
+endif()
 option(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING
-    "TEST ONLY: enable Windows Qt6.8.3 public-native D3D11 staging CaptureSource" OFF)
+    "Opt in to qualified Windows Qt6.8.3 D3D11 staging capture (public fallback retained)" OFF)
 option(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE
     "TEST ONLY: compile Qt5/Qt6 activity-driven capture; HYREMOTE_QUICK_ACTIVITY_WAKE=1 opts in at runtime" OFF)
 
@@ -217,29 +258,34 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
                 message(WARNING
                     "TEST ONLY Qt5.15 direct-OpenGL PBO CaptureSource is ON; not product qualified")
             elseif(NOT Qt6Core_VERSION VERSION_EQUAL 6.8.3)
-                message(FATAL_ERROR
-                    "Experimental Qt6 OpenGL PBO source requires exact Qt6.8.3 research Kit")
+                if(HYREMOTE_QUICK_GL_PBO_EXPLICIT)
+                    message(FATAL_ERROR
+                        "OpenGL PBO product capture requires exact Qt6.8.3; this Qt Kit is not qualified")
+                endif()
+                set(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO OFF CACHE BOOL
+                    "Enable qualified Qt6.8.3 OpenGL RHI PBO CaptureSource (public fallback retained)" FORCE)
+                message(STATUS "  Qualified GL PBO capture unavailable on this Qt Kit; public fallback retained")
             else()
-                message(WARNING
-                    "TEST ONLY Qt6 OpenGL PBO CaptureSource is ON; not approved for release")
+                message(STATUS "  Qualified Qt6.8.3 OpenGL PBO capture enabled; public fallback retained")
             endif()
-            target_sources(hyremote-remoteaccess PRIVATE
-                src/quick/quick_gl_pbo_capture_source.cpp)
-            target_compile_definitions(hyremote-remoteaccess PRIVATE
-                HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO=1)
+            if(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
+                target_sources(hyremote-remoteaccess PRIVATE
+                    src/quick/quick_gl_pbo_capture_source.cpp)
+                target_compile_definitions(hyremote-remoteaccess PRIVATE
+                    HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO=1)
+            endif()
         endif()
         if(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
             if(NOT WIN32 OR NOT Qt6Core_VERSION VERSION_EQUAL 6.8.3)
                 message(FATAL_ERROR
-                    "Experimental native D3D11 staging source requires Windows + exact Qt 6.8.3")
+                    "D3D11 staging product capture requires Windows + exact Qt 6.8.3")
             endif()
             target_sources(hyremote-remoteaccess PRIVATE
                 src/quick/quick_d3d11_staging_capture_source.cpp)
             target_link_libraries(hyremote-remoteaccess PRIVATE d3d11 dxgi)
             target_compile_definitions(hyremote-remoteaccess PRIVATE
                 HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING=1)
-            message(WARNING
-                "TEST ONLY Qt6 D3D11 native staging CaptureSource is ON; not approved for release")
+            message(STATUS "  Qualified Windows Qt6.8.3 D3D11 staging capture enabled; public fallback retained")
         endif()
         set(HYREMOTE_REMOTEACCESS_WITH_QUICK TRUE CACHE INTERNAL
             "Common runtime was built with the Qt Quick target adapter" FORCE)
@@ -341,7 +387,10 @@ if(HYREMOTE_BUILD_TESTS)
     target_compile_features(hyremote-runtime-diagnostics-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-runtime-diagnostics-test PRIVATE src)
     target_link_libraries(hyremote-runtime-diagnostics-test PRIVATE Qt6::Core HyRemote::RemoteAccess)
-    add_test(NAME hyremote-runtime-diagnostics-test COMMAND hyremote-runtime-diagnostics-test)
+    # The same existing test also scans the actual linked Runtime binary:
+    # the field identity marker must survive optimized/stripped builds.
+    add_test(NAME hyremote-runtime-diagnostics-test
+             COMMAND hyremote-runtime-diagnostics-test $<TARGET_FILE:hyremote-remoteaccess>)
     set_tests_properties(hyremote-runtime-diagnostics-test PROPERTIES TIMEOUT 15)
 
     add_subdirectory(tests)

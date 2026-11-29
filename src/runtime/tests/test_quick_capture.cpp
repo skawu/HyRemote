@@ -25,6 +25,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <utility>
 
@@ -50,6 +51,7 @@
 #include "quick/quick_d3d11_target_admission.hpp"
 #include "quick/quick_gl_pbo_capture_source.hpp"
 #include "quick/quick_readback_batch.hpp"
+#include "quick/quick_readback_timing.hpp"
 #include "quick/quick_adaptive_capture_source.hpp"
 #include "quick/quick_image_frame_storage.hpp"
 #include "quick/quick_capture_single_flight.hpp"
@@ -69,6 +71,37 @@ int failures = 0;
             ++failures;                                                                            \
         }                                                                                          \
     } while (false)
+
+// The C++ std::function implementation is allowed to copy a target while
+// installing the callback at start() (notably MSVC). Arm the negative only
+// *after* start returned: callback publication must not copy its function
+// even when such a copy would now throw std::bad_alloc.
+template <typename Fn>
+struct ThrowOnCopyCallback {
+    ThrowOnCopyCallback(Fn fn, const bool *armed) : fn(std::move(fn)), armed(armed) {}
+    ThrowOnCopyCallback(const ThrowOnCopyCallback &other)
+        : fn(other.fn), armed(other.armed)
+    {
+        if (*armed)
+            throw std::bad_alloc{};
+    }
+    ThrowOnCopyCallback(ThrowOnCopyCallback &&) noexcept = default;
+
+    template <typename... Args>
+    void operator()(Args &&...args) const
+    {
+        fn(std::forward<Args>(args)...);
+    }
+
+    Fn fn;
+    const bool *armed;
+};
+
+template <typename Fn>
+ThrowOnCopyCallback<Fn> throwOnCopy(Fn fn, const bool *armed)
+{
+    return ThrowOnCopyCallback<Fn>(std::move(fn), armed);
+}
 
 // A single Qt-free CPU normalization contract is used by the GL provider and
 // can also handle pitched D3D staging and Qt5 source rows without QtPrivate.
@@ -147,6 +180,16 @@ public:
         }
         if (callback)
             callback(std::move(frame));
+    }
+    void emitEvent(const hyremote::CaptureEvent &event)
+    {
+        hyremote::CaptureEventHandler callback;
+        {
+            std::lock_guard<std::mutex> lock(callbackMutex);
+            callback = onEvent; // only copies the provider's unarmed lambda
+        }
+        if (callback)
+            callback(event);
     }
 };
 
@@ -437,6 +480,44 @@ void testAdaptiveQuickStopDrainsForwardedCoreCallback()
     producer.join();
     stopper.join();
     CHECK(stopped.load(std::memory_order_acquire));
+}
+
+// A callback installed by start() may become non-copyable under memory
+// pressure. No terminal or event forwarding may copy that std::function.
+void testAdaptiveQuickPublishedHandlersDoNotCopyAfterStart()
+{
+    auto native = std::make_unique<ControlledQuickSource>();
+    auto publicQt = std::make_unique<ControlledQuickSource>();
+    auto *primary = native.get();
+    HyRemote::detail::AdaptiveQuickCaptureSource source(
+        nullptr, std::move(native), std::move(publicQt));
+    bool copyThrows = false;
+    int frameCount = 0;
+    int eventCount = 0;
+    int completedId = 0;
+    CHECK(source.start(
+        throwOnCopy([&](hyremote::RemoteFrame frame) {
+            ++frameCount;
+            completedId = frame.requestId ? static_cast<int>(*frame.requestId) : 0;
+        }, &copyThrows),
+        throwOnCopy([&](const hyremote::CaptureEvent &) {
+            ++eventCount;
+        }, &copyThrows)));
+    copyThrows = true; // ARM AFTER installation; copying now throws bad_alloc
+    CHECK(source.requestFrame({9102, hyremote::Clock::now()}));
+    primary->complete(9102, true);
+    CHECK(frameCount == 1);
+    CHECK(completedId == 9102);
+    hyremote::CaptureEvent event;
+    event.code = hyremote::CaptureEventCode::TemporarilyUnavailable;
+    event.recoverable = true;
+    event.message = "controlled provider failure";
+    primary->emitEvent(event);
+    CHECK(eventCount == 1);
+    // A late duplicate after pending.erase must never debit Core twice.
+    primary->complete(9102, true);
+    CHECK(frameCount == 1);
+    source.stop();
 }
 
 void testAdaptiveQuickFallbackSurfaceEpochAndFreshness()
@@ -1503,12 +1584,15 @@ void testUnavailableQuickCaptureHasBoundedRetryAndRecovers()
     std::optional<hyremote::RemoteFrame> received;
     std::optional<hyremote::CaptureEvent> lastEvent;
     int eventCount = 0;
+    bool rejectPostStartCopy = false;
     CHECK(components.capture->start(
-        [&](hyremote::RemoteFrame frame) { received = std::move(frame); },
-        [&](const hyremote::CaptureEvent &event) {
+        throwOnCopy([&](hyremote::RemoteFrame frame) { received = std::move(frame); },
+                    &rejectPostStartCopy),
+        throwOnCopy([&](const hyremote::CaptureEvent &event) {
             lastEvent = event;
             ++eventCount;
-        }));
+        }, &rejectPostStartCopy)));
+    rejectPostStartCopy = true;
 
     hyremote::CaptureRequest hiddenRequest{31, hyremote::Clock::now()};
     CHECK(components.capture->requestFrame(hiddenRequest));
@@ -2323,6 +2407,77 @@ void testQuickGlPboIdleSubmissionRejectionKeepsEdge()
 }
 #endif // HYREMOTE_TEST_QUICK_GL_PBO
 
+// #1016 R2: the real D3D11 Map-wait render callback can run dozens of
+// times while one staging texture is outstanding. One GPU batch must arm
+// one 4ms/16ms retirement timer at a time; no extra paint on a stale epoch.
+// GPU-free policy test complements the real Qt6 D3D11 R4 pixel/lifecycle
+// lane, it is NOT proof of a Viewer-visible CPU/P95 improvement.
+void testD3d11RetirementGateSingleFlightAcrossEpochs()
+{
+    using HyRemote::detail::QuickReadbackTiming;
+    using HyRemote::detail::QuickRetirementRenderGate;
+    QuickRetirementRenderGate gate;
+    CHECK(!gate.arm(false).has_value()); // idle/0 demand is inert
+    const auto first = gate.arm(true);
+    CHECK(first.has_value());
+    if (!first)
+        return;
+    CHECK(first->delayMs == QuickReadbackTiming::firstRetirementRenderMs);
+    for (int frame = 0; frame < 120; ++frame)
+        CHECK(!gate.arm(true).has_value()); // at most ONE pending Qt timer
+    CHECK(gate.timerArmed());
+    CHECK(gate.forcedRenders() == 0);
+    CHECK(gate.fire(*first, true));
+    CHECK(!gate.timerArmed());
+    CHECK(gate.forcedRenders() == 1);
+
+    const auto second = gate.arm(true);
+    CHECK(second.has_value());
+    if (!second)
+        return;
+    CHECK(second->delayMs == QuickReadbackTiming::secondRetirementRenderMs);
+    CHECK(!gate.fire(*first, true)); // old ticket can't consume new arm
+    CHECK(gate.timerArmed());
+    CHECK(!gate.arm(true).has_value());
+    CHECK(gate.fire(*second, true));
+    CHECK(gate.forcedRenders() == QuickReadbackTiming::maxExtraRenders);
+    CHECK(!gate.arm(true).has_value()); // bounded render budget
+
+    gate.reset(); // staging was replaced/released
+    const auto oldBatch = gate.arm(true);
+    CHECK(oldBatch.has_value());
+    if (!oldBatch)
+        return;
+    gate.reset(); // stop/restart/resize before timeout
+    const auto newBatch = gate.arm(true);
+    CHECK(newBatch.has_value());
+    if (!newBatch)
+        return;
+    CHECK(!gate.fire(*oldBatch, true));
+    gate.abandon(*oldBatch); // stale failure can't disarm a new ticket
+    CHECK(gate.timerArmed());
+    CHECK(gate.forcedRenders() == 0);
+    CHECK(gate.fire(*newBatch, true));
+
+    gate.reset();
+    const auto failedPost = gate.arm(true);
+    CHECK(failedPost.has_value());
+    if (!failedPost)
+        return;
+    gate.abandon(*failedPost); // Qt timer allocation/dispatch failed
+    CHECK(!gate.timerArmed());
+    CHECK(gate.forcedRenders() == 0);
+    const auto retry = gate.arm(true);
+    CHECK(retry.has_value());
+    if (!retry)
+        return;
+    CHECK(!gate.fire(*failedPost, true)); // same epoch, different sequence
+    CHECK(gate.fire(*retry, false) == false); // GPU work already retired
+    CHECK(!gate.timerArmed());
+    CHECK(gate.forcedRenders() == 0);
+    CHECK(gate.arm(true).has_value()); // fallback remains possible
+}
+
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
@@ -2363,6 +2518,7 @@ int main(int argc, char **argv)
         return failures == 0 ? 0 : 1;
     }
 
+    testD3d11RetirementGateSingleFlightAcrossEpochs();
     testUpstreamQtGrabTargetDprVersionContract();
     testAdaptiveQuickSceneGraphInvalidationFailClosed();
     testNativeReadbackBatchTimeoutIsOneFailure();
@@ -2371,6 +2527,7 @@ int main(int argc, char **argv)
     testQuickIdleReleaseLatchIsDeferredAndOneShot();
     testAdaptiveQuickForwardsZeroViewerRelease();
     testAdaptiveQuickStopDrainsForwardedCoreCallback();
+    testAdaptiveQuickPublishedHandlersDoNotCopyAfterStart();
     testAdaptiveQuickFallbackSurfaceEpochAndFreshness();
     testAdaptiveQuickCapabilityStartRejectionAndBoundedAdmission();
     testQuickOpaqueRgbxCpuStorageIsZeroCopy();

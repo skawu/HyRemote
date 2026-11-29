@@ -2,6 +2,7 @@
 
 #include <QAbstractSocket>
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QMetaObject>
 #include <QObject>
@@ -20,7 +21,9 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -414,6 +417,23 @@ struct SharedFrameState
     bool notificationPending = false;
 };
 
+// The producer has already set notificationPending=true. Returning false
+// from the Qt queued invoke without rolling it back leaves all subsequent
+// frames unnotified, because only frameAvailable() normally clears the flag.
+// On either rejection or allocation exception, release the one-shot token
+// and let the caller escalate through Core's transport failure boundary.
+template<typename Post>
+bool postFrameNotification(SharedFrameState &frames, Post &&post) noexcept
+{
+    try {
+        if (std::forward<Post>(post)())
+            return true;
+    } catch (...) {}
+    std::lock_guard<std::mutex> lock(frames.mutex);
+    frames.notificationPending = false;
+    return false;
+}
+
 enum class ClientPhase {
     AwaitVersion,
     AwaitSecurityChoice,
@@ -492,6 +512,8 @@ struct ClientState
     qint64 lastCursorPollMs = -1;
     bool continuousEnabled = false;
     bool continuousRequestArmed = false;
+    // After DesktopSize, only a fresh explicit full request can resume pixels.
+    bool awaitingResizeRefresh = false;
     RfbRect continuousRegion;
     ClientEncoding preferredEncoding = ClientEncoding::Raw;
     RfbUpdateState delivery;
@@ -558,6 +580,13 @@ public:
         }
         startOccupancySweep();
         return true;
+    }
+
+    void beginStopping() noexcept
+    {
+        // Suppress further callbacks during a worker-side stop without clearing
+        // the installed handlers from inside one of those handlers.
+        m_stopping = true;
     }
 
     void shutdown()
@@ -1077,7 +1106,8 @@ private:
 
     void armContinuousRequest(ClientState &client)
     {
-        if (!client.continuousEnabled || client.delivery.hasOutstandingRequest())
+        if (!client.continuousEnabled || client.awaitingResizeRefresh
+            || client.delivery.hasOutstandingRequest())
             return;
         client.delivery.request(true, client.continuousRegion);
         client.continuousRequestArmed = true;
@@ -1387,6 +1417,13 @@ private:
                     consumeClientMessage(client, 10);
                     continue;
                 }
+                // The size notification consumed the previous request. Do not
+                // send new-geometry pixels until the viewer explicitly refreshes.
+                if (client.awaitingResizeRefresh && incremental) {
+                    consumeClientMessage(client, 10);
+                    continue;
+                }
+                client.awaitingResizeRefresh = false;
                 client.continuousRequestArmed = false;
                 client.delivery.request(
                     incremental,
@@ -1967,6 +2004,8 @@ private:
         if (!client.socket || client.phase != ClientPhase::Normal)
             return;
         refreshCursor(client);
+        if (client.awaitingResizeRefresh)
+            return;
         armContinuousRequest(client);
         if (!client.delivery.hasOutstandingRequest())
             return;
@@ -2017,7 +2056,7 @@ private:
             client.continuousRequestArmed = false;
             return;
         }
-        if (selected.size() + (resized ? 1U : 0U) > std::numeric_limits<std::uint16_t>::max()) {
+        if (!resized && selected.size() > std::numeric_limits<std::uint16_t>::max()) {
             protocolFailure(client, "RFB update rectangle count exceeds the protocol baseline");
             return;
         }
@@ -2033,7 +2072,7 @@ private:
         // #967: only a multi-Viewer frame can save a second whole-frame
         // encode. A single Viewer keeps the exact old path and never retains
         // an extra encoded framebuffer, so #790/#996 live-byte bounds hold.
-        const bool canShare = frame->storage && normalViewerCount() >= 2;
+        const bool canShare = !resized && frame->storage && normalViewerCount() >= 2;
         const bool reused = canShare && m_sharedUpdate
             && m_sharedUpdate->matches(
                 frame->storage, client.pixels, client.preferredEncoding,
@@ -2046,15 +2085,14 @@ private:
         } else {
             update.append(char(0));
             update.append(char(0));
-            appendU16(update, static_cast<std::uint16_t>(selected.size() + (resized ? 1U : 0U)));
+            appendU16(update, static_cast<std::uint16_t>(resized ? 1U : selected.size()));
             if (resized) {
                 appendU16(update, 0);
                 appendU16(update, 0);
                 appendU16(update, width);
                 appendU16(update, height);
                 appendS32(update, kEncodingDesktopSize);
-            }
-            {
+            } else {
                 HYREMOTE_P1_SCOPE(RfbEncode);
                 for (const RfbRect &rect : selected.rects()) {
                     if (!appendFramebufferRectangle(update, *frame, client, rect)) {
@@ -2103,7 +2141,14 @@ private:
         HYREMOTE_P1_TRACE_VIEWER_UPDATE(
             RfbSocketQueued, *frame, client.traceViewerId, traceUpdateId);
         client.traceUpdateSeq = traceUpdateId;
-        client.delivery.commitDelivered(selected);
+        if (resized) {
+            // DesktopSize consumes the request but does not deliver any pixels.
+            // Keep forced full damage for the viewer's next full request.
+            client.delivery.cancelRequest();
+            client.awaitingResizeRefresh = true;
+        } else {
+            client.delivery.commitDelivered(selected);
+        }
         client.continuousRequestArmed = false;
         // A continuously enabled viewer keeps one outstanding incremental
         // demand, but only one framebuffer may queue per socket at a time.
@@ -2166,7 +2211,7 @@ public:
         if (m_thread || m_worker || m_port == 0 || m_address.isNull())
             return false;
 
-        auto thread = std::make_unique<QThread>();
+        auto thread = std::make_shared<QThread>();
         auto *worker = new RfbWorker(m_address, m_port, m_security, m_frames, std::move(onInput), std::move(onEvent));
         worker->moveToThread(thread.get());
         QObject::connect(thread.get(), &QThread::finished, worker, &QObject::deleteLater);
@@ -2190,20 +2235,49 @@ public:
     void stop() noexcept override
     {
         try {
-            std::lock_guard<std::mutex> lock(m_lifecycleMutex);
-            if (!m_thread || !m_worker)
-                return;
-
-            RfbWorker *worker = m_worker;
-            QMetaObject::invokeMethod(worker, [worker] { worker->shutdown(); }, Qt::BlockingQueuedConnection);
-            m_thread->quit();
-            m_thread->wait();
-            m_worker = nullptr;
-            m_thread.reset();
-
-            std::lock_guard<std::mutex> frameLock(m_frames->mutex);
-            m_frames->latest.reset();
-            m_frames->notificationPending = false;
+            {
+                std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+                if (!m_thread)
+                    return;
+                if (QThread::currentThread() == m_thread.get()) {
+                    // An event callback runs on the worker thread and may synchronously stop
+                    // its owner. Decide this before touching the external reclaim lock: waiting
+                    // for it here would wait for our own event loop to finish. Suppress further
+                    // callbacks now, but never clear the std::function executing this call.
+                    if (m_worker)
+                        m_worker->beginStopping();
+                    m_thread->quit();
+                    return;
+                }
+            }
+            // Serialize external reclaimers: a second stop() must not return before the first
+            // has joined the worker, and start() must not observe a free transport before then.
+            std::lock_guard<std::mutex> reclaimLock(m_reclaimMutex);
+            std::shared_ptr<QThread> thread;
+            {
+                std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+                if (!m_thread)
+                    return;
+                thread = m_thread;
+                // Publish shutdown while the worker pointer is still protected. A queued
+                // MetaCall releases the callback stack before shutdown clears the callbacks.
+                if (m_worker) {
+                    QMetaObject::invokeMethod(m_worker, [worker = m_worker, q = thread.get()] {
+                        worker->shutdown();
+                        q->quit();
+                    }, Qt::QueuedConnection);
+                }
+            }
+            thread->quit();
+            thread->wait();
+            {
+                std::lock_guard<std::mutex> lock(m_lifecycleMutex);
+                m_worker = nullptr;
+                m_thread.reset();
+                std::lock_guard<std::mutex> frameLock(m_frames->mutex);
+                m_frames->latest.reset();
+                m_frames->notificationPending = false;
+            }
         } catch (...) {
         }
     }
@@ -2228,7 +2302,16 @@ public:
         }
         if (notify) {
             RfbWorker *worker = m_worker;
-            QMetaObject::invokeMethod(worker, [worker] { worker->frameAvailable(); }, Qt::QueuedConnection);
+            if (!postFrameNotification(*m_frames, [worker] {
+                    return QMetaObject::invokeMethod(
+                        worker, [worker] { worker->frameAvailable(); },
+                        Qt::QueuedConnection);
+                })) {
+                // Core::runDispatcher catches transport enqueue exceptions,
+                // records a visible ComponentFailure and stops scheduling.
+                // Never pretend that an unqueued frame was served.
+                throw std::runtime_error("failed to queue RFB frame notification");
+            }
         }
     }
 
@@ -2238,11 +2321,53 @@ private:
     RfbSecurityConfig m_security;
     std::shared_ptr<SharedFrameState> m_frames;
     std::mutex m_lifecycleMutex;
-    std::unique_ptr<QThread> m_thread;
+    std::mutex m_reclaimMutex;
+    std::shared_ptr<QThread> m_thread;
     RfbWorker *m_worker = nullptr;
 };
 
 }  // namespace
+
+bool runRfbNotificationPostFailureRegression()
+{
+    SharedFrameState frames;
+    frames.notificationPending = true;
+    const bool rejectsFalse = !postFrameNotification(frames, [] { return false; })
+        && !frames.notificationPending;
+    frames.notificationPending = true;
+    const bool rejectsThrow = !postFrameNotification(frames, []() -> bool {
+        throw std::bad_alloc{};
+    }) && !frames.notificationPending;
+    frames.notificationPending = true;
+    const bool postsOnce = postFrameNotification(frames, [] { return true; })
+        && frames.notificationPending;
+
+    // Exercise Qt's ACTUAL queued-invoke return path, not just a synthetic
+    // boolean functor. A destroyed QObject becomes null through QPointer;
+    // invoking it must fail and free the notificationPending token.
+    auto *doomed = new QObject;
+    QPointer<QObject> deadTarget(doomed);
+    delete doomed;
+    frames.notificationPending = true;
+    const bool actualQtRejectsDeadTarget = !postFrameNotification(
+        frames, [deadTarget] {
+            return QMetaObject::invokeMethod(
+                deadTarget.data(), [] {}, Qt::QueuedConnection);
+        }) && !frames.notificationPending;
+
+    // Also prove Qt's real QUEUED success is not misclassified as failure.
+    // The callback cannot run until this test explicitly pumps events.
+    QObject live;
+    bool invoked = false;
+    frames.notificationPending = true;
+    const bool realQtQueuedSuccess = postFrameNotification(frames, [&] {
+        return QMetaObject::invokeMethod(
+            &live, [&] { invoked = true; }, Qt::QueuedConnection);
+    }) && frames.notificationPending && !invoked;
+    QCoreApplication::processEvents();
+    return rejectsFalse && rejectsThrow && postsOnce
+        && actualQtRejectsDeadTarget && realQtQueuedSuccess && invoked;
+}
 
 std::unique_ptr<hyremote::Transport> createRfbTransport(const QHostAddress &listenAddress,
                                                         quint16 port,

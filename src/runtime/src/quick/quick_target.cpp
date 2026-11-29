@@ -1,5 +1,6 @@
 #include "quick/quick_target.hpp"
 
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QImage>
 #include <QInputMethodEvent>
@@ -33,6 +34,7 @@
 
 #include "detail/input_mailbox_admission.hpp"
 #include "detail/perf_probe.hpp"
+#include "detail/qt_key_mapping.hpp"
 #include "detail/qt_window_system_input.hpp"
 #include "quick/quick_image_frame_storage.hpp"
 #include "quick/quick_capture_backend.hpp"
@@ -135,8 +137,16 @@ public:
         ++m_state->generation;
         m_state->pendingRequests.clear();
         m_state->singleFlight.reset();
-        m_state->onFrame = std::move(onFrame);
-        m_state->onEvent = std::move(onEvent);
+        // Allocate handlers once per source run. Captures, unavailable
+        // terminal completions and failure events must never copy an
+        // allocating std::function on the GUI callback path: if that copy
+        // throws, the accepted Core request can lose its in-flight credit.
+        // A shared owner can be snapped under the state lock without allocation;
+        // the existing callbacksInFlight counter still drains stop() safely.
+        m_state->onFrame =
+            std::make_shared<const hyremote::FrameReadyHandler>(std::move(onFrame));
+        m_state->onEvent =
+            std::make_shared<const hyremote::CaptureEventHandler>(std::move(onEvent));
         m_state->active = true;
         return true;
     }
@@ -203,8 +213,8 @@ private:
         std::size_t callbacksInFlight = 0;
         std::vector<hyremote::CaptureRequest> pendingRequests;
         QuickCaptureSingleFlight singleFlight;
-        hyremote::FrameReadyHandler onFrame;
-        hyremote::CaptureEventHandler onEvent;
+        std::shared_ptr<const hyremote::FrameReadyHandler> onFrame;
+        std::shared_ptr<const hyremote::CaptureEventHandler> onEvent;
     };
 
     struct GrabBatch
@@ -274,14 +284,14 @@ private:
             std::lock_guard<std::mutex> lock(state->mutex);
             if (!state->active || state->generation != generation)
                 return;
-            callback = state.get()->*member;
-            if (!callback)
+            callback = state.get()->*member; // shared_ptr copy is noexcept
+            if (!callback || !*callback)
                 return;
             ++state->callbacksInFlight;
         }
 
         try {
-            callback(std::move(payload));
+            (*callback)(std::move(payload));
         } catch (...) {
             // Core callbacks are not allowed to leak exceptions through a target adapter.
         }
@@ -705,69 +715,6 @@ private:
     std::shared_ptr<State> m_state;
 };
 
-Qt::KeyboardModifiers toQtModifiers(hyremote::InputModifiers modifiers)
-{
-    Qt::KeyboardModifiers result = Qt::NoModifier;
-    if (hyremote::hasModifier(modifiers, hyremote::InputModifier::Shift))
-        result |= Qt::ShiftModifier;
-    if (hyremote::hasModifier(modifiers, hyremote::InputModifier::Control))
-        result |= Qt::ControlModifier;
-    if (hyremote::hasModifier(modifiers, hyremote::InputModifier::Alt))
-        result |= Qt::AltModifier;
-    if (hyremote::hasModifier(modifiers, hyremote::InputModifier::Meta))
-        result |= Qt::MetaModifier;
-    return result;
-}
-
-int toQtKey(hyremote::KeyCode key)
-{
-    using hyremote::KeyCode;
-    switch (key) {
-    case KeyCode::Enter: return Qt::Key_Return;
-    case KeyCode::Escape: return Qt::Key_Escape;
-    case KeyCode::Tab: return Qt::Key_Tab;
-    case KeyCode::Backspace: return Qt::Key_Backspace;
-    case KeyCode::DeleteForward: return Qt::Key_Delete;
-    case KeyCode::Insert: return Qt::Key_Insert;
-    case KeyCode::Home: return Qt::Key_Home;
-    case KeyCode::End: return Qt::Key_End;
-    case KeyCode::PageUp: return Qt::Key_PageUp;
-    case KeyCode::PageDown: return Qt::Key_PageDown;
-    case KeyCode::ArrowLeft: return Qt::Key_Left;
-    case KeyCode::ArrowUp: return Qt::Key_Up;
-    case KeyCode::ArrowRight: return Qt::Key_Right;
-    case KeyCode::ArrowDown: return Qt::Key_Down;
-    case KeyCode::Space: return Qt::Key_Space;
-    case KeyCode::Shift: return Qt::Key_Shift;
-    case KeyCode::Control: return Qt::Key_Control;
-    case KeyCode::Alt: return Qt::Key_Alt;
-    case KeyCode::Meta: return Qt::Key_Meta;
-    case KeyCode::CapsLock: return Qt::Key_CapsLock;
-    case KeyCode::NumLock: return Qt::Key_NumLock;
-    case KeyCode::Unknown: return 0;
-    default: break;
-    }
-
-    if (key >= KeyCode::Digit0 && key <= KeyCode::Digit9)
-        return Qt::Key_0 + (static_cast<int>(key) - static_cast<int>(KeyCode::Digit0));
-    if (key >= KeyCode::A && key <= KeyCode::Z)
-        return Qt::Key_A + (static_cast<int>(key) - static_cast<int>(KeyCode::A));
-    if (key >= KeyCode::F1 && key <= KeyCode::F12)
-        return Qt::Key_F1 + (static_cast<int>(key) - static_cast<int>(KeyCode::F1));
-    return 0;
-}
-
-std::optional<Qt::KeyboardModifier> modifierForQtKey(int key)
-{
-    switch (key) {
-    case Qt::Key_Shift: return Qt::ShiftModifier;
-    case Qt::Key_Control: return Qt::ControlModifier;
-    case Qt::Key_Alt: return Qt::AltModifier;
-    case Qt::Key_Meta: return Qt::MetaModifier;
-    default: return std::nullopt;
-    }
-}
-
 class QuickInputSink final : public hyremote::InputSink
 {
 public:
@@ -1028,32 +975,43 @@ TargetComponents createQuickTargetComponents(
 
     result.supported = true;
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO) || defined(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
+    // Operational fallback: an operator can force the public Qt route without
+    // rebuilding. Capability admission below still guards every native frame.
+    const QByteArray backendOverride = qgetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    // Public-only switches are distinct from per-backend disables: turning off
+    // GL must not silently disable a qualified D3D11 build (or vice versa).
+    const bool publicOnly = backendOverride == "public" || backendOverride == "grab"
+        || qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_NATIVE_CAPTURE");
+    const bool disableGl = qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_GL_PBO");
+    const bool disableD3d11 = qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_D3D11");
     const auto *ri = window->rendererInterface();
     const auto selection = selectQuickCaptureRoute(
         ri ? ri->graphicsApi() : QSGRendererInterface::Unknown,
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
-        true,
+        !publicOnly && !disableGl,
 #else
         false,
 #endif
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
-        true,
+        !publicOnly && !disableD3d11,
 #else
         false,
 #endif
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
-        true
+        !publicOnly && !disableGl
 #else
         false
 #endif
     );
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
     if (selection.route == QuickCaptureRoute::ExperimentalOpenGlPbo) {
+        // Compatibility token for existing qualification evidence; the effective
+        // HYREMOTE_QUICK_CAPTURE token is emitted by AdaptiveQuickCaptureSource::start().
         qInfo() << "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=GL_RHI_PBO_SOURCE";
         result.capture = std::make_unique<AdaptiveQuickCaptureSource>(
             window, createExperimentalQuickGlPboCaptureSource(window),
             std::make_unique<QuickCaptureSource>(
-                window, logicalPixelsForComposite));
+                window, logicalPixelsForComposite), "GL_PBO");
     }
 #endif
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
@@ -1062,15 +1020,18 @@ TargetComponents createQuickTargetComponents(
         result.capture = std::make_unique<AdaptiveQuickCaptureSource>(
             window, createExperimentalQuickD3d11StagingCaptureSource(window),
             std::make_unique<QuickCaptureSource>(
-                window, logicalPixelsForComposite));
+                window, logicalPixelsForComposite), "D3D11_STAGING");
     }
 #endif
     if (!result.capture) {
+        qInfo() << "HYREMOTE_QUICK_CAPTURE=PUBLIC_QT";
+        // Compatibility token for existing qualification evidence.
         qInfo() << "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=PUBLIC_QT_FALLBACK";
         result.capture = std::make_unique<QuickCaptureSource>(
             window, logicalPixelsForComposite);
     }
 #else
+    qInfo() << "HYREMOTE_QUICK_CAPTURE=PUBLIC_QT";
     result.capture = std::make_unique<QuickCaptureSource>(
         window, logicalPixelsForComposite);
 #endif

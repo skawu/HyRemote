@@ -43,6 +43,7 @@
 #include "hyremote/core/frame.hpp"
 #include "hyremote/core/input.hpp"
 #include "../src/transport/rfb_trle.hpp"
+
 #include "hyremote/core/storage.hpp"
 #include "hyremote/core/transport.hpp"
 #include "rfb_interaction_latency_stats.hpp"
@@ -1488,12 +1489,20 @@ void testWatermarkSurvivesFramebufferResize()
     CHECK(sendUpdateRequest(socket, true, 0, 0, 96, 80));
     CHECK(readFramebufferUpdate(socket, frame, rectangles));
     CHECK(frame.width == 96 && frame.height == 80);
-    bool desktopSizeSeen = false;
-    for (const UpdateRect &rect : rectangles) {
-        if (rect.encoding == -223)
-            desktopSizeSeen = true;
+    CHECK(rectangles.size() == 1U);
+    if (rectangles.size() == 1U)
+        CHECK(rectangles.front().encoding == -223);
+
+    // DesktopSize is a separate update. Its delivery must leave the new
+    // framebuffer dirty until the viewer requests fresh pixels.
+    CHECK(sendUpdateRequest(socket, false, 0, 0, 96, 80));
+    CHECK(readFramebufferUpdate(socket, frame, rectangles));
+    CHECK(rectangles.size() == 1U);
+    if (rectangles.size() == 1U) {
+        CHECK(rectangles.front().encoding == 15);
+        CHECK(rectangles.front().x == 0 && rectangles.front().y == 0);
+        CHECK(rectangles.front().width == 96 && rectangles.front().height == 80);
     }
-    CHECK(desktopSizeSeen);
     CHECK(frame.get(95, 79) == kMarkColor);
     CHECK(frame.get(64, 64) == kMarkColor);
     CHECK(frame.get(63, 64) == 0x445566U);
@@ -2055,6 +2064,97 @@ void testHighEntropyTrleRawTileBytesAndAlpha()
     }
 }
 
+// #789/#790: a large solid HMI page is encoded as one 4-byte TRLE solid
+// tile per 16x16 region. Do not allocate 3 bytes per *source* pixel to
+// produce a tiny compressed payload. This checks the real QByteArray capacity
+// in the same Qt5/Qt6 runtime build, not a simulated allocator counter.
+// Wire correctness is still checked by the existing RFB/TRLE decode tests.
+void testTrleCompressiblePageDoesNotReserveRawFramebuffer()
+{
+    constexpr std::uint32_t width = 1920U;
+    constexpr std::uint32_t height = 1080U;
+    const auto frame = makeFrame(width, height, 0x203040U);
+    CHECK(frame.storage != nullptr);
+    if (!frame.storage)
+        return;
+    QByteArray encoded;
+    CHECK(HyRemote::detail::appendNativeTrlePayload(
+        encoded, frame, 0U, 0U, width, height));
+    const auto tileCols = (width + 15U) / 16U;
+    const auto tileRows = (height + 15U) / 16U;
+    CHECK(encoded.size() == static_cast<qsizetype>(tileCols * tileRows * 4U));
+    CHECK(!encoded.isEmpty());
+    if (!encoded.isEmpty()) {
+        CHECK(static_cast<std::uint8_t>(encoded.at(0)) == 1U);
+        CHECK(static_cast<std::uint8_t>(encoded.at(1)) == 0x20U);
+        CHECK(static_cast<std::uint8_t>(encoded.at(2)) == 0x30U);
+        CHECK(static_cast<std::uint8_t>(encoded.at(3)) == 0x40U);
+    }
+    // Old implementation reserved 6,220,800 raw CPIXEL bytes regardless
+    // of compression. A 32,640-byte solid payload should have no multi-MiB
+    // capacity reservation. Leave room for Qt5/Qt6 allocator growth policy.
+    CHECK(encoded.capacity() < static_cast<qsizetype>(width * height));
+}
+
+// The deferred reserve must also handle both mixed-page orders: a solid
+// tile preceding a raw tile, and a raw tile preceding a solid tile. These
+// paths exercise both sides of the first-tile reserve decision without a
+// second palette scan or any change to the on-wire mode sequence.
+void testTrleMixedFirstTileOrderPreservesPixels()
+{
+    constexpr std::uint32_t width = 32U, height = 16U;
+    for (const bool solidFirst : {true, false}) {
+        auto storage = hyremote::CpuFrameStorage::createSinglePlane(width * 4U, height);
+        CHECK(storage && storage->mutablePlane(0));
+        if (!storage || !storage->mutablePlane(0))
+            return;
+        auto *base = reinterpret_cast<std::uint8_t *>(storage->mutablePlane(0));
+        const std::uint32_t rawX = solidFirst ? 16U : 0U;
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t x = 0; x < width; ++x) {
+                auto *pixel = base + (static_cast<std::size_t>(y) * width + x) * 4U;
+                if (x >= rawX && x < rawX + 16U) {
+                    const std::uint32_t index = y * 16U + (x - rawX);
+                    pixel[0] = static_cast<std::uint8_t>(index & 255U);
+                    pixel[1] = static_cast<std::uint8_t>((index * 7U) & 255U);
+                    pixel[2] = static_cast<std::uint8_t>((index * 11U) & 255U);
+                } else {
+                    pixel[0] = 0x20U;
+                    pixel[1] = 0x30U;
+                    pixel[2] = 0x40U;
+                }
+                pixel[3] = 255U;
+            }
+        }
+        auto frame = makeFrame(width, height, 0x203040U);
+        frame.storage = std::move(storage);
+        QByteArray encoded;
+        CHECK(HyRemote::detail::appendNativeTrlePayload(
+            encoded, frame, 0U, 0U, width, height));
+        // Each raw 16x16 tile is 1 mode byte + 768 CPIXEL bytes; the solid
+        // tile is 1 mode byte + 3 colour bytes.
+        CHECK(encoded.size() == 773);
+        if (encoded.size() != 773)
+            continue;
+        const qsizetype rawOffset = solidFirst ? 4 : 0;
+        const qsizetype solidOffset = solidFirst ? 0 : 769;
+        CHECK(static_cast<std::uint8_t>(encoded.at(rawOffset)) == 0U);
+        CHECK(static_cast<std::uint8_t>(encoded.at(solidOffset)) == 1U);
+        CHECK(static_cast<std::uint8_t>(encoded.at(solidOffset + 1)) == 0x20U);
+        CHECK(static_cast<std::uint8_t>(encoded.at(solidOffset + 2)) == 0x30U);
+        CHECK(static_cast<std::uint8_t>(encoded.at(solidOffset + 3)) == 0x40U);
+        for (const std::uint32_t index : {0U, 15U, 127U, 255U}) {
+            const qsizetype offset = rawOffset + 1
+                + static_cast<qsizetype>(index * 3U);
+            CHECK(static_cast<std::uint8_t>(encoded.at(offset)) == (index & 255U));
+            CHECK(static_cast<std::uint8_t>(encoded.at(offset + 1))
+                  == ((index * 7U) & 255U));
+            CHECK(static_cast<std::uint8_t>(encoded.at(offset + 2))
+                  == ((index * 11U) & 255U));
+        }
+    }
+}
+
 void testTrlePreferredOverRawOrder()
 {
     const quint16 port = freePort();
@@ -2303,10 +2403,11 @@ void testPartialIncrementalAndResize()
     }
     CHECK(sendUpdateRequest(socket, true, 0, 0, 80, 60));
     CHECK(readFramebufferUpdate(socket, frame, rectangles));
-    CHECK(rectangles.size() == 2U);
-    CHECK(rectangles.size() == 2U && rectangles.front().encoding == -223);
-    CHECK(rectangles.size() == 2U && rectangles.back().encoding == 15);
+    CHECK(rectangles.size() == 1U && rectangles.front().encoding == -223);
     CHECK(frame.width == 80 && frame.height == 60);
+    CHECK(sendUpdateRequest(socket, false, 0, 0, 80, 60));
+    CHECK(readFramebufferUpdate(socket, frame, rectangles));
+    CHECK(rectangles.size() == 1U && rectangles.front().encoding == 15);
     CHECK(frame.get(0, 0) == 0x445566U);
 
     socket.disconnectFromHost();
@@ -2734,18 +2835,21 @@ void testContinuousUpdatesForcedRefreshBounds()
     CHECK(frame.get(40, 40) == background);
     CHECK(frame.get(0, 0) == 0U);
 
-    // A resize must still communicate DesktopSize, but automatic pixel
-    // updates remain clipped to the enabled region.
+    // The size-only update must not cause automatic pixels. An explicit full
+    // request recovers every pixel, not just the ContinuousUpdates region.
     transport->enqueueFrame(makeFrame(96, 96, 0x224466U));
     CHECK(readFramebufferUpdate(socket, frame, rectangles));
-    CHECK(rectangles.size() == 2U);
-    CHECK(rectangles.size() == 2U && rectangles.front().encoding == -223);
-    CHECK(rectangles.size() == 2U && rectangles.back().x == 32
-          && rectangles.back().y == 32 && rectangles.back().width == 32
-          && rectangles.back().height == 32);
+    CHECK(rectangles.size() == 1U && rectangles.front().encoding == -223);
     CHECK(frame.width == 96 && frame.height == 96);
+    CHECK(noFramebufferData(socket));
+    CHECK(sendUpdateRequest(socket, false, 0, 0, 96, 96));
+    CHECK(readFramebufferUpdate(socket, frame, rectangles));
+    CHECK(rectangles.size() == 1U && rectangles.front().encoding == 0);
+    CHECK(rectangles.size() == 1U && rectangles.front().x == 0
+          && rectangles.front().y == 0 && rectangles.front().width == 96
+          && rectangles.front().height == 96);
     CHECK(frame.get(40, 40) == 0x224466U);
-    CHECK(frame.get(0, 0) == 0U);
+    CHECK(frame.get(0, 0) == 0x224466U);
 
     CHECK(sendContinuousUpdates(socket, false, 0, 0, 0, 0));
     CHECK(readEndOfContinuousUpdates(socket));
@@ -2825,8 +2929,8 @@ void testPointerViewportTracksAdvertisedFramebuffer()
 
     CHECK(sendUpdateRequest(socket, true, 0, 0, width, height));
     CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(rectangles.size() == 1U && rectangles.front().encoding == -223);
     CHECK(shown.width == 96 && shown.height == 80);
-    CHECK(shown.get(15, 15) == 0x508060U);
     CHECK(sendPointerButton(socket, false, 18, 19));
     CHECK(recorder.waitFor([](const auto &inputs, const auto &) {
         return std::any_of(inputs.begin(), inputs.end(), [](const auto &e) {
@@ -2847,6 +2951,11 @@ void testPointerViewportTracksAdvertisedFramebuffer()
             CHECK(it->sourceViewport.height == 80U);
         }
     }
+    CHECK(noFramebufferData(socket));
+    CHECK(sendUpdateRequest(socket, false, 0, 0, 96, 80));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(rectangles.size() == 1U && rectangles.front().encoding == 0);
+    CHECK(shown.get(15, 15) == 0x508060U);
     socket.disconnectFromHost();
     waitForDisconnected(socket);
     transport->stop();
@@ -3997,6 +4106,44 @@ void testPendingDamageCoalescesAtDelivery()
     }
 }
 
+// #567/#789: Overlapping per-frame pending damage may sum to >=25% even
+// though the actual UNION covers far less. That must not turn a narrow
+// sparse update into a near-full-screen RFB paint and inflate wire bytes.
+void testOverlappingPendingDamageUsesUniqueCoverage()
+{
+    using HyRemote::detail::RfbDamageRegion;
+    using HyRemote::detail::RfbRect;
+    const RfbRect viewport{0, 0, 256, 256};
+    RfbDamageRegion overlapped;
+    overlapped.add({0, 0, 256, 24});
+    overlapped.add({0, 1, 256, 24}); // 23 pixels of vertical overlap
+    overlapped.add({0, 230, 256, 24});
+    CHECK(overlapped.size() == 3U);
+    // Naive sum: 3*24*256 = 18,432 (>16,384 threshold).
+    // True union: (25+24)*256 = 12,544 (<16,384 threshold).
+    // A mistaken coalesce would send a 256x254 near-full-screen rectangle.
+    const auto sparse = HyRemote::detail::coalesceRfbDamageForPaint(
+        overlapped, 256U, 256U);
+    CHECK(sparse.size() == 3U);
+    HyRemote::detail::RfbUpdateState viewer;
+    viewer.accumulate(overlapped);
+    viewer.request(true, viewport);
+    const auto selected = viewer.selectEligible();
+    CHECK(selected && selected->size() == 3U);
+    if (selected)
+        viewer.commitDelivered(*selected);
+    CHECK(!viewer.hasPendingDamage());
+
+    // A REAL >=25%-union page change must still become one paint rectangle.
+    overlapped.add({0, 120, 256, 24});
+    // Unique union now (25+24+24)*256 = 18,688 (>16,384).
+    const auto dense = HyRemote::detail::coalesceRfbDamageForPaint(
+        overlapped, 256U, 256U);
+    CHECK(dense.size() == 1U);
+    if (dense.size() == 1U)
+        CHECK(dense.rects().front() == (RfbRect{0, 0, 256, 254}));
+}
+
 // #789: 65 sparse-but-row-contiguous 64px changed tiles are only ~13% of
 // a 1920x1080 page. Previously the hard 64-rect bound joined the 65th tile
 // to a near/full-page rectangle before the 25% paint policy could even run.
@@ -5002,6 +5149,10 @@ int main(int argc, char **argv)
     }
 #endif
     QCoreApplication app(argc, argv);
+    if (argc == 2 && std::string(argv[1]) == "--rfb-notify-post-failure") {
+        CHECK(HyRemote::detail::runRfbNotificationPostFailureRegression());
+        return failures == 0 ? 0 : 1;
+    }
 
     const QByteArray trleRawPath = qgetenv("HYREMOTE_RFB_TRLE_RAW_PROFILE_FILE");
     if (!trleRawPath.isEmpty()) {
@@ -5027,6 +5178,7 @@ int main(int argc, char **argv)
         return failures == 0 ? 0 : 1;
     }
 
+    CHECK(HyRemote::detail::runRfbNotificationPostFailureRegression());
     testTrleRawAndIncrementalDelivery();
     testRfbConsumerPressureAndFullRequestWake();
     testDamageAndEncodedFrameShareSnapshot();
@@ -5047,6 +5199,8 @@ int main(int argc, char **argv)
     testNativeRawFastPathAlphaEquivalence();
     testRawFallbackBulkPackingPreservesWireBytes();
     testHighEntropyTrleRawTileBytesAndAlpha();
+    testTrleCompressiblePageDoesNotReserveRawFramebuffer();
+    testTrleMixedFirstTileOrderPreservesPixels();
     testTrlePreferredOverRawOrder();
     testCursorPseudoEncoding();
     testCursorSentAfterPixelFormatWithoutRequest();
@@ -5058,6 +5212,7 @@ int main(int argc, char **argv)
     testDeliveryCoverageIsConservativeForPartialAndOverlappingCuts();
     testSparseDeliveredCutsDoNotResurrectPendingDamage();
     testPendingDamageCoalescesAtDelivery();
+    testOverlappingPendingDamageUsesUniqueCoverage();
     testLargeDamageCoalescesForPaint();
     testExactTileUnionPreventsSparseFullPageInflation();
     testDenseChangedTilesAvoidSparseBoundingAndPaintAsOne();
