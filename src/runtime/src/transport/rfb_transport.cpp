@@ -2112,7 +2112,10 @@ private:
             * static_cast<std::uint64_t>(height);
         if (frameArea == 0)
             return false;
-        const auto pendingArea = damageArea(client.delivery.pendingDamage());
+        // Only damage inside the ContinuousUpdates region can reach this
+        // viewer. Out-of-region damage must not trigger a display delay.
+        const auto pendingArea = damageArea(
+            client.delivery.pendingDamage().intersected(client.continuousRegion));
         return pendingArea * 100U >= frameArea * kLargeDamageSettlePercent;
     }
 
