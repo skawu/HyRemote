@@ -23,7 +23,9 @@ query_pr_associations() {
     local rows run_head_sha details_url prefix remainder run_id job_path run_row
     local event observed_workflow observed_sha observed_branch pr_numbers number found_current
 
-    if ! rows="$(gh api --paginate "repos/${repo}/commits/${head_sha}/check-runs?check_name=pull-request-topology&per_page=100" \
+    # filter=all is required: the GitHub check-runs API defaults to latest, which
+    # can omit an older successful run on the same SHA from another PR.
+    if ! rows="$(gh api --paginate "repos/${repo}/commits/${head_sha}/check-runs?check_name=pull-request-topology&filter=all&per_page=100" \
         --jq '.check_runs[] | select(.name == "pull-request-topology" and .app.slug == "github-actions") | [.head_sha, .details_url] | @tsv' 2>/dev/null)"; then
         echo "::error::unable to enumerate pull-request-topology check runs for ${head_sha}; head-SHA isolation fails closed" >&2
         return 1
