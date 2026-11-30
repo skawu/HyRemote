@@ -4538,6 +4538,33 @@ hyremote::RemoteFrame makeTexturedPageFrame(std::uint32_t width,
     return frame;
 }
 
+void testOverlappingDamageUnionCoverage()
+{
+    using HyRemote::detail::RfbDamageRegion;
+    using HyRemote::detail::coalesceRfbDamageForPaint;
+    using HyRemote::detail::rfbDamageUnionArea;
+
+    // The rectangle sum reaches exactly 25%, but overlap leaves the actual
+    // viewer-visible union below 25%; this must not trigger large-damage settle.
+    RfbDamageRegion overlapping;
+    overlapping.add({0, 0, 64, 32});
+    overlapping.add({40, 0, 64, 32});
+    CHECK(overlapping.size() == 2U);
+    constexpr std::uint64_t frameArea = 128U * 128U;
+    constexpr std::uint64_t summedArea = 2U * 64U * 32U;
+    CHECK(summedArea * 100U >= frameArea * 25U);
+    CHECK(rfbDamageUnionArea(overlapping) == 104U * 32U);
+    CHECK(rfbDamageUnionArea(overlapping) * 100U < frameArea * 25U);
+    CHECK(coalesceRfbDamageForPaint(overlapping, 128U, 128U).size() == 2U);
+
+    // Disjoint regions retain the inexpensive exact sum path.
+    RfbDamageRegion disjoint;
+    disjoint.add({0, 0, 64, 32});
+    disjoint.add({0, 64, 64, 32});
+    CHECK(disjoint.size() == 2U);
+    CHECK(rfbDamageUnionArea(disjoint) == summedArea);
+}
+
 void testLargeDamageSettleWindow()
 {
     constexpr std::uint16_t width = 128;
@@ -5305,6 +5332,7 @@ int main(int argc, char **argv)
     testChangedTileAreaThresholdAndClippedEdges();
     testDisjointSparseOverflowDoesNotInflateFullPage();
     testFullPageTransitionSingleWireRectangle();
+    testOverlappingDamageUnionCoverage();
     testLargeDamageSettleWindow();
     testStaticViewerCaptureDemandFeedback();
     testRfbFeedbackUsesActualServedPixels();
