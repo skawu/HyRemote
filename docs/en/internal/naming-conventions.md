@@ -51,7 +51,9 @@ These V1 QML frontend files predate the `snake_case` rule and keep their names u
 - `src/integrations/qml/QmlRemoteAccess.h`
 - `src/integrations/qml/QmlRemoteAccessDiagnostics.cpp`
 
-They are historical exceptions only, not precedent for new files. New internal source and test files must still use `snake_case`.
+They are historical exceptions only, not precedent for new files. New internal source and test files must still use `snake_case` and the `hy` prefix requirement above.
+
+The repository audits this with `.github/scripts/check_source_naming.py`; the workflow is currently advisory, not a required status. The audit only reports; it never renames or reformats.
 
 ## CMake
 
