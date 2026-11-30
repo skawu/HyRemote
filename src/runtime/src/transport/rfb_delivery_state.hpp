@@ -396,11 +396,17 @@ inline std::uint64_t exactRfbUnionArea(const std::vector<RfbRect> &rects)
     return area;
 }
 
-// Return the actual covered area, not the sum of rectangle areas. Damage
-// regions normally stay disjoint; pay for the bounded sweep only when an
-// overlap can change the coverage decision.
-inline std::uint64_t rfbDamageUnionArea(const RfbDamageRegion &damage)
+// Test whether damage covers a percentage of the frame. Summed area is a
+// safe upper bound: below the threshold we can return without the sweep.
+// Only overlapping rectangles whose sum reaches the threshold need the
+// exact bounded union calculation.
+inline bool rfbDamageCoversPercent(const RfbDamageRegion &damage,
+                                   std::uint64_t frameArea,
+                                   std::uint64_t percent)
 {
+    if (frameArea == 0U || percent == 0U)
+        return false;
+
     const auto &rects = damage.rects();
     std::uint64_t summedArea = 0;
     bool overlaps = false;
@@ -415,7 +421,10 @@ inline std::uint64_t rfbDamageUnionArea(const RfbDamageRegion &damage)
             }
         }
     }
-    return overlaps ? exactRfbUnionArea(rects) : summedArea;
+
+    if (summedArea * 100U < frameArea * percent)
+        return false;
+    return !overlaps || exactRfbUnionArea(rects) * 100U >= frameArea * percent;
 }
 
 inline RfbDamageRegion coalesceRfbDamageForPaint(RfbDamageRegion damage,
@@ -431,7 +440,7 @@ inline RfbDamageRegion coalesceRfbDamageForPaint(RfbDamageRegion damage,
 
     constexpr std::uint64_t kCoalescePercent = 25U;
     const std::uint64_t frameArea = static_cast<std::uint64_t>(width) * height;
-    if (rfbDamageUnionArea(damage) * 100U < frameArea * kCoalescePercent)
+    if (!rfbDamageCoversPercent(damage, frameArea, kCoalescePercent))
         return damage;
 
     RfbDamageRegion result;
