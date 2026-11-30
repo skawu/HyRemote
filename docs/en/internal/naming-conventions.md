@@ -53,6 +53,8 @@ These V1 QML frontend files predate the `snake_case` rule and keep their names u
 
 They are historical exceptions only, not precedent for new files. New internal source and test files must still use `snake_case`.
 
+The repository audits this with `.github/scripts/check_source_naming.py`; the workflow is currently advisory, not a required status. The audit only reports; it never renames or reformats.
+
 ## CMake
 
 - Options and preprocessor macros: `HYREMOTE_` (`HYREMOTE_BUILD_TESTS`, `HYREMOTE_WITH_QPA_PROXY`).

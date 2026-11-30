@@ -53,6 +53,8 @@
 
 它们只作为历史例外，不是新文件的命名先例。新增内部源文件和测试文件仍必须使用 `snake_case`。
 
+仓库以 `.github/scripts/check_source_naming.py` 做命名审计；当前工作流为 advisory，不是 required status。审计只报告，不重命名、不格式化。
+
 ## CMake
 
 - 选项和预处理宏：`HYREMOTE_`（`HYREMOTE_BUILD_TESTS`、`HYREMOTE_WITH_QPA_PROXY`）。
