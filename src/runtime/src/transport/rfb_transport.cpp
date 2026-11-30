@@ -2104,9 +2104,10 @@ private:
             return false;
         // Only damage inside the ContinuousUpdates region can reach this
         // viewer. Out-of-region damage must not trigger a display delay.
-        const auto pendingArea = rfbDamageUnionArea(
-            client.delivery.pendingDamage().intersected(client.continuousRegion));
-        return pendingArea * 100U >= frameArea * kLargeDamageSettlePercent;
+        return rfbDamageCoversPercent(
+            client.delivery.pendingDamage().intersected(client.continuousRegion),
+            frameArea,
+            kLargeDamageSettlePercent);
     }
 
     void flushSettledUpdates()
