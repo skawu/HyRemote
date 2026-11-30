@@ -2154,6 +2154,11 @@ private:
                 area += static_cast<std::uint64_t>(rect.width)
                     * static_cast<std::uint64_t>(rect.height);
             }
+            const std::size_t tracedRects = resized ? 1U : selected.size();
+            const std::uint64_t tracedArea = resized ? 0U : area;
+            const char *tracedEncoding = resized
+                ? "desktop_size"
+                : (client.preferredEncoding == ClientEncoding::Trle ? "trle" : "raw");
             std::fprintf(
                 stderr,
                 "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
@@ -2161,10 +2166,10 @@ private:
                 static_cast<unsigned long long>(frame->id),
                 static_cast<unsigned long long>(traceUpdateId),
                 static_cast<unsigned long long>(client.traceViewerId),
-                selected.size(),
-                static_cast<unsigned long long>(area),
+                tracedRects,
+                static_cast<unsigned long long>(tracedArea),
                 static_cast<long long>(update.size()),
-                client.preferredEncoding == ClientEncoding::Trle ? "trle" : "raw",
+                tracedEncoding,
                 static_cast<long long>(sinceLastUs),
                 static_cast<long long>(queued));
         }
