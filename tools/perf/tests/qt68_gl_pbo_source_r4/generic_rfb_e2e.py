@@ -68,7 +68,7 @@ def main():
     require(env.get("QSG_RHI_BACKEND") == "opengl",
             "This test qualifies only exact Qt6.8.3 OpenGL RHI")
     cmd = [str(args.exe.resolve()), "-plugin", f"hyremote:port={port}", "--test-seconds", "30"]
-    started = time.monotonic()
+    harness_started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="hyremote-r4-generic-") as temp:
         logpath = args.out.parent / f"generic-{args.arm.lower()}-host.log"
         with logpath.open("w", encoding="utf-8") as log:
@@ -83,12 +83,16 @@ def main():
                 png = Path(temp) / "viewer-frame.png"
                 colors = set()
                 frames_observed = 0
+                initial_frame_started = time.monotonic()
                 with api.connect(f"127.0.0.1::{port}", password=None, timeout=12) as viewer:
                     # One real framebuffer frame first, then repeatedly sample
                     # *the same connected RFB client* as ordinary QML Timer
                     # drives new Scene Graph pixels. Do not infer all source
                     # events were seen: this is a bounded delivery smoke.
                     viewer.captureScreen(str(png))
+                    # Includes TCP/RFB connect, handshake, the complete framebuffer
+                    # update, decode and PNG write. It is not physical display paint.
+                    initial_connect_to_frame_png_s = time.monotonic() - initial_frame_started
                     for index in range(12):
                         if index:
                             time.sleep(0.3)
@@ -125,13 +129,18 @@ def main():
                 require(shape == expected_size,
                         f"incorrect RFB logical composite framebuffer size at screen DPR={args.scale_factor}: "
                         f"actual={shape} expected={expected_size}")
+                reconnect_connect_to_frame_png_s = None
                 if args.scale_factor != 1.0:
                     # The reported Windows DPR failure also closed the listener
                     # after the original RFB session reset. Exercise a NEW
                     # connection to the same still-alive Host in the same run.
+                    reconnect_frame_started = time.monotonic()
                     with api.connect(f"127.0.0.1::{port}", password=None, timeout=12) as reconnect:
                         reconnect_png = Path(temp) / "reconnected-dpr.png"
                         reconnect.captureScreen(str(reconnect_png))
+                        # Includes the new TCP/RFB connection and its first complete
+                        # framebuffer PNG, not the preceding dynamic-sampling phase.
+                        reconnect_connect_to_frame_png_s = time.monotonic() - reconnect_frame_started
                         reconnect_size, _, _ = sample(reconnect_png)
                         require(reconnect_size == expected_size,
                                 f"DPR reconnect pixel size changed: {reconnect_size}")
@@ -140,7 +149,7 @@ def main():
                         f"actual RFB pixel mismatch top-left={top_left}, expected={expected}")
                 require(all(abs(a - b) <= 3 for a,b in zip(bottom_right, expected)),
                         f"actual RFB pixel mismatch bottom-right={bottom_right}, expected={expected}")
-                elapsed = time.monotonic() - started
+                harness_total_elapsed_s = time.monotonic() - harness_started
                 log.flush()
                 trace = logpath.read_text(encoding="utf-8")
                 require("APP_READY" in trace and "PLATFORM_NAME=xcb" in trace,
@@ -164,7 +173,7 @@ def main():
                             "OFF product unexpectedly selected experimental PBO source")
                     require(native_accepted == 0, "OFF accepted experimental pixels")
                 result = {
-                    "schema": "hyremote-r4-generic-rfb-real-viewport/1",
+                    "schema": "hyremote-r4-generic-rfb-real-viewport/2",
                     "arm": args.arm,
                     "qt": "6.8.3",
                     "platform": "xcb",
@@ -182,7 +191,13 @@ def main():
                     "dynamic_source_colors_visible_via_real_rfb": sorted(colors),
                     "dynamic_rfb_viewport_observations": frames_observed,
                     "dynamic_qml_timed_source_changes_minimum": 2,
-                    "wall_time_to_first_complete_frame_s": round(elapsed, 3),
+                    "initial_rfb_connect_to_complete_frame_png_s": round(initial_connect_to_frame_png_s, 6),
+                    "reconnect_rfb_connect_to_complete_frame_png_s": (
+                        round(reconnect_connect_to_frame_png_s, 6)
+                        if reconnect_connect_to_frame_png_s is not None else None
+                    ),
+                    "harness_total_elapsed_s": round(harness_total_elapsed_s, 6),
+                    "frame_timing_semantics": "client TCP/RFB connect through complete framebuffer PNG; not physical Viewer paint",
                     "real_physical_viewer": False,
                     "full_dynamic_consistency_test": False,
                     "qualified_for_product": False,
