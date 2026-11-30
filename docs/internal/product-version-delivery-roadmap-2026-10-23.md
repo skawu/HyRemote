@@ -1,9 +1,9 @@
 # HyRemote 开源 SDK/Runtime 产品版本路线图：Qt 5.15 + Qt 6.8 首轮 GA，Qt 6.5 + Qt 6.12 后置
 
-> **仓库范围与当前状态（2026-11-28）：** 本路线图只管理 HyRemote 独立开源 SDK/Runtime 的公开 API、四种接入方式、Qt 目标适配、RFB 传输、构建/安装/部署、安全、性能、资源生命周期、开发诊断和兼容性。它不列示其它产品范围。最新正式发行是 V0.3.5.1；V0.3.5.2 为尚未激活的客户维护计划；V0.3.6.0 已登记为 SDK 开发与诊断工作台，#581 实施完成，#586 新范围验收仍开放。旧候选保持 Draft/HOLD，不构成发行授权。
+> **仓库范围与当前状态（2026-11-30）：** 本路线图只管理 HyRemote 独立开源 SDK/Runtime 的公开 API、四种接入方式、Qt 目标适配、RFB 传输、构建/安装/部署、安全、性能、资源生命周期、开发诊断和兼容性。它不列示其它产品范围。最新正式发行是 V0.3.5.1；V0.3.5.2 客户维护 train 已激活但未发布；V0.3.6.0 已登记为 SDK 开发与诊断工作台，#581 实施完成，#586 新范围验收仍开放。旧候选保持 Draft/HOLD，不构成发行授权。
 
 
-> **2026-11-27 当前执行状态（优先于所有历史排期）：** Human [H-T01=B 正式裁决](https://github.com/skawu/HyRemote/issues/594#issuecomment-7214790385) 将 Tool 转为 SDK 研发与诊断工具。V0.3.5.1 已正式发布，客户现场静态单 Viewer CPU 改善，#567/#790 未解决；独立维护 V0.3.5.2 为计划目标、未激活。V0.3.6.0 保持版号，重新定义为开发诊断工作台首期；旧冻结发行候选 HOLD，受审候选更新前不得发行。原已发布 RFB 访问仅作兼容维护，不新增 Viewer 功能，暂不设退役日期；不扩建设备/远程会话工作台，不重写 Viewer。其余 Qt/SDK、Docker、RC、GA、既定维护与发布保护不变。
+> **2026-11-30 当前执行状态（优先于所有历史排期）：** Human 已要求激活 V0.3.5.2 客户维护 train；以 #790 优先、#567 归因后收口，未解决项保持 OPEN。V0.3.5.1 已正式发布，客户现场静态单 Viewer CPU 改善，#567/#790 未解决。V0.3.6.0 保持版号，重新定义为开发诊断工作台首期；旧冻结发行候选 HOLD，受审候选更新前不得发行。原已发布 RFB 访问仅作兼容维护，不新增 Viewer 功能，暂不设退役日期；不扩建设备/远程会话工作台，不重写 Viewer。其余 Qt/SDK、Docker、RC、GA、既定维护与发布保护不变。
 
 > **仓库职责：** HyRemote 是独立开源 SDK/Runtime；本文件只决定本仓 API、版本、兼容性和发行计划。外部使用者可固定消费已发布 SHA，但不改变本仓产品所有权、研发或发布权。
 
@@ -34,7 +34,7 @@
 
 **V0.4.0.0 继续保持 `conditional_trains.active=false`**；#235 只在 V0.3 家族 GA 必备范围已实现、#602 release authority 可关闭、真实 Qt5/Qt6.8 Windows 产品证据齐备时负责启动 RC。任何将“Qt5/Qt6 正式适配、SDK 安装消费者、QML/Generic/QPA 补实现、Tool 新功能”安排在 V0.4 的开发计划，全部退回 V0.3 家族安排。
 
-**后续产品排期**：V0.3.5.0 宿主配置/静态文字水印已发布，V0.3.5.1 独立维护已发布；V0.3.6.0 为开发与诊断工作台首期，V0.3.7.0 Docker #592 条件性交付；Qt6.5/6.12 依计划 V1.0.1.0 / V1.0.2.0 且严格 V1 GA 后 #605。真实用户场景/环境及现行保护合格后才可发布。
+**后续产品排期**：V0.3.5.0 宿主配置/静态文字水印已发布，V0.3.5.1 独立维护已发布；V0.3.5.2 客户维护 train 已激活但未发布，优先 #790、随后 #567；V0.3.6.0 为开发与诊断工作台首期，V0.3.7.0 Docker #592 条件性交付；Qt6.5/6.12 依计划 V1.0.1.0 / V1.0.2.0 且严格 V1 GA 后 #605。真实用户场景/环境及现行保护合格后才可发布。
 
 **不改变已发布历史**：V0.3.3.0 是合法发布基线。V0.3.4.0 开发 train 已由版本准入 PR #655 合并到 develop；它使当前开发目标具备机器登记，但不等于 Release 已就绪，后续仍按 #24/#95 通过 PR/CI/Review 和发布闭环。
 
@@ -54,7 +54,7 @@
 ### 冲突处理协议
 
 1. 本地 Owner 每次开始工作都从 `develop` 的当前 HEAD 读取本文件和 `.github/release/release-trains.json`，再读取本次责任 Issue；不得从旧分支或记忆中的路线图取版本。
-2. `PLANNED` 不等于 machine 登记或开发/发行资格。V0.3.4.0、V0.3.5.0、V0.3.5.1 已发布；V0.3.6.0 的新产品范围须经本次受审路线图与 machine 记录同步；V0.3.7.0 及其他计划维持原条件；V0.4.0.0 仍为 `active:false`，V1.0.0.0 未完成 GA 资格。
+2. `PLANNED` 不等于 machine 登记或开发/发行资格。V0.3.4.0、V0.3.5.0、V0.3.5.1 已发布；V0.3.5.2 客户维护 train 已激活但未发布；V0.3.6.0 的新产品范围须经本次受审路线图与 machine 记录同步；V0.3.7.0 及其他计划维持原条件；V0.4.0.0 仍为 `active:false`，V1.0.0.0 未完成 GA 资格。
 3. 若 Issue #594/#605 的新决定与本文件不同，或本文件与 machine manifest 冲突，本地 Owner 不自行选一边、不开始依赖该冲突的 Feature，也不创建 release/tag/Supported 声明。将状态标为 `PLANNING_RECONCILIATION_REQUIRED`，由 Owner 在 #594 记录日期、旧→新版本、原因、依赖/用户/CI/支持范围影响，并提交路线图同步 PR；涉及 machine activation/mandatory 的再单独提交 machine PR。**只有相应审查 PR 合并后，新规划/机器状态才成为当前事实。**
 4. 新功能的 Issue 应链接到本路线图并记录其用户成果、验收、依赖和真实证据；Issue 不另行维护全局版本表。路线图每次改动须同步中英文版本摘要与本文件的回归检查。
 5. 任何证据缺失都保留 `NOT_RUN` / `UNQUALIFIED`；不能从“有计划”“有 train”“CI 通过其他单元”推断产品支持。
@@ -92,6 +92,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 | **V0.3.3.0** | Raw/TRLE + Damage 增量、维护版真实 GUI Viewer 互操作 | #144/#175；Windows Qt6.8.3 L2 85/85；真实 Viewer 等部分证明不在同一 release HEAD，受勘误限制；#370 持续性能责任 | **RELEASED 2026-10-24**；不再开发该 Feature |
 | **V0.3.4.0** | **跨 Qt 主版本 SDK 用户交付**：Windows Qt5.15.2 / Qt6.8.3，正确 Kit/ABI、可安装/部署的四条适用前端、真实应用 + Viewer | **#603 产品 Owner；#265 适配；#566 Kit UX；#57 逐单元资格；#209 架构**。A01–D05/E01：真实 Qt5/6 targets、Qt API/Private ingress、source/installed/qmake consumers、negative tests、Viewer、精确 SHA CI；不把 Qt5 Quick/QML/Generic/QPA 未验收称 PASS | **RELEASED 2026-10-29**；已登记并正式发布，不重启已交付 Feature |
 | **V0.3.5.0** | **可运维宿主配置 + 服务端静态文字水印**：客户可决定 config/state/secret 路径；标准 RFB Viewer 看得到文字，不污染本地 Qt 窗口 | **#591 → #589**；四接入前端共用 Runtime 路径与远端出帧处理；中文/英文文本、合法配置、Raw/TRLE/Damage/Resize/多 Viewer、路径权限/重启、真实 Viewer，独立性能与安全验收；Logo 不在本版 | **RELEASED 2026-11-24**；#95 发行及回合已完成，现场反馈独立维护 |
+| **V0.3.5.2** | **客户维护**：从 V0.3.5.1 纳入经证据确认的最小 CPU、画面刷新、内存/资源修复，不新增产品能力 | **#1105 候选冻结；#790 优先、#567 归因后收口、#789 仅按证据残余**；沿用 #609/#95/#1008 与现有精确候选门禁 | **ACTIVATED / UNRELEASED**；未解决项保持 OPEN，不表示缺陷已解决，不新增平台承诺 |
 | **V0.3.6.0** | **HyRemoteTool SDK 开发与诊断工作台 S1**：本地 SDK/Qt Kit 静态核对、四接入准确最小指导、显式协议/帧验证、基础诊断/脱敏报告、本机语言；存量 RFB 兼容入口不扩展 | **#579 B 产品设计、#581 研发导航及静态核对/指导、#582/#583/#584 存量兼容安全回归、#585 基础诊断、#590 语言、#586 同 SHA 实装研发任务验收**；既有兼容、安全、部署、候选门禁继续 | **已登记 train 的范围修订；旧候选 HOLD**；#587/#588 仍为后续深化计划 |
 | **V0.3.7.0** | **用户 Qt 应用与 HyRemote 的真实 Docker 联合部署**：Qt 应用、插件、RFB、挂载 config/state/secret、非 root、重建保持配置 | **#592，依赖 #591/#589**；必须真实 Dockerfile/Compose、Qt App container、RFB Viewer、restart/recreate 与权限测试；没有 Linux/Docker 实验事实只能 NOT_RUN | **PLANNED / CONDITIONAL**；非 Windows 首 GA mandatory；若缺真实环境，RC 冻结前需显式作出保留/移版决定，**不得因其未实现直接进入 V0.4 开发 Docker 功能** |
 | **V0.4.0.0** | **Release Candidate 资格验证，不是功能开发** | **#235/#343/#57/#370/#602/#269**；只冻结并证明已在 V0.3 家族实现的 Windows Qt5.15/6.8 真实适用单元和已交付 Tool/Host 功能，真实 Viewer、安装/安全/性能/回滚、CI、P1/P2；不承诺未实测 Docker/Linux | **CONDITIONAL_RC / NOT_ACTIVE**，`active:false` 保持；缺实现即退回相应 V0.3.x，不准由本地 Owner 以 V0.4 做功能开发 |
@@ -144,7 +145,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 
 **四种对等接入方式：** Embedded C++ API、Declarative QML API、Generic Plugin、Transparent QPA Proxy。它们共享一套 Core/Shared Runtime；Widgets 与 Qt Quick 是 UI 目标，不是新增 Runtime。Qt5.15/Qt6.8 的实际合格单元逐个按 Windows Qt Kit/CPU/编译器/Qt patch、C++/QML/Generic/QPA 路线、Widgets/Quick、安装消费者、RFB Viewer 和 QPA exact Private ABI 判断，不承诺未经实测的所有组合。
 
-**GA 前产品交付主线**：V0.3.4.0、V0.3.5.0、V0.3.5.1 已发布 → V0.3.5.2 维护计划（未激活）→ V0.3.6.0 Tool S1（已登记）→ V0.3.7.0 条件 Docker → V0.4 RC 资格冻结 → V1 GA；GA 后既定 Feature 不变。现场维护根据真实反馈另行分流。
+**GA 前产品交付主线**：V0.3.4.0、V0.3.5.0、V0.3.5.1 已发布 → V0.3.5.2 客户维护 train（已激活，未发布）→ V0.3.6.0 Tool S1（已登记）→ V0.3.7.0 条件 Docker → V0.4 RC 资格冻结 → V1 GA；GA 后既定 Feature 不变。现场维护根据真实反馈另行分流。
 
 ## 二、版本与功能完整分配
 
