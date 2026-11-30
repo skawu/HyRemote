@@ -57,6 +57,7 @@ void appendS32(QByteArray &data, qint32 value)
 RfbClient::RfbClient(QObject *parent)
     : QObject(parent)
 {
+    m_socket.setReadBufferSize(kSocketReadBufferBytes);
     m_statsPoll.setInterval(500);
     m_statsPoll.setTimerType(Qt::CoarseTimer);
     connect(&m_statsPoll, &QTimer::timeout, this, &RfbClient::pollStats);
