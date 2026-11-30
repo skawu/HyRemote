@@ -351,8 +351,8 @@ inline RfbDamageRegion fullRfbDamage(std::uint32_t width, std::uint32_t height)
 // frame to its bounding rectangle (one paint for a page transition).
 // Pending damage can contain partially overlapping rectangles when a viewer
 // waits across several updates. Their summed area is not the actual area.
-// This bounded x-sweep is used only when such overlaps may falsely trigger the
-// 25%-coverage policy; the normal non-overlapping path stays on its fast sum.
+// This bounded x-sweep is used only when overlaps can change a 25%-coverage
+// decision; the normal non-overlapping path stays on its fast sum.
 inline std::uint64_t exactRfbUnionArea(const std::vector<RfbRect> &rects)
 {
     std::vector<std::int32_t> xs;
@@ -396,6 +396,28 @@ inline std::uint64_t exactRfbUnionArea(const std::vector<RfbRect> &rects)
     return area;
 }
 
+// Return the actual covered area, not the sum of rectangle areas. Damage
+// regions normally stay disjoint; pay for the bounded sweep only when an
+// overlap can change the coverage decision.
+inline std::uint64_t rfbDamageUnionArea(const RfbDamageRegion &damage)
+{
+    const auto &rects = damage.rects();
+    std::uint64_t summedArea = 0;
+    bool overlaps = false;
+    for (std::size_t i = 0; i < rects.size(); ++i) {
+        const RfbRect &rect = rects[i];
+        summedArea += static_cast<std::uint64_t>(rect.width)
+            * static_cast<std::uint64_t>(rect.height);
+        for (std::size_t j = 0; j < i; ++j) {
+            if (!intersectRfbRect(rect, rects[j]).empty()) {
+                overlaps = true;
+                break;
+            }
+        }
+    }
+    return overlaps ? exactRfbUnionArea(rects) : summedArea;
+}
+
 inline RfbDamageRegion coalesceRfbDamageForPaint(RfbDamageRegion damage,
                                                  std::uint32_t width,
                                                  std::uint32_t height)
@@ -403,30 +425,13 @@ inline RfbDamageRegion coalesceRfbDamageForPaint(RfbDamageRegion damage,
     if (damage.size() <= 1U || width == 0U || height == 0U)
         return damage;
 
-    std::uint64_t covered = 0;
     RfbRect all;
-    for (const RfbRect &rect : damage.rects()) {
-        covered += static_cast<std::uint64_t>(rect.width) * static_cast<std::uint64_t>(rect.height);
+    for (const RfbRect &rect : damage.rects())
         all = boundRfbRects(all, rect);
-    }
+
     constexpr std::uint64_t kCoalescePercent = 25U;
     const std::uint64_t frameArea = static_cast<std::uint64_t>(width) * height;
-    if (covered * 100U < frameArea * kCoalescePercent)
-        return damage;
-
-    // Only a possible overlap pays for the exact bounded sweep. Disjoint
-    // 25%+ page transitions still coalesce to one paint rectangle as before.
-    const auto &rects = damage.rects();
-    bool overlaps = false;
-    for (std::size_t i = 0; i < rects.size() && !overlaps; ++i) {
-        for (std::size_t j = 0; j < i; ++j) {
-            if (!intersectRfbRect(rects[i], rects[j]).empty()) {
-                overlaps = true;
-                break;
-            }
-        }
-    }
-    if (overlaps && exactRfbUnionArea(rects) * 100U < frameArea * kCoalescePercent)
+    if (rfbDamageUnionArea(damage) * 100U < frameArea * kCoalescePercent)
         return damage;
 
     RfbDamageRegion result;
