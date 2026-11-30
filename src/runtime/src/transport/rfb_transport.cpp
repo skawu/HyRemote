@@ -1865,16 +1865,6 @@ private:
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 
-    static std::uint64_t damageArea(const RfbDamageRegion &damage)
-    {
-        std::uint64_t area = 0;
-        for (const RfbRect &rect : damage.rects()) {
-            area += static_cast<std::uint64_t>(rect.width)
-                * static_cast<std::uint64_t>(rect.height);
-        }
-        return area;
-    }
-
     bool shouldDeferSettledUpdate(const ClientState &client, int width, int height,
                                   bool geometryChanged) const
     {
@@ -1892,9 +1882,10 @@ private:
             * static_cast<std::uint64_t>(height);
         if (frameArea == 0)
             return false;
-        const auto pendingArea = damageArea(
-            client.delivery.pendingDamage().intersected(client.continuousRegion));
-        return pendingArea * 100U >= frameArea * kLargeDamageSettlePercent;
+        return rfbDamageCoversPercent(
+            client.delivery.pendingDamage().intersected(client.continuousRegion),
+            frameArea,
+            kLargeDamageSettlePercent);
     }
 
     void flushSettledUpdates()
