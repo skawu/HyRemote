@@ -409,21 +409,22 @@ inline bool rfbDamageCoversPercent(const RfbDamageRegion &damage,
 
     const auto &rects = damage.rects();
     std::uint64_t summedArea = 0;
-    bool overlaps = false;
-    for (std::size_t i = 0; i < rects.size(); ++i) {
-        const RfbRect &rect = rects[i];
+    for (const RfbRect &rect : rects) {
         summedArea += static_cast<std::uint64_t>(rect.width)
             * static_cast<std::uint64_t>(rect.height);
+    }
+    if (summedArea * 100U < frameArea * percent)
+        return false;
+
+    bool overlaps = false;
+    for (std::size_t i = 0; i < rects.size() && !overlaps; ++i) {
         for (std::size_t j = 0; j < i; ++j) {
-            if (!intersectRfbRect(rect, rects[j]).empty()) {
+            if (!intersectRfbRect(rects[i], rects[j]).empty()) {
                 overlaps = true;
                 break;
             }
         }
     }
-
-    if (summedArea * 100U < frameArea * percent)
-        return false;
     return !overlaps || exactRfbUnionArea(rects) * 100U >= frameArea * percent;
 }
 
