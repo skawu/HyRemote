@@ -4624,6 +4624,128 @@ void testLargeDamageSettleWindow()
     CHECK(fbuCount < 8);
 }
 
+void testLargeDamageSettleDeadlineIsPerViewer()
+{
+    constexpr std::uint16_t width = 128;
+    constexpr std::uint16_t height = 128;
+    const QByteArray settleEnv = "HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS";
+    const QByteArray previousSettle = qgetenv(settleEnv.constData());
+    const bool hadSettle = qEnvironmentVariableIsSet(settleEnv.constData());
+    struct RestoreSettleEnv {
+        QByteArray name;
+        QByteArray previous;
+        bool had;
+        ~RestoreSettleEnv()
+        {
+            if (had)
+                qputenv(name.constData(), previous);
+            else
+                qunsetenv(name.constData());
+        }
+    } restoreSettle{settleEnv, previousSettle, hadSettle};
+    qputenv(settleEnv.constData(), "200");
+
+    const quint16 port = freePort();
+    CHECK(port != 0);
+    if (port == 0)
+        return;
+
+    Recorder recorder;
+    std::atomic<int> changedFrames{0};
+    auto transport = startTransport(
+        port, recorder, makeFrame(width, height, 0x101010U), {}, {},
+        [&](bool changed) {
+            if (changed)
+                ++changedFrames;
+        });
+    CHECK(transport != nullptr);
+    if (!transport)
+        return;
+
+    QTcpSocket earlyViewer;
+    std::uint16_t actualWidth = 0;
+    std::uint16_t actualHeight = 0;
+    const bool earlyConnected = connectRawRfb(
+        earlyViewer, port, false, &actualWidth, &actualHeight);
+    CHECK(earlyConnected && actualWidth == width && actualHeight == height);
+    if (!earlyConnected) {
+        transport->stop();
+        return;
+    }
+    CHECK(sendSetEncodings(earlyViewer, {-313, 0}));
+    CHECK(readExact(earlyViewer, 1) == QByteArray(1, char(150)));
+    TestFramebuffer earlyFrame;
+    earlyFrame.resize(width, height);
+    std::vector<UpdateRect> earlyRects;
+    CHECK(sendUpdateRequest(earlyViewer, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(earlyViewer, earlyFrame, earlyRects));
+    CHECK(sendContinuousUpdates(earlyViewer, true, 0, 0, width, height));
+
+    const auto waitForChanged = [&](int expected) {
+        QElapsedTimer timer;
+        timer.start();
+        while (changedFrames.load() < expected && timer.elapsed() < 1000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return changedFrames.load() >= expected;
+    };
+
+    const int beforeEarlyDamage = changedFrames.load();
+    transport->enqueueFrame(makeFrame(width, height, 0x202020U));
+    CHECK(waitForChanged(beforeEarlyDamage + 1));
+    // Let the first Viewer arm the shared timer before the second Viewer joins.
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+    QTcpSocket lateViewer;
+    const bool lateConnected = connectRawRfb(
+        lateViewer, port, false, &actualWidth, &actualHeight);
+    CHECK(lateConnected && actualWidth == width && actualHeight == height);
+    if (!lateConnected) {
+        earlyViewer.disconnectFromHost();
+        waitForDisconnected(earlyViewer);
+        transport->stop();
+        return;
+    }
+    CHECK(sendSetEncodings(lateViewer, {-313, 0}));
+    CHECK(readExact(lateViewer, 1) == QByteArray(1, char(150)));
+    TestFramebuffer lateFrame;
+    lateFrame.resize(width, height);
+    std::vector<UpdateRect> lateRects;
+    CHECK(sendUpdateRequest(lateViewer, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(lateViewer, lateFrame, lateRects));
+    CHECK(sendContinuousUpdates(lateViewer, true, 0, 0, width, height));
+
+    // The late Viewer has a newer lastUpdateSentAt than the early Viewer's
+    // already-active timer. Its own 200ms settle deadline must still be honored.
+    const auto lateBaseline = std::chrono::steady_clock::now();
+    const int beforeLateDamage = changedFrames.load();
+    transport->enqueueFrame(makeFrame(width, height, 0x303030U));
+    CHECK(waitForChanged(beforeLateDamage + 1));
+
+    QElapsedTimer arrivalWait;
+    arrivalWait.start();
+    bool lateUpdateReady = false;
+    while (!lateUpdateReady && arrivalWait.elapsed() < 500) {
+        if (lateViewer.bytesAvailable() > 0)
+            lateUpdateReady = true;
+        else
+            lateViewer.waitForReadyRead(10);
+    }
+    const auto lateArrival = std::chrono::steady_clock::now();
+    const auto lateLatencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        lateArrival - lateBaseline).count();
+    CHECK(lateUpdateReady);
+    CHECK(lateLatencyMs >= 185);
+    CHECK(lateLatencyMs < 500);
+    if (lateUpdateReady)
+        CHECK(readFramebufferUpdate(lateViewer, lateFrame, lateRects));
+
+    lateViewer.disconnectFromHost();
+    waitForDisconnected(lateViewer);
+    earlyViewer.disconnectFromHost();
+    waitForDisconnected(earlyViewer);
+    transport->stop();
+}
+
 void testFullPageTransitionSingleWireRectangle()
 {
     constexpr std::uint16_t width = 512;
@@ -5306,6 +5428,7 @@ int main(int argc, char **argv)
     testDisjointSparseOverflowDoesNotInflateFullPage();
     testFullPageTransitionSingleWireRectangle();
     testLargeDamageSettleWindow();
+    testLargeDamageSettleDeadlineIsPerViewer();
     testStaticViewerCaptureDemandFeedback();
     testRfbFeedbackUsesActualServedPixels();
     testRequestPausedViewerDoesNotStallContinuousPeer();
