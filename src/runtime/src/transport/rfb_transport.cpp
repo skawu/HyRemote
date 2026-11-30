@@ -17,6 +17,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -570,6 +572,7 @@ public:
     {
         if (m_server)
             return false;
+        m_traceUpdates = std::getenv("HYREMOTE_RFB_TRACE_UPDATES") != nullptr;
         m_server = new QTcpServer(this);
         m_server->setMaxPendingConnections(kMaxClients);
         connect(m_server, &QTcpServer::newConnection, this, [this] { acceptPendingClients(); });
@@ -2136,6 +2139,35 @@ private:
             protocolFailure(client, "RFB socket write failed");
             return;
         }
+        // #567 field diagnostic: opt-in per-FBU trace to distinguish a sequence
+        // of small updates from one full-frame update followed by Viewer-side
+        // tile painting. Disabled unless HYREMOTE_RFB_TRACE_UPDATES is set.
+        if (m_traceUpdates) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto sinceLastUs = m_lastTraceUpdate.time_since_epoch().count() == 0
+                ? -1
+                : std::chrono::duration_cast<std::chrono::microseconds>(
+                      now - m_lastTraceUpdate).count();
+            m_lastTraceUpdate = now;
+            std::uint64_t area = 0;
+            for (const RfbRect &rect : selected.rects()) {
+                area += static_cast<std::uint64_t>(rect.width)
+                    * static_cast<std::uint64_t>(rect.height);
+            }
+            std::fprintf(
+                stderr,
+                "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
+                "area=%llu bytes=%lld encoding=%s since_last_us=%lld queued=%lld\n",
+                static_cast<unsigned long long>(frame->id),
+                static_cast<unsigned long long>(traceUpdateId),
+                static_cast<unsigned long long>(client.traceViewerId),
+                selected.size(),
+                static_cast<unsigned long long>(area),
+                static_cast<long long>(update.size()),
+                client.preferredEncoding == ClientEncoding::Trle ? "trle" : "raw",
+                static_cast<long long>(sinceLastUs),
+                static_cast<long long>(queued));
+        }
         // socket->write only queues local Qt bytes. This is not a network
         // receipt, viewer decode or physical present timestamp.
         HYREMOTE_P1_TRACE_VIEWER_UPDATE(
@@ -2181,6 +2213,8 @@ private:
     bool m_stopping = false;
     bool m_backpressureReported = false;
     bool m_noDemandReported = false;
+    bool m_traceUpdates = false;
+    std::chrono::steady_clock::time_point m_lastTraceUpdate{};
     QTcpSocket *m_encodingSocket = nullptr; // RFB worker-thread only, never retained
 };
 
