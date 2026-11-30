@@ -62,7 +62,10 @@ namespace {
 void releaseFreeProcessHeapToOs() noexcept
 {
 #if defined(__GLIBC__) && defined(__linux__)
-    malloc_trim(0);
+    // The developer-only probe records caller-thread CPU and elapsed wall time.
+    // It does not infer bytes returned or RSS/PSS benefit from malloc_trim's result.
+    HYREMOTE_P1_SCOPE(HeapTrim);
+    (void)malloc_trim(0);
 #endif
 }
 

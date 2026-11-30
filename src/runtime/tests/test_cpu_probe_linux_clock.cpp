@@ -5,6 +5,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -75,6 +78,12 @@ int main(int argc, char **argv)
         HYREMOTE_P1_SCOPE(WatermarkCompose);
         burnCpuFor(std::chrono::milliseconds(12));
     }
+#if defined(__GLIBC__)
+    {
+        HYREMOTE_P1_SCOPE(HeapTrim);
+        (void)malloc_trim(0);
+    }
+#endif
 
     if (!check(threadCpuNs(afterThread), "thread clock failed after work")
         || !check(processCpuNs(afterProcess), "process clock failed after work")
@@ -109,6 +118,15 @@ int main(int argc, char **argv)
         || !check(json.find("\"cpu_samples_missing\":0") != std::string::npos,
                   "CPU stage samples missing"))
         return 7;
+#if defined(__GLIBC__)
+    if (!check(json.find("\"heap_trim\":{\"calls\":1") != std::string::npos,
+               "glibc heap-trim stage not counted"))
+        return 7;
+#else
+    if (!check(json.find("\"heap_trim\":{\"calls\":0") != std::string::npos,
+               "non-glibc heap-trim stage should remain unused"))
+        return 7;
+#endif
 
     // Legacy CPU parser still sees ONLY schema=2 rows. Frame records
     // must be in their own file and not appended to that old format.
