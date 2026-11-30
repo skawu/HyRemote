@@ -85,7 +85,7 @@ hyremote_deploy(TARGET MyQmlApp QML)
 
 The QML backing payload is not a second public C++ Runtime target.
 
-> The installed QML-only consumer and deployed diagnostic path have L1 regression evidence. Formal V0.3.0.0 release qualification still requires the exact frozen-candidate L2 Windows and Linux four-route gate. Peer status is not a claim for unqualified Qt or platform combinations.
+> The installed QML-only consumer and deployed diagnostic path have L1 regression evidence. The historical V0.3.0.0 release qualification remains defined by its tag; the current V0.3.5.1 maintenance release declares no new L2 four-route gate. Peer status is not a claim for unqualified Qt or platform combinations.
 
 ## QPA payload: peer integration route with exact private ABI
 
@@ -105,7 +105,7 @@ The application remains Qt-only at link level. The installed SDK does not expose
 
 QPA uses the Qt private ABI and therefore has an exact-version compatibility boundary. The current reference is Qt 6.8.3 on Windows x86_64 and Linux x86_64.
 
-> QPA installed-consumer and product-fit tests exist on the Qt 6.8.3 Windows and Linux reference cells. V0.3.0.0 acceptance still requires an exact frozen-candidate L2 gate. Do not infer compatibility with another Qt patch, QPA delegate, or graphics stack.
+> QPA installed-consumer and product-fit tests exist on the Qt 6.8.3 Windows and Linux reference cells. The historical V0.3.0.0 acceptance remains defined by its frozen-candidate L2 gate; the current V0.3.5.1 maintenance release adds no such declaration. Do not infer compatibility with another Qt patch, QPA delegate, or graphics stack.
 
 ## Deployment forms
 

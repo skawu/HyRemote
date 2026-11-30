@@ -85,7 +85,7 @@ hyremote_deploy(TARGET MyQmlApp QML)
 
 QML backing payload 不是第二个公共 C++ Runtime 目标。
 
-> 安装 QML-only consumer 和部署诊断路径已有 L1 回归证据。正式 V0.3.0.0 发布资格仍需要精确 frozen-candidate L2 Windows/Linux 四路线门禁；并列状态本身不构成未认证 Qt/平台组合的声明。
+> 安装 QML-only consumer 和部署诊断路径已有 L1 回归证据。V0.3.0.0 的历史发布资格仍以其 tag 为准；当前 V0.3.5.1 维护发行不声明新增 L2 四路线门禁；并列状态本身不构成未认证 Qt/平台组合的声明。
 
 ## QPA payload：并列接入路线（精确 private ABI）
 
@@ -105,7 +105,7 @@ hyremote_deploy(TARGET ExistingQmlApp QML QPA)
 
 QPA 使用 Qt private ABI，因此有精确版本兼容边界。当前参考是 Qt 6.8.3，Windows x86_64 和 Linux x86_64。
 
-> QPA installed-consumer/product-fit 测试存在于 Qt 6.8.3 Windows/Linux 参考单元。V0.3.0.0 验收仍需要精确 frozen-candidate L2 门禁；不要推断其他 Qt 补丁、QPA delegate 或图形栈兼容。
+> QPA installed-consumer/product-fit 测试存在于 Qt 6.8.3 Windows/Linux 参考单元。V0.3.0.0 历史验收仍以冻结候选 L2 门禁为准；当前 V0.3.5.1 维护发行不新增该声明；不要推断其他 Qt 补丁、QPA delegate 或图形栈兼容。
 
 ## 部署形式
 
