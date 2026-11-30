@@ -121,10 +121,12 @@ audit() {
                             return 1
                         fi
                         [[ "${run_id}" == "${current_run_id}" ]] && current_run_seen=true
-                        if [[ "${number}" == "${pr_number}" ]]; then
+                        if [[ "${observed_branch}" != "${head_ref}" ]]; then
+                            other_prs="${other_prs} PR#${number}(run:${run_id},branch:${observed_branch})"
+                        elif [[ "${number}" == "${pr_number}" ]]; then
                             current_pr_seen=true
                         else
-                            if [[ "${observed_branch}" != "${head_ref}" ]]; then other_prs="${other_prs} PR#${number}(run:${run_id},branch:${observed_branch})"; else other_prs="${other_prs} ${number}(run:${run_id})"; fi
+                            other_prs="${other_prs} ${number}(run:${run_id})"
                         fi
                         ;;
                     UNKNOWN)
