@@ -501,6 +501,13 @@ struct ClientState
     QPointer<QTcpSocket> socket;
     std::uint64_t traceViewerId = 0; // local per-listener connection identity
     std::uint64_t traceUpdateSeq = 0; // local sequence, never transmitted
+    std::chrono::steady_clock::time_point traceLastUpdate{};
+    std::chrono::steady_clock::time_point traceWriteStarted{};
+    std::uint64_t tracePendingFrameId = 0;
+    std::uint64_t tracePendingSeq = 0;
+    qint64 tracePendingBytes = 0;
+    qint64 traceBytesWritten = 0;
+    bool tracePendingDrain = false;
     ClientPhase phase = ClientPhase::AwaitVersion;
     QByteArray input;
     // The fresh random challenge this connection was given, kept only until its response is verified.
@@ -905,13 +912,34 @@ private:
             m_clients.emplace(socket, std::move(client));
 
             connect(socket, &QTcpSocket::readyRead, this, [this, socket] { readClient(socket); });
-            connect(socket, &QTcpSocket::bytesWritten, this, [this, socket](qint64) {
+            connect(socket, &QTcpSocket::bytesWritten, this, [this, socket](qint64 written) {
                 const auto it = m_clients.find(socket);
                 if (it != m_clients.end()) {
+                    ClientState &client = *it->second;
+                    if (m_traceUpdates && client.tracePendingDrain) {
+                        client.traceBytesWritten += written;
+                        if (socket->bytesToWrite() == 0) {
+                            const auto drainUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - client.traceWriteStarted).count();
+                            std::fprintf(
+                                stderr,
+                                "HYREMOTE_RFB_DRAIN frame=%llu seq=%llu viewer=%llu bytes=%lld "
+                                "bytes_written=%lld drain_us=%lld pending=0\n",
+                                static_cast<unsigned long long>(client.tracePendingFrameId),
+                                static_cast<unsigned long long>(client.tracePendingSeq),
+                                static_cast<unsigned long long>(client.traceViewerId),
+                                static_cast<long long>(client.tracePendingBytes),
+                                static_cast<long long>(client.traceBytesWritten),
+                                static_cast<long long>(drainUs));
+                            client.tracePendingDrain = false;
+                            client.tracePendingBytes = 0;
+                            client.traceBytesWritten = 0;
+                        }
+                    }
                     // Notify the producer before a possible next FBU write:
                     // this drain is the chance to capture a fresher frame.
                     publishCaptureBackpressure();
-                    trySendUpdate(*it->second);
+                    trySendUpdate(client);
                     publishCaptureBackpressure();
                 }
             });
@@ -919,7 +947,21 @@ private:
                 const auto it = m_clients.find(socket);
                 if (it == m_clients.end())
                     return;
-                const bool announced = it->second->connectedEventSent;
+                ClientState &client = *it->second;
+                if (m_traceUpdates && client.tracePendingDrain) {
+                    std::fprintf(
+                        stderr,
+                        "HYREMOTE_RFB_DRAIN frame=%llu seq=%llu viewer=%llu bytes=%lld "
+                        "bytes_written=%lld drain_us=-1 pending=%lld result=disconnected\n",
+                        static_cast<unsigned long long>(client.tracePendingFrameId),
+                        static_cast<unsigned long long>(client.tracePendingSeq),
+                        static_cast<unsigned long long>(client.traceViewerId),
+                        static_cast<long long>(client.tracePendingBytes),
+                        static_cast<long long>(client.traceBytesWritten),
+                        static_cast<long long>(socket->bytesToWrite()));
+                    client.tracePendingDrain = false;
+                }
+                const bool announced = client.connectedEventSent;
                 if (announced)
                     releaseHeldInput(*it->second);
                 m_clients.erase(it);
@@ -2125,30 +2167,44 @@ private:
         HYREMOTE_P1_TRACE_VIEWER_UPDATE(
             RfbEncoded, *frame, client.traceViewerId, traceUpdateId);
 
-        qint64 queued = 0;
+        const auto writeStarted = m_traceUpdates
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
+        if (m_traceUpdates) {
+            client.tracePendingDrain = true;
+            client.traceWriteStarted = writeStarted;
+            client.tracePendingFrameId = frame->id;
+            client.tracePendingSeq = traceUpdateId;
+            client.tracePendingBytes = update.size();
+            client.traceBytesWritten = 0;
+        }
+        qint64 writeAccepted = 0;
+        qint64 pendingAfterWrite = -1;
         {
             HYREMOTE_P1_SCOPE(RfbWrite);
-            queued = client.socket->write(update);
+            writeAccepted = client.socket->write(update);
+            if (m_traceUpdates)
+                pendingAfterWrite = client.socket->bytesToWrite();
         }
         HYREMOTE_P1_BYTES(RfbWrite, update.size());
         // From this point any remaining pressure belongs to Qt's outbound
         // queue, not to CPU encoding. Release the producer once both clear.
         m_encodingSocket = nullptr;
         publishCaptureBackpressure();
-        if (queued != update.size()) {
+        if (writeAccepted != update.size()) {
+            client.tracePendingDrain = false;
             protocolFailure(client, "RFB socket write failed");
             return;
         }
-        // #567 field diagnostic: opt-in per-FBU trace to distinguish a sequence
-        // of small updates from one full-frame update followed by Viewer-side
-        // tile painting. Disabled unless HYREMOTE_RFB_TRACE_UPDATES is set.
+        // #567 field diagnostic: distinguish accepted payload bytes from the
+        // actual local Qt write backlog and its later drain. None of these
+        // values is a TCP ACK or a Viewer presentation timestamp.
         if (m_traceUpdates) {
-            const auto now = std::chrono::steady_clock::now();
-            const auto sinceLastUs = m_lastTraceUpdate.time_since_epoch().count() == 0
+            const auto sinceLastUs = client.traceLastUpdate.time_since_epoch().count() == 0
                 ? -1
                 : std::chrono::duration_cast<std::chrono::microseconds>(
-                      now - m_lastTraceUpdate).count();
-            m_lastTraceUpdate = now;
+                      writeStarted - client.traceLastUpdate).count();
+            client.traceLastUpdate = writeStarted;
             std::uint64_t area = 0;
             for (const RfbRect &rect : selected.rects()) {
                 area += static_cast<std::uint64_t>(rect.width)
@@ -2162,7 +2218,8 @@ private:
             std::fprintf(
                 stderr,
                 "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
-                "area=%llu bytes=%lld encoding=%s since_last_us=%lld queued=%lld\n",
+                "area=%llu bytes=%lld encoding=%s since_last_us=%lld "
+                "write_accepted=%lld pending_after_write=%lld\n",
                 static_cast<unsigned long long>(frame->id),
                 static_cast<unsigned long long>(traceUpdateId),
                 static_cast<unsigned long long>(client.traceViewerId),
@@ -2171,7 +2228,13 @@ private:
                 static_cast<long long>(update.size()),
                 tracedEncoding,
                 static_cast<long long>(sinceLastUs),
-                static_cast<long long>(queued));
+                static_cast<long long>(writeAccepted),
+                static_cast<long long>(pendingAfterWrite));
+            if (pendingAfterWrite == 0) {
+                client.tracePendingDrain = false;
+                client.tracePendingBytes = 0;
+                client.traceBytesWritten = 0;
+            }
         }
         // socket->write only queues local Qt bytes. This is not a network
         // receipt, viewer decode or physical present timestamp.
@@ -2219,7 +2282,6 @@ private:
     bool m_backpressureReported = false;
     bool m_noDemandReported = false;
     bool m_traceUpdates = false;
-    std::chrono::steady_clock::time_point m_lastTraceUpdate{};
     QTcpSocket *m_encodingSocket = nullptr; // RFB worker-thread only, never retained
 };
 
