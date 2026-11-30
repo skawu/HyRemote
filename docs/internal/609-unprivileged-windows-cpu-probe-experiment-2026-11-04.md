@@ -31,6 +31,10 @@ The opt-in probes now time **the executing thread around named source stages**, 
 | `rfb_compare` | RFB changedRfbTiles comparison | CPU on RFB worker thread |
 | `rfb_encode`, `rfb_write` | selected rectangles encoded and queued | asynchronous network delivery not counted |
 
+## Linux/glibc allocator timing for #790
+
+When a diagnostic build has `HYREMOTE_ENABLE_CPU_PROBE=ON` and the process sets `HYREMOTE_CPU_PROBE_FILE`, the zero-Viewer `malloc_trim(0)` call is recorded as the `heap_trim` stage. Its `wall_ns` includes allocator-lock waiting; `cpu_ns` is only the capture-scheduler caller thread. The counter does not report bytes returned, freed pages, or RSS/PSS benefit. The stage is not executed on non-glibc Linux and remains a no-op in delivered/default builds. The aggregator treats `heap_trim` as optional in schema 2 so older diagnostic traces remain readable.
+
 ## Decision and validation rule
 
 Report B1/B2 matched process CPU delta and per-stage thread CPU delta on #609, with unknown remainder and actual counts; raw sanitized samples on #374. Identify the dominant stage **before** changing production. Possible fixes: event-assisted dirty-frame caching with bounded fallback and immediate input/new Viewer/resize/reconnect wake; guarded single-opaque-child Generic fast path; immutable Quick buffer reuse; region-damage accuracy. No indefinite freeze, no weakening of fail-closed watermark, no new H.264/GPU architecture based only on hypotheses.

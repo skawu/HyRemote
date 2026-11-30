@@ -18,9 +18,11 @@ STAGES = (
     "quick_gui_batches", "quick_grab_submit", "quick_grab_ready_wall",
     "quick_convert", "quick_buffer", "quick_copy", "generic_compose",
     "watermark_compose", "watermark_reuse", "rfb_compare", "rfb_encode", "rfb_write",
+    "heap_trim",
 )
 NEW_STAGES = frozenset({"quick_accepted_requests", "quick_gui_batches",
-                        "watermark_compose", "watermark_reuse"})
+                        "watermark_compose", "watermark_reuse", "heap_trim"})
+OPTIONAL_SCHEMA2_STAGES = frozenset({"heap_trim"})
 COUNT_ONLY = frozenset({"quick_accepted_requests", "quick_gui_batches", "watermark_reuse"})
 BACKENDS = ("unknown", "software", "opengl", "d3d11", "d3d12", "vulkan", "metal", "other")
 WALL_ONLY = frozenset({"quick_grab_ready_wall"})
@@ -38,8 +40,9 @@ def load(path: Path):
                 raise ValueError(f"{path}: wrong probe schema")
             if not row.get("process_cpu_valid"):
                 raise ValueError(f"{path}: process CPU clock unavailable")
-            mandatory = STAGES if schema == 2 else tuple(
-                stage for stage in STAGES if stage not in NEW_STAGES)
+            mandatory = (tuple(stage for stage in STAGES if stage not in OPTIONAL_SCHEMA2_STAGES)
+                         if schema == 2 else tuple(
+                             stage for stage in STAGES if stage not in NEW_STAGES))
             if any(stage not in row["stages"] for stage in mandatory):
                 raise ValueError(f"{path}: incomplete stage accounting")
             if schema == 2:
@@ -51,6 +54,10 @@ def load(path: Path):
             samples.append(row)
     if len(samples) < 2:
         raise ValueError(f"{path}: at least two snapshots required")
+    for stage in OPTIONAL_SCHEMA2_STAGES:
+        present = stage in samples[0]["stages"]
+        if any((stage in row["stages"]) != present for row in samples[1:]):
+            raise ValueError(f"{path}: inconsistent optional {stage} stage presence")
     fields = ("calls", "cpu_ns", "wall_ns", "bytes", "cpu_samples_missing")
     for a, b in zip(samples, samples[1:]):
         if (b["elapsed_ms"] <= a["elapsed_ms"] or
@@ -58,8 +65,13 @@ def load(path: Path):
                 b["schema"] != a["schema"] or
                 b["process_cpu_ns"] < a["process_cpu_ns"]):
             raise ValueError(f"{path}: nonmonotone time/CPU or multiple process IDs")
-        for stage in (STAGES if b["schema"] == 2 else
-                      tuple(stage for stage in STAGES if stage not in NEW_STAGES)):
+        for stage in STAGES:
+            if stage not in a["stages"] or stage not in b["stages"]:
+                # heap_trim was added as an optional schema-2 counter. Older schema-2
+                # files remain readable; schema-1 never contained any NEW_STAGES.
+                if stage in OPTIONAL_SCHEMA2_STAGES or (b["schema"] == 1 and stage in NEW_STAGES):
+                    continue
+                raise ValueError(f"{path}: missing {stage} stage in a schema-{b['schema']} sample")
             before = a["stages"][stage]
             after = b["stages"][stage]
             if (any(k not in before or k not in after for k in fields) or
@@ -197,6 +209,9 @@ def self_test():
     b["stages"]["watermark_compose"]["calls"] = 1
     b["stages"]["watermark_compose"]["cpu_ns"] = 70000000
     b["stages"]["watermark_reuse"]["calls"] = 1
+    b["stages"]["heap_trim"]["calls"] = 1
+    b["stages"]["heap_trim"]["cpu_ns"] = 2_000_000
+    b["stages"]["heap_trim"]["wall_ns"] = 3_000_000
     b["quick_grab_backend_counts"]["software"] = 1
     got = measure([a, b], 10000, 40)
     assert abs(got["process_cpu_seconds"] - 2) < 1e-9
@@ -205,6 +220,8 @@ def self_test():
     assert got["schema"] == 2
     assert got["backends"]["software"] == 1
     assert got["stages"]["quick_gui_batches"]["calls"] == 1
+    assert got["stages"]["heap_trim"]["calls"] == 1
+    assert got["stages"]["heap_trim"]["cpu_ns"] == 2_000_000
     try:
         measure([a, b], 10000, 50)
         raise AssertionError("short window accepted")
@@ -235,6 +252,22 @@ def self_test():
     cpu_b2 = {"seconds": 42.0, "process_cpu_seconds": 4.2,
               "stages": {key: {"cpu_ns": 0} for key in STAGES}}
     assert abs(normalized_cpu_delta(cpu_b1, cpu_b2, None, 40)) < 1e-9
+    # Pre-heap_trim schema-2 traces remain valid and report that stage as not instrumented.
+    old_v2_a = {**a, "stages": {k: v for k, v in a["stages"].items()
+                                  if k not in OPTIONAL_SCHEMA2_STAGES}}
+    old_v2_b = {**b, "stages": {k: v for k, v in b["stages"].items()
+                                  if k not in OPTIONAL_SCHEMA2_STAGES}}
+    old_v2 = measure([old_v2_a, old_v2_b], 10000, 40)
+    assert "heap_trim" not in old_v2["stages"]
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "mixed-optional-stage.jsonl"
+        path.write_text("\n".join(json.dumps(row) for row in (old_v2_a, b)) + "\n", encoding="utf-8")
+        try:
+            load(path)
+            raise AssertionError("inconsistent optional heap_trim presence accepted")
+        except ValueError as error:
+            assert "inconsistent optional heap_trim" in str(error)
+
     legacy_a = {**a, "schema": 1, "stages": {
         key: value for key, value in a["stages"].items() if key not in NEW_STAGES}}
     legacy_b = {**b, "schema": 1, "stages": {
@@ -243,7 +276,7 @@ def self_test():
     assert legacy["schema"] == 1
     assert "watermark_compose" not in legacy["stages"]
     assert legacy["backends"] is None
-    print("PASS: #609 schema v1/v2 stage coverage, backend counts, "
+    print("PASS: #609 schema v1/v2 compatibility, optional #790 heap_trim stage, "
           "async-wall isolation")
 
 
