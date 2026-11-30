@@ -2085,16 +2085,6 @@ private:
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 
-    static std::uint64_t damageArea(const RfbDamageRegion &damage)
-    {
-        std::uint64_t area = 0;
-        for (const RfbRect &rect : damage.rects()) {
-            area += static_cast<std::uint64_t>(rect.width)
-                * static_cast<std::uint64_t>(rect.height);
-        }
-        return area;
-    }
-
     bool shouldDeferSettledUpdate(const ClientState &client, int width, int height,
                                   bool geometryChanged) const
     {
@@ -2114,7 +2104,7 @@ private:
             return false;
         // Only damage inside the ContinuousUpdates region can reach this
         // viewer. Out-of-region damage must not trigger a display delay.
-        const auto pendingArea = damageArea(
+        const auto pendingArea = rfbDamageUnionArea(
             client.delivery.pendingDamage().intersected(client.continuousRegion));
         return pendingArea * 100U >= frameArea * kLargeDamageSettlePercent;
     }
