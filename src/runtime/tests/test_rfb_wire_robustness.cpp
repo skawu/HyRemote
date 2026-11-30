@@ -4542,7 +4542,7 @@ void testOverlappingDamageUnionCoverage()
 {
     using HyRemote::detail::RfbDamageRegion;
     using HyRemote::detail::coalesceRfbDamageForPaint;
-    using HyRemote::detail::rfbDamageUnionArea;
+    using HyRemote::detail::rfbDamageCoversPercent;
 
     // The rectangle sum reaches exactly 25%, but overlap leaves the actual
     // viewer-visible union below 25%; this must not trigger large-damage settle.
@@ -4553,16 +4553,23 @@ void testOverlappingDamageUnionCoverage()
     constexpr std::uint64_t frameArea = 128U * 128U;
     constexpr std::uint64_t summedArea = 2U * 64U * 32U;
     CHECK(summedArea * 100U >= frameArea * 25U);
-    CHECK(rfbDamageUnionArea(overlapping) == 104U * 32U);
-    CHECK(rfbDamageUnionArea(overlapping) * 100U < frameArea * 25U);
+    CHECK(!rfbDamageCoversPercent(overlapping, frameArea, 25U));
+    CHECK(rfbDamageCoversPercent(overlapping, frameArea, 20U));
     CHECK(coalesceRfbDamageForPaint(overlapping, 128U, 128U).size() == 2U);
+
+    // A true overlapping large region still crosses the threshold.
+    RfbDamageRegion large;
+    large.add({0, 0, 64, 64});
+    large.add({32, 0, 64, 64});
+    CHECK(rfbDamageCoversPercent(large, frameArea, 25U));
+    CHECK(coalesceRfbDamageForPaint(large, 128U, 128U).size() == 1U);
 
     // Disjoint regions retain the inexpensive exact sum path.
     RfbDamageRegion disjoint;
     disjoint.add({0, 0, 64, 32});
     disjoint.add({0, 64, 64, 32});
     CHECK(disjoint.size() == 2U);
-    CHECK(rfbDamageUnionArea(disjoint) == summedArea);
+    CHECK(rfbDamageCoversPercent(disjoint, frameArea, 25U));
 }
 
 void testLargeDamageSettleWindow()
