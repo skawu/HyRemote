@@ -165,6 +165,7 @@ class RfbUpdateState
 public:
     void accumulate(const RfbDamageRegion &damage) { m_pending.add(damage); }
     bool hasPendingDamage() const noexcept { return !m_pending.empty(); }
+    const RfbDamageRegion &pendingDamage() const noexcept { return m_pending; }
     bool hasOutstandingRequest() const noexcept { return m_request.has_value(); }
     bool hasOutstandingIncrementalRequest() const noexcept
     {

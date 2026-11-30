@@ -3833,6 +3833,92 @@ hyremote::RemoteFrame makeTexturedPageFrame(std::uint32_t width,
     return frame;
 }
 
+void testLargeDamageSettleWindow()
+{
+    constexpr std::uint16_t width = 128;
+    constexpr std::uint16_t height = 128;
+    const QByteArray settleEnv = "HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS";
+    const QByteArray previousSettle = qgetenv(settleEnv.constData());
+    const bool hadSettle = qEnvironmentVariableIsSet(settleEnv.constData());
+    struct RestoreSettleEnv {
+        QByteArray name;
+        QByteArray previous;
+        bool had;
+        ~RestoreSettleEnv()
+        {
+            if (had)
+                qputenv(name.constData(), previous);
+            else
+                qunsetenv(name.constData());
+        }
+    } restoreSettle{settleEnv, previousSettle, hadSettle};
+    qputenv(settleEnv.constData(), "40");
+
+    const quint16 port = freePort();
+    CHECK(port != 0);
+    if (port == 0)
+        return;
+
+    Recorder recorder;
+    auto transport = startTransport(port, recorder, makeFrame(width, height, 0x101010U));
+    CHECK(transport != nullptr);
+    if (!transport)
+        return;
+
+    QTcpSocket viewer;
+    std::uint16_t actualWidth = 0;
+    std::uint16_t actualHeight = 0;
+    const bool connected = connectRawRfb(viewer, port, false, &actualWidth, &actualHeight);
+    CHECK(connected);
+    if (!connected) {
+        transport->stop();
+        return;
+    }
+    CHECK(actualWidth == width && actualHeight == height);
+    CHECK(sendSetEncodings(viewer, {-313, 0}));
+    CHECK(readExact(viewer, 1) == QByteArray(1, char(150)));
+
+    TestFramebuffer frame;
+    frame.resize(width, height);
+    std::vector<UpdateRect> rectangles;
+    CHECK(sendUpdateRequest(viewer, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(viewer, frame, rectangles));
+    CHECK(sendContinuousUpdates(viewer, true, 0, 0, width, height));
+
+    std::atomic<bool> producerDone{false};
+    std::thread producer([&] {
+        for (int index = 0; index < 8; ++index) {
+            transport->enqueueFrame(makeFrame(
+                width, height,
+                static_cast<std::uint32_t>(0x200000U + index * 0x010101U)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        producerDone = true;
+    });
+
+    int fbuCount = 0;
+    QElapsedTimer deadline;
+    deadline.start();
+    while ((!producerDone || viewer.bytesAvailable() > 0) && deadline.elapsed() < 3000) {
+        if (viewer.bytesAvailable() == 0
+            && !viewer.waitForReadyRead(producerDone ? 50 : 1000))
+            continue;
+        if (!readFramebufferUpdate(viewer, frame, rectangles))
+            break;
+        ++fbuCount;
+        if (fbuCount > 16)
+            break;
+    }
+    producer.join();
+    transport->stop();
+
+    CHECK(fbuCount >= 1);
+    // Eight full-frame changes arrive within ~40 ms. The bounded large-damage
+    // settle window must collapse at least one pair; an unthrottled path sends
+    // one FBU per frame.
+    CHECK(fbuCount < 8);
+}
+
 void testFullPageTransitionSingleWireRectangle()
 {
     constexpr std::uint16_t width = 512;
@@ -4205,6 +4291,7 @@ int main(int argc, char **argv)
     testPendingDamageCoalescesAtDelivery();
     testLargeDamageCoalescesForPaint();
     testFullPageTransitionSingleWireRectangle();
+    testLargeDamageSettleWindow();
     testStaticViewerCaptureDemandFeedback();
     testRfbFeedbackUsesActualServedPixels();
     testStaticViewerCaptureDemandFeedback();
