@@ -29,6 +29,7 @@ GRANDFATHERED = {
 }
 
 PUBLIC_HEADER_ROOT = "src/integrations/cpp/include/HyRemote/"
+FIXED_SOURCE_STEMS = {"main"}
 
 
 def is_public_header(relative: str) -> bool:
@@ -39,11 +40,13 @@ def should_check_source(relative: str) -> bool:
     return (
         relative.startswith("src/")
         or relative.startswith("tests/")
+        or relative.startswith("tools/")
+        or relative.startswith("examples/")
         or "/tests/" in relative
     )
 
 
-def check_repo(root: Path) -> list[str]:
+def check_repo(root: Path, added_files: set[str] | None = None) -> list[str]:
     findings: list[str] = []
     for path in sorted(root.rglob("*")):
         if not path.is_file():
@@ -67,6 +70,17 @@ def check_repo(root: Path) -> list[str]:
                 findings.append(
                     f"{relative}: new internal source/test file must be snake_case"
                 )
+            if (
+                added_files is not None
+                and relative in added_files
+                and relative not in GRANDFATHERED
+                and suffix in {".cpp", ".hpp"}
+                and path.stem not in FIXED_SOURCE_STEMS
+                and not path.stem.startswith("hy")
+            ):
+                findings.append(
+                    f"{relative}: new project-owned source/test file must use the hy prefix"
+                )
 
         if suffix in {".hpp", ".h"}:
             text = path.read_text(encoding="utf-8", errors="replace")
@@ -88,18 +102,28 @@ def self_test() -> int:
             "src/integrations/cpp/include/HyRemote/remote_access.h": "#pragma once\n",
             "tests/good_test.cpp": "",
             "tests/BadTest.cpp": "",
+            "src/runtime/src/transport/new_file.cpp": "",
+            "src/runtime/src/transport/hy_new_file.cpp": "",
+            "tools/hyremote-tool/new_tool_file.cpp": "",
         }
         for relative, text in files.items():
             target = root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
 
-        findings = check_repo(root)
+        added_files = {
+            "src/runtime/src/transport/new_file.cpp",
+            "src/runtime/src/transport/hy_new_file.cpp",
+            "tools/hyremote-tool/new_tool_file.cpp",
+        }
+        findings = check_repo(root, added_files)
         expected = {
             "src/runtime/src/transport/BadFile.cpp",
             "src/runtime/src/transport/missing_guard.hpp",
             "src/integrations/cpp/include/HyRemote/remote_access.h",
             "tests/BadTest.cpp",
+            "src/runtime/src/transport/new_file.cpp",
+            "tools/hyremote-tool/new_tool_file.cpp",
         }
         actual = {finding.split(":", 1)[0] for finding in findings}
         if actual != expected:
@@ -114,6 +138,8 @@ def self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path)
+    parser.add_argument("--added-files", type=Path,
+                        help="file containing repo-relative paths added by this change")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -124,7 +150,17 @@ def main() -> int:
     if not args.repo.is_dir():
         parser.error(f"not a directory: {args.repo}")
 
-    findings = check_repo(args.repo)
+    added_files: set[str] | None = None
+    if args.added_files:
+        if not args.added_files.is_file():
+            parser.error(f"not a file: {args.added_files}")
+        added_files = {
+            line.strip()
+            for line in args.added_files.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        }
+
+    findings = check_repo(args.repo, added_files)
     print(f"FINDINGS={len(findings)}")
     for finding in findings:
         print(f"  {finding}")

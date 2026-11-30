@@ -8,6 +8,8 @@ on:
     paths:
       - 'src/**'
       - 'tests/**'
+      - 'tools/**'
+      - 'examples/**'
       - '.github/scripts/check_source_naming.py'
       - '.github/workflows/source-naming.yml'
 
@@ -21,7 +23,17 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Self-test
         run: python3 .github/scripts/check_source_naming.py --self-test
+      - name: Collect added files
+        run: |
+          git diff --name-only --diff-filter=A \
+            "${{ github.event.pull_request.base.sha }}"...HEAD > added-files.txt
+          cat added-files.txt
       - name: Audit current tree
-        run: python3 .github/scripts/check_source_naming.py --repo .
+        run: >-
+          python3 .github/scripts/check_source_naming.py
+          --repo .
+          --added-files added-files.txt
