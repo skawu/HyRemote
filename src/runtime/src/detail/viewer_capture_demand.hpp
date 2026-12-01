@@ -58,15 +58,16 @@ public:
     static constexpr std::size_t kConsecutiveUnchangedFrames = 3;
 
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
-    // Test-only concurrency seam; never defined in the shipped Runtime. The
-    // long deadline makes a wake necessarily notification-driven rather than
-    // an accidental 250ms fallback. The hook signals *after* the waiter
-    // acquired m_mutex and immediately before wait_until releases it.
-    void armStaticWaitObserverForTest(std::function<void()> observer)
+    // Test-only concurrency seam; never defined in the shipped Runtime. For
+    // static-wait tests, the long deadline makes wakeups notification-driven
+    // rather than accidental 250ms fallback. The hook signals while the waiter
+    // still owns m_mutex, immediately before the condition wait atomically
+    // releases it; a notifier cannot acquire the gate until the waiter enters wait.
+    void armWaitObserverForTest(std::function<void()> observer)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_nextStaticProbe = Clock::now() + std::chrono::hours(1);
-        m_testStaticWaitObserver = std::move(observer);
+        m_testWaitObserver = std::move(observer);
     }
 #endif
 
@@ -306,6 +307,7 @@ public:
             if (m_viewers == 0) {
                 if (!m_bootstrapFrameQueued)
                     return WaitResult::Capture; // one valid bootstrap frame before any RFB ClientConnected
+                notifyWaitObserverForTestLocked();
                 m_changed.wait(lock);
                 continue;
             }
@@ -317,8 +319,10 @@ public:
                             m_nextNoDemandProbe = now + kStaticProbeInterval;
                             return WaitResult::Capture; // bound stale cached pixels for later requests
                         }
+                        notifyWaitObserverForTestLocked();
                         m_changed.wait_until(lock, m_nextNoDemandProbe);
                     } else {
+                        notifyWaitObserverForTestLocked();
                         m_changed.wait(lock); // encoding/network output cannot consume more
                     }
                     continue;
@@ -336,10 +340,7 @@ public:
                 return WaitResult::Capture; // local-only changes have bounded detection delay
             }
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
-            if (m_testStaticWaitObserver) {
-                auto observer = std::move(m_testStaticWaitObserver);
-                observer(); // test callback only signals a promise; never reenters this gate
-            }
+            notifyWaitObserverForTestLocked();
 #endif
             m_changed.wait_until(lock, m_nextStaticProbe);
         }
@@ -386,6 +387,16 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
+#if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
+    void notifyWaitObserverForTestLocked()
+    {
+        if (m_testWaitObserver) {
+            auto observer = std::move(m_testWaitObserver);
+            observer(); // test callback only signals a promise; m_mutex remains held
+        }
+    }
+#endif
+
     void resetIdleLocked()
     {
         m_identicalFrames = 0;
@@ -407,7 +418,7 @@ private:
     bool m_idleTrimPending = false;
     bool m_stopped = true;
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
-    std::function<void()> m_testStaticWaitObserver;
+    std::function<void()> m_testWaitObserver;
 #endif
 };
 
