@@ -14,12 +14,12 @@ workflow_id="${PR_HEAD_SHA_WORKFLOW_ID:-359215522}"
 attempts="${PR_HEAD_SHA_AUDIT_ATTEMPTS:-6}"
 delay="${PR_HEAD_SHA_AUDIT_DELAY_SECONDS:-2}"
 
-# Loaded once because the exact-SHA audit may encounter multiple historical runs.
-historical_pr_list_json=""
-historical_pr_list_loaded=false
+# Cache the exact-SHA PR matches because one head can have several historical runs.
+historical_pr_associations=""
+historical_pr_associations_loaded=false
 
 resolve_historical_pr_associations() {
-    local association_json associations
+    local associations
 
     # GitHub can clear a historical workflow run's pull_requests array after
     # the PR head ref is auto-deleted. Enumerate all PRs (open and closed) and
@@ -27,36 +27,27 @@ resolve_historical_pr_associations() {
     # diagnostics. Do not filter by branch or head repository: SHA reuse across
     # branches or forks is still cross-PR reuse.
     if [[ -n "${PR_HEAD_SHA_ALL_PRS_QUERY:-}" ]]; then
-        if ! association_json="$("${PR_HEAD_SHA_ALL_PRS_QUERY}" "${head_sha}" "${repo}")"; then
+        if ! associations="$("${PR_HEAD_SHA_ALL_PRS_QUERY}" "${head_sha}" "${repo}")"; then
             return 1
         fi
     else
-        if [[ "${historical_pr_list_loaded}" != true ]]; then
-            if ! historical_pr_list_json="$(gh api --paginate --slurp "repos/${repo}/pulls?state=all&per_page=100" 2>/dev/null)"; then
+        if [[ "${historical_pr_associations_loaded}" != true ]]; then
+            if ! historical_pr_associations="$(
+                PR_HEAD_SHA_AUDIT_SHA="${head_sha}" gh api --paginate "repos/${repo}/pulls?state=all&per_page=100" --jq '
+                    .[] |
+                    if (.number | type) != "number" or (.head.sha | type) != "string" or (.head.ref | type) != "string"
+                    then error("incomplete PR head record")
+                    else select(.head.sha == env.PR_HEAD_SHA_AUDIT_SHA) | [.number, .head.ref] | @tsv
+                    end
+                ' 2>/dev/null
+            )"; then
                 return 1
             fi
-            historical_pr_list_loaded=true
+            historical_pr_associations_loaded=true
         fi
-        association_json="${historical_pr_list_json}"
+        associations="${historical_pr_associations}"
     fi
-
-    # --slurp returns an array of page arrays. Reject malformed or incomplete
-    # PR records instead of silently dropping a possible same-SHA association.
-    if ! printf '%s' "${association_json}" | jq -e '
-        type == "array" and
-        all(.[]; type == "array" and
-            all(.[]; (.number | type == "number") and
-                     (.head.sha | type == "string") and
-                     (.head.ref | type == "string")))
-    ' >/dev/null 2>&1; then
-        echo "::error::all-PR association response is malformed; head-SHA isolation fails closed" >&2
-        return 1
-    fi
-
-    if ! associations="$(printf '%s' "${association_json}" | jq -r --arg sha "${head_sha}" '[.[][] | select(.head.sha == $sha) | [.number, .head.ref] | @tsv] | unique | .[]' 2>/dev/null)"; then
-        return 1
-    fi
-    printf '%s\n' "${associations}"
+    printf '%s\\n' "${associations}"
 }
 
 query_pr_associations() {
@@ -294,23 +285,23 @@ self_test() {
     local all_prs_api_error="${tmpdir}/all-prs-api-error.sh"
     local malformed_all_prs="${tmpdir}/malformed-all-prs.sh"
 
-    write_stub "${only_current}" 'printf "PR\t123\t999\tfeature/example\n"'
-    write_stub "${duplicate_open}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t888\thotfix/other\n"'
-    write_stub "${no_current}" 'printf "PR\t456\t888\thotfix/other\n"'
-    write_stub "${force_pushed_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t777\tfeature/old-head\n"'
-    write_stub "${same_pr_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t123\t777\tfeature/example\n"'
-    write_stub "${unattributed_history}" 'printf "PR\t123\t999\tfeature/example\nUNKNOWN\t-\t777\tfeature/example\n"'
-    write_stub "${wrong_current_run}" 'printf "PR\t456\t999\thotfix/other\n"'
-    write_stub "${branch_mismatch}" 'printf "PR\t123\t777\thotfix/other\nPR\t123\t999\tfeature/example\n"'
+    write_stub "${only_current}" 'printf "PR\\t123\\t999\\tfeature/example\\n"'
+    write_stub "${duplicate_open}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t888\\thotfix/other\\n"'
+    write_stub "${no_current}" 'printf "PR\\t456\\t888\\thotfix/other\\n"'
+    write_stub "${force_pushed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t777\\tfeature/old-head\\n"'
+    write_stub "${same_pr_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t123\\t777\\tfeature/example\\n"'
+    write_stub "${unattributed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nUNKNOWN\\t-\\t777\\tfeature/example\\n"'
+    write_stub "${wrong_current_run}" 'printf "PR\\t456\\t999\\thotfix/other\\n"'
+    write_stub "${branch_mismatch}" 'printf "PR\\t123\\t777\\thotfix/other\\nPR\\t123\\t999\\tfeature/example\\n"'
     write_stub "${query_error}" 'exit 2'
-    write_stub "${same_pr_deleted_head}" "printf '%s\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
-    write_stub "${other_pr_same_sha}" "printf '%s\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
-    write_stub "${multiple_prs_same_sha}" "printf '%s\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}},{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/other\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
-    write_stub "${other_branch_same_sha}" "printf '%s\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/other\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
-    write_stub "${other_repo_same_sha}" "printf '%s\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"fork/repo\"}}}]]'"
-    write_stub "${no_exact_sha_match}" "printf '%s\n' '[[{\"number\":123,\"head\":{\"sha\":\"cafebabecafebabecafebabecafebabecafebabe\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${same_pr_deleted_head}" 'printf "123\\tfeature/example\\n"'
+    write_stub "${other_pr_same_sha}" 'printf "456\\tfeature/example\\n"'
+    write_stub "${multiple_prs_same_sha}" 'printf "123\\tfeature/example\\n456\\tfeature/other\\n"'
+    write_stub "${other_branch_same_sha}" 'printf "456\\tfeature/other\\n"'
+    write_stub "${other_repo_same_sha}" 'printf "456\\tfeature/example\\n"'
+    write_stub "${no_exact_sha_match}" ':'
     write_stub "${all_prs_api_error}" 'exit 2'
-    write_stub "${malformed_all_prs}" "printf '%s\n' '{\"message\":\"bad response\"}'"
+    write_stub "${malformed_all_prs}" 'printf "not-a-number\\tfeature/example\\n"'
 
     expect_exit 'only the current PR has a check run on this SHA' 0 "${only_current}" || failures=$((failures + 1))
     expect_exit 'another open PR sharing the SHA fails' 1 "${duplicate_open}" || failures=$((failures + 1))
@@ -324,7 +315,7 @@ self_test() {
     expect_exit 'a fork PR with the same head SHA still fails' 1 "${unattributed_history}" "${other_repo_same_sha}" || failures=$((failures + 1))
     expect_exit 'no exact head-SHA association remains fail-closed' 1 "${unattributed_history}" "${no_exact_sha_match}" || failures=$((failures + 1))
     expect_exit 'all-PR association API failure fails closed' 1 "${unattributed_history}" "${all_prs_api_error}" || failures=$((failures + 1))
-    expect_exit 'malformed all-PR association response fails closed' 1 "${unattributed_history}" "${malformed_all_prs}" || failures=$((failures + 1))
+    expect_exit 'malformed all-PR association row fails closed' 1 "${unattributed_history}" "${malformed_all_prs}" || failures=$((failures + 1))
     expect_exit 'current workflow run associated with the wrong PR fails' 1 "${wrong_current_run}" || failures=$((failures + 1))
     expect_exit 'a historical run from a different head branch fails' 1 "${branch_mismatch}" || failures=$((failures + 1))
     expect_exit 'GitHub API failure fails closed' 1 "${query_error}" || failures=$((failures + 1))
