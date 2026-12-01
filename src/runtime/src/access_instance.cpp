@@ -368,11 +368,13 @@ public:
                             std::shared_ptr<std::atomic<std::size_t>> connectedClients,
                             std::shared_ptr<std::atomic<bool>> runActive,
                             std::shared_ptr<ViewerCaptureDemand> demand,
+                            bool frameQueueObserverOwnsDemand,
                             std::function<void()> onRuntimeObservation)
         : m_transport(std::move(transport))
         , m_connectedClients(std::move(connectedClients))
         , m_runActive(std::move(runActive))
         , m_demand(std::move(demand))
+        , m_frameQueueObserverOwnsDemand(frameQueueObserverOwnsDemand)
         , m_onRuntimeObservation(std::move(onRuntimeObservation))
     {
     }
@@ -447,11 +449,24 @@ public:
 
     void enqueueFrame(hyremote::RemoteFrame frame) override
     {
-        // RFB's frameQueuedObserver publishes the demand edge after the shared
-        // frame mailbox has accepted this frame but before frameAvailable is
-        // posted. The later idle-frame-release acknowledgement is therefore
-        // ordered after the worker has actually dropped these raw pixels.
+        if (m_frameQueueObserverOwnsDemand) {
+            // Built-in RFB publishes the demand edge after the shared frame
+            // mailbox accepts this frame but before frameAvailable is posted.
+            // Its later idle-release acknowledgement therefore follows the
+            // worker's actual raw-pixel drop.
+            m_transport->enqueueFrame(std::move(frame));
+            return;
+        }
+
+        // Custom composition/test transports do not necessarily implement the
+        // RFB mailbox callbacks. Preserve their historical wrapper observation.
+        const auto geometry = frame.geometry.size;
+        const bool usableForServerInit =
+            geometry.width > 0 && geometry.height > 0
+            && geometry.width <= std::numeric_limits<std::uint16_t>::max()
+            && geometry.height <= std::numeric_limits<std::uint16_t>::max();
         m_transport->enqueueFrame(std::move(frame));
+        m_demand->frameQueued(usableForServerInit);
     }
 
 private:
@@ -459,6 +474,7 @@ private:
     std::shared_ptr<std::atomic<std::size_t>> m_connectedClients;
     std::shared_ptr<std::atomic<bool>> m_runActive;
     std::shared_ptr<ViewerCaptureDemand> m_demand;
+    bool m_frameQueueObserverOwnsDemand = false;
     std::function<void()> m_onRuntimeObservation;
 };
 
@@ -1802,6 +1818,7 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
                                                                     connectedClients,
                                                                     runActive,
                                                                     viewerDemand,
+                                                                    transport.frameQueueObserverOwnsDemand,
                                                                     observeRuntime);
 
     // The Core scheduler is demand-gated at zero viewers, but an unpaced scheduler is free to issue
