@@ -70,12 +70,13 @@ public:
     }
 #endif
 
-    // Outcome of one scheduler wait. `IdleRelease` is a real transition, not a
-    // capture: the caller must release the source's idle pixel/GPU storage on
-    // this same scheduler thread and then wait again.
+    // Outcome of one scheduler wait. IdleRelease drops source-owned idle storage;
+    // IdleTrim is delivered only after the RFB worker confirms its raw frame caches
+    // are gone, so malloc_trim cannot race a still-queued FramebufferUpdate frame.
     enum class WaitResult {
         Stopped,
         IdleRelease,
+        IdleTrim,
         Capture,
     };
 
@@ -91,6 +92,7 @@ public:
         m_nextNoDemandProbe = {};
         m_backpressureEscape = false;
         m_idleReleasePending = false;
+        m_idleTrimPending = false;
         resetIdleLocked();
     }
 
@@ -102,6 +104,12 @@ public:
             m_bootstrapFrameQueued = usableForServerInit;
             if (!usableForServerInit)
                 resetIdleLocked();
+            // A newly published frame invalidates any older cache-release
+            // acknowledgement. RFB calls this observer after storing the frame
+            // but before posting frameAvailable(), so the next acknowledgement
+            // necessarily follows the drop of this frame too.
+            if (!m_stopped && m_viewers == 0)
+                m_idleTrimPending = false;
             // #996/#967: a clientless bootstrap frame can fill a CaptureSource's
             // idle pixel/GPU cache (GL PBO, D3D11 staging, composite). If no
             // Viewer ever connects there is NO >0->0 transition to latch
@@ -117,14 +125,30 @@ public:
         m_changed.notify_all();
     }
 
+    // Called only after the RFB worker has dropped every shared raw-frame
+    // reference for the current zero-viewer state. This is separate from
+    // IdleRelease because the RFB frame notification is queued asynchronously.
+    void noteIdleFrameBuffersReleased()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_stopped || m_viewers != 0)
+                return;
+            m_idleTrimPending = true;
+        }
+        m_changed.notify_all();
+    }
+
     void setViewerCount(std::size_t viewers)
     {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (m_viewers != viewers) {
                 resetIdleLocked(); // every new viewer requires a prompt, full initialization
-                if (viewers > m_viewers)
+                if (viewers > m_viewers) {
                     m_backpressureEscape = true;
+                    m_idleTrimPending = false; // a reconnect supersedes a pending idle trim
+                }
                 // #790: the >0 -> 0 edge is the ONE product signal that no Server
                 // can consume new pixels. It is latched, so the release still runs
                 // if the scheduler was not already parked in waitForCapture().
@@ -274,6 +298,11 @@ public:
                 if (m_viewers == 0)
                     return WaitResult::IdleRelease;
             }
+            if (m_idleTrimPending) {
+                m_idleTrimPending = false;
+                if (m_viewers == 0)
+                    return WaitResult::IdleTrim;
+            }
             if (m_viewers == 0) {
                 if (!m_bootstrapFrameQueued)
                     return WaitResult::Capture; // one valid bootstrap frame before any RFB ClientConnected
@@ -328,6 +357,7 @@ public:
             case WaitResult::Capture:
                 return true;
             case WaitResult::IdleRelease:
+            case WaitResult::IdleTrim:
                 continue;
             }
         }
@@ -347,6 +377,7 @@ public:
             // stop() frees the source itself; a pending idle release must not
             // leak into the next run.
             m_idleReleasePending = false;
+            m_idleTrimPending = false;
             resetIdleLocked();
         }
         m_changed.notify_all();
@@ -373,6 +404,7 @@ private:
     Clock::time_point m_nextNoDemandProbe{};
     bool m_backpressureEscape = false;
     bool m_idleReleasePending = false;
+    bool m_idleTrimPending = false;
     bool m_stopped = true;
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
     std::function<void()> m_testStaticWaitObserver;
