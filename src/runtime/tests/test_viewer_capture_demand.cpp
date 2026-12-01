@@ -238,7 +238,7 @@ bool expectClientlessBootstrapIdleRelease()
     // The allocator trim is a second, separately acknowledged edge. waitForViewer()
     // must consume it without turning it into a capture or spinning.
     gate.noteIdleFrameBuffersReleased();
-    // One edge is one release: waitForViewer() must park rather than spin,
+    // After both release stages, waitForViewer() must park rather than spin,
     // and a reconnect must wake it with fresh pixels.
     std::promise<bool> completion;
     auto result = completion.get_future();
@@ -273,7 +273,13 @@ bool expectHeapTrimWaitsForRfbRelease()
 
     std::promise<Gate::WaitResult> trimCompletion;
     auto trimResult = trimCompletion.get_future();
-    std::thread trimWaiter([&] { trimCompletion.set_value(gate.waitForCapture()); });
+    std::promise<void> trimWaitStarted;
+    auto trimStarted = trimWaitStarted.get_future();
+    std::thread trimWaiter([&] {
+        trimWaitStarted.set_value();
+        trimCompletion.set_value(gate.waitForCapture());
+    });
+    trimStarted.wait();
     const bool parkedUntilRfbRelease
         = trimResult.wait_for(80ms) == std::future_status::timeout;
     gate.noteIdleFrameBuffersReleased();
