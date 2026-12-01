@@ -1074,6 +1074,9 @@ void testProducerBackedIdleRawFrameRelease()
     }
 
     transport->stop();
+    CHECK(everyReleaseFollowedStorageDrop.load(std::memory_order_acquire));
+    CHECK(queuedSequence.load(std::memory_order_acquire)
+          < releasedSequence.load(std::memory_order_acquire));
 }
 
 // #790: the Runtime releases any zero-Viewer input frame instead of painting
