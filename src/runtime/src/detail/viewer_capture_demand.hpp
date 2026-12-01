@@ -307,7 +307,9 @@ public:
             if (m_viewers == 0) {
                 if (!m_bootstrapFrameQueued)
                     return WaitResult::Capture; // one valid bootstrap frame before any RFB ClientConnected
+#if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
                 notifyWaitObserverForTestLocked();
+#endif
                 m_changed.wait(lock);
                 continue;
             }
@@ -319,10 +321,14 @@ public:
                             m_nextNoDemandProbe = now + kStaticProbeInterval;
                             return WaitResult::Capture; // bound stale cached pixels for later requests
                         }
+#if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
                         notifyWaitObserverForTestLocked();
+#endif
                         m_changed.wait_until(lock, m_nextNoDemandProbe);
                     } else {
+#if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
                         notifyWaitObserverForTestLocked();
+#endif
                         m_changed.wait(lock); // encoding/network output cannot consume more
                     }
                     continue;
