@@ -48,7 +48,7 @@ resolve_historical_pr_associations() {
     if ! numbers="$(printf '%s' "${association_json}" | jq -r --arg sha "${head_sha}" --arg branch "${observed_branch}" --arg repo "${repo}" '[.[][] | select(.head.sha == $sha and .head.ref == $branch and .head.repo.full_name == $repo) | .number] | unique | .[]' 2>/dev/null)"; then
         return 1
     fi
-    printf '%s\\n' "${numbers}"
+    printf '%s\n' "${numbers}"
 }
 
 query_pr_associations() {
@@ -110,7 +110,7 @@ query_pr_associations() {
         # retain pull_requests, but GitHub can clear that array after a merged PR's
         # head ref is auto-deleted. Recover only an exact commit/repo/ref association.
         if [[ "${run_id}" == "${current_run_id}" && -z "${pr_numbers}" ]]; then
-            printf 'PR\\t%s\\t%s\\t%s\\n' "${pr_number}" "${run_id}" "${observed_branch}"
+            printf 'PR\t%s\t%s\t%s\n' "${pr_number}" "${run_id}" "${observed_branch}"
             continue
         fi
         if [[ -z "${pr_numbers}" ]]; then
@@ -119,7 +119,7 @@ query_pr_associations() {
                 return 1
             fi
             if [[ -z "${resolved_prs}" ]]; then
-                printf 'UNKNOWN\\t\\t%s\\t%s\\n' "${run_id}" "${observed_branch}"
+                printf 'UNKNOWN\t\t%s\t%s\n' "${run_id}" "${observed_branch}"
                 continue
             fi
             while IFS= read -r number; do
@@ -127,7 +127,7 @@ query_pr_associations() {
                     echo "::error::invalid PR number in exact commit association for workflow run ${run_id}: ${number}" >&2
                     return 1
                 fi
-                printf 'PR\\t%s\\t%s\\t%s\\n' "${number}" "${run_id}" "${observed_branch}"
+                printf 'PR\t%s\t%s\t%s\n' "${number}" "${run_id}" "${observed_branch}"
             done <<< "${resolved_prs}"
             continue
         fi
@@ -278,21 +278,21 @@ self_test() {
     local commit_association_api_error="${tmpdir}/commit-association-api-error.sh"
     local malformed_commit_association="${tmpdir}/malformed-commit-association.sh"
 
-    write_stub "${only_current}" 'printf "PR\\t123\\t999\\tfeature/example\\n"'
-    write_stub "${duplicate_open}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t888\\thotfix/other\\n"'
-    write_stub "${no_current}" 'printf "PR\\t456\\t888\\thotfix/other\\n"'
-    write_stub "${force_pushed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t777\\tfeature/old-head\\n"'
-    write_stub "${same_pr_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t123\\t777\\tfeature/example\\n"'
-    write_stub "${unattributed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nUNKNOWN\\t\\t777\\tfeature/example\\n"'
-    write_stub "${wrong_current_run}" 'printf "PR\\t456\\t999\\thotfix/other\\n"'
-    write_stub "${branch_mismatch}" 'printf "PR\\t123\\t777\\thotfix/other\\nPR\\t123\\t999\\tfeature/example\\n"'
+    write_stub "${only_current}" 'printf "PR\t123\t999\tfeature/example\n"'
+    write_stub "${duplicate_open}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t888\thotfix/other\n"'
+    write_stub "${no_current}" 'printf "PR\t456\t888\thotfix/other\n"'
+    write_stub "${force_pushed_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t777\tfeature/old-head\n"'
+    write_stub "${same_pr_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t123\t777\tfeature/example\n"'
+    write_stub "${unattributed_history}" 'printf "PR\t123\t999\tfeature/example\nUNKNOWN\t\t777\tfeature/example\n"'
+    write_stub "${wrong_current_run}" 'printf "PR\t456\t999\thotfix/other\n"'
+    write_stub "${branch_mismatch}" 'printf "PR\t123\t777\thotfix/other\nPR\t123\t999\tfeature/example\n"'
     write_stub "${query_error}" 'exit 2'
-    write_stub "${same_pr_deleted_head}" 'printf \'%s\\n\' \'[[{"number":123,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/example","repo":{"full_name":"example/repo"}}}]]\''
-    write_stub "${other_pr_deleted_head}" 'printf \'%s\\n\' \'[[{"number":456,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/example","repo":{"full_name":"example/repo"}}}]]\''
-    write_stub "${multiple_prs_deleted_head}" 'printf \'%s\\n\' \'[[{"number":123,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/example","repo":{"full_name":"example/repo"}}},{"number":456,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/example","repo":{"full_name":"example/repo"}}}]]\''
-    write_stub "${no_exact_association}" 'printf \'%s\\n\' \'[[{"number":123,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/other","repo":{"full_name":"example/repo"}}}]]\''
+    write_stub "${same_pr_deleted_head}" "printf '%s\\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${other_pr_deleted_head}" "printf '%s\\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${multiple_prs_deleted_head}" "printf '%s\\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}},{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${no_exact_association}" "printf '%s\\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/other\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
     write_stub "${commit_association_api_error}" 'exit 2'
-    write_stub "${malformed_commit_association}" 'printf \'%s\\n\' \'{"message":"bad response"}\''
+    write_stub "${malformed_commit_association}" "printf '%s\\n' '{\"message\":\"bad response\"}'"
 
     expect_exit 'only the current PR has a check run on this SHA' 0 "${only_current}" || failures=$((failures + 1))
     expect_exit 'another open PR sharing the SHA fails' 1 "${duplicate_open}" || failures=$((failures + 1))
