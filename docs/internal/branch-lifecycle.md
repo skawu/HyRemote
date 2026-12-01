@@ -26,10 +26,10 @@ GitHub's repository setting **Automatically delete head branches** (`delete_bran
 
 `.github/workflows/branch-hygiene.yml` applies the same deletion rule weekly and on demand. The scheduled lane is a gate: it reports every branch ref outside the retained set and fails while any remain, so stale refs cannot stay green. Manual dispatch is dry-run by default. The workflow:
 
-- never deletes `main`, `develop`, `release/*`, `backmerge/*` or `hotfix/*`;
+- never deletes `main`, `develop`, `release/*`, the legacy protected `Release_*` family, `backmerge/*` or `hotfix/*`;
 - paginates the full branch listing before treating the scheduled gate as complete;
 - keeps any branch that is the head of an open PR;
-- treats a `release/*`, `backmerge/*` or `hotfix/*` ref without an open PR as an out-of-lifecycle ref for owner disposition, while still protecting it from automated deletion; the four historical `release/*` refs listed above remain retained;
+- treats a `release/*`, legacy `Release_*`, `backmerge/*` or `hotfix/*` ref without an open PR as an out-of-lifecycle ref for owner disposition, while still protecting it from automated deletion; the four historical `release/*` refs listed above remain retained;
 - fails closed when it cannot prove a branch belongs to a merged/closed PR;
 - keeps a branch whose current head is not exactly the head of one of its pull requests
   (a commit added after the PR closed is preserved; the head identity is a deletion gate,

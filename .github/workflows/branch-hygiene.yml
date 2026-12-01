@@ -59,7 +59,7 @@ jobs:
           }
           lifecycle() {
             case "$1" in
-              release/*|backmerge/*|hotfix/*) return 0 ;;
+              release/*|Release_*|backmerge/*|hotfix/*) return 0 ;;
             esac
             return 1
           }
