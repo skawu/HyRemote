@@ -431,6 +431,35 @@ V0352_BOOTSTRAP_CHANGED_FILES = frozenset({
     "tests/release-readiness/check_release_authority_policy.cmake",
     "tests/release-readiness/release_scope.cmake",
 })
+
+# #1105: one exact conservative V0.3.5.2 #790 correction. This proposal
+# removes the unmeasured synchronous glibc trim call; it does not claim an
+# RSS/PSS benefit or a leak fix. The protected PR must also carry the exact
+# reviewed develop gate files so the old release-base validator is replaced
+# only by this fail-closed, one-commit bootstrap.
+V0352_UPDATE_BASE_SHA = "2d496af609b4be16cf664817c41b3156b367b205"
+V0352_UPDATE_SOURCE_SHA = "7d461a57d89388792142dbaa2eea6f887ab30bb8"
+V0352_UPDATE_HEAD_REF = "feature/1105-maintenance-update"
+V0352_UPDATE_NOTES_NAME = "docs/releases/v0.3.5.2.md"
+V0352_UPDATE_ACCESS_BLOB = "43499eb9394ca60e09011c64c0c9200e62cd1f07"
+V0352_UPDATE_NOTES_BLOB = "d5a62c7b850d2df51406648616f92c8c27ee329c"
+V0352_UPDATE_BASE_BLOBS = {
+    "CMakeLists.txt": "5d1e1a1986c90a6f186ef3600fc6ba9633a0e0bf",
+    "src/runtime/src/access_instance.cpp": "0cd08f3cae7a40561932e69fbdf43ac3fc64c22c",
+    "docs/releases/v0.3.5.2.md": "4b0642b692b9d15912a2dcceeca321ac800c9b31",
+}
+V0352_UPDATE_GATE_FILES = frozenset({
+    ".github/scripts/check-pr-branch-name.sh",
+    ".github/scripts/release_correction.py",
+    ".github/workflows/git-flow-policy.yml",
+})
+V0352_UPDATE_CHANGED_FILES = frozenset({
+    "src/runtime/src/access_instance.cpp",
+    "docs/releases/v0.3.5.2.md",
+    *V0352_UPDATE_GATE_FILES,
+})
+V0352_UPDATE_TAG_SHA = "3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de"
+
 V036_H_T01_B_SOURCE_FILES = frozenset(
 [
     ".github/release/release-trains.json",
@@ -650,6 +679,110 @@ def validate_v036_h_t01_b(*, git, version, notes_name, base_notes, head_notes,
     )
 
 
+
+def validate_v0352_maintenance_update(*, git, version, notes_name, base_notes,
+                                      head_notes, base_cmake, head_cmake,
+                                      actual_base_sha, head_ref,
+                                      governance_ref=DEVELOP_REF):
+    """Admit one exact #790 trim-removal correction plus reviewed gate files."""
+    if version != "0.3.5.2" or actual_base_sha != V0352_UPDATE_BASE_SHA:
+        raise SystemExit("V0352 maintenance update denied: version/base")
+    if head_ref != V0352_UPDATE_HEAD_REF or notes_name != V0352_UPDATE_NOTES_NAME:
+        raise SystemExit("V0352 maintenance update denied: branch/notes")
+    if not base_notes.startswith(CANDIDATE_MARKER) or not head_notes.startswith(CANDIDATE_MARKER):
+        raise SystemExit("V0352 maintenance update denied: pending candidate notes")
+
+    base_version = PROJECT_VERSION.search(base_cmake)
+    if not base_version or base_version.group("version").decode("ascii") != version:
+        raise SystemExit("V0352 maintenance update denied: base VERSION")
+    if head_cmake != base_cmake:
+        raise SystemExit("V0352 maintenance update denied: CMake changed")
+
+    for path, expected_blob in V0352_UPDATE_BASE_BLOBS.items():
+        if _git_blob_or_none(git, actual_base_sha, path) != expected_blob:
+            raise SystemExit("V0352 maintenance update denied: base lineage blob " + path)
+
+    if git("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2").strip():
+        raise SystemExit("V0352 maintenance update denied: candidate already tagged")
+    peeled = git("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.1^{}").decode().split()
+    if peeled != [V0352_UPDATE_TAG_SHA, "refs/tags/v0.3.5.1^{}"]:
+        raise SystemExit("V0352 maintenance update denied: V0.3.5.1 tag identity")
+
+    try:
+        git("cat-file", "-e", f"{V0352_UPDATE_SOURCE_SHA}^{{commit}}")
+        git("cat-file", "-e", f"{governance_ref}^{{commit}}")
+        git("merge-base", "--is-ancestor", V0352_UPDATE_TAG_SHA, actual_base_sha)
+        git("merge-base", "--is-ancestor", actual_base_sha, V0352_UPDATE_SOURCE_SHA)
+        git("merge-base", "--is-ancestor", actual_base_sha, "HEAD")
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit("V0352 maintenance update denied: missing source/governance or release ancestry") from exc
+
+    try:
+        git("merge-base", "--is-ancestor", V0352_UPDATE_SOURCE_SHA, "HEAD")
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise SystemExit("V0352 maintenance update denied: preparation branch history imported")
+
+    if git("rev-list", "--count", f"{actual_base_sha}..{V0352_UPDATE_SOURCE_SHA}").decode("ascii").strip() != "2":
+        raise SystemExit("V0352 maintenance update denied: reviewed preparation source distance")
+    source_changed = set(git("diff", "--name-only", actual_base_sha,
+                             V0352_UPDATE_SOURCE_SHA).decode("utf-8").splitlines())
+    if source_changed != {
+        "src/runtime/src/access_instance.cpp",
+        V0352_UPDATE_NOTES_NAME,
+    }:
+        raise SystemExit("V0352 maintenance update denied: reviewed preparation source scope")
+
+    parents = git("rev-list", "--parents", "-n", "1", "HEAD").decode("ascii").split()
+    if len(parents) != 2 or parents[1] != actual_base_sha:
+        raise SystemExit("V0352 maintenance update denied: one direct commit on protected base")
+    if git("rev-list", "--count", f"{actual_base_sha}..HEAD").decode("ascii").strip() != "1":
+        raise SystemExit("V0352 maintenance update denied: multiple candidate commits")
+
+    changed = set(git("diff", "--name-only", actual_base_sha, "HEAD").decode("utf-8").splitlines())
+    if changed != set(V0352_UPDATE_CHANGED_FILES):
+        raise SystemExit("V0352 maintenance update denied: changed-file scope")
+
+    expected_access = ("100644", "blob", V0352_UPDATE_ACCESS_BLOB)
+    expected_notes = ("100644", "blob", V0352_UPDATE_NOTES_BLOB)
+    if _git_tree_entry_or_none(git, V0352_UPDATE_SOURCE_SHA,
+                               "src/runtime/src/access_instance.cpp") != expected_access:
+        raise SystemExit("V0352 maintenance update denied: reviewed source blob")
+    if _git_tree_entry_or_none(git, "HEAD",
+                               "src/runtime/src/access_instance.cpp") != expected_access:
+        raise SystemExit("V0352 maintenance update denied: candidate source blob/mode")
+    if _git_tree_entry_or_none(git, V0352_UPDATE_SOURCE_SHA,
+                               V0352_UPDATE_NOTES_NAME) != expected_notes:
+        raise SystemExit("V0352 maintenance update denied: reviewed notes blob")
+    if _git_tree_entry_or_none(git, "HEAD", V0352_UPDATE_NOTES_NAME) != expected_notes:
+        raise SystemExit("V0352 maintenance update denied: candidate notes blob/mode")
+
+    source_text = git("show", "HEAD:src/runtime/src/access_instance.cpp")
+    if b"malloc_trim" in source_text:
+        raise SystemExit("V0352 maintenance update denied: unqualified allocator trim remains")
+    notes_text = git("show", f"HEAD:{V0352_UPDATE_NOTES_NAME}").decode("utf-8")
+    for required in (
+        "本候选不调用 glibc malloc_trim(0)",
+        "#790 保持 OPEN",
+        "this candidate does not call glibc malloc_trim(0)",
+        "#790 stays OPEN",
+    ):
+        if required not in notes_text:
+            raise SystemExit("V0352 maintenance update denied: truthful notes missing " + required)
+    if "protected branch bootstrap remains pending" in notes_text:
+        raise SystemExit("V0352 maintenance update denied: stale bootstrap statement")
+
+    # The PR must carry the exact current develop gate implementation, not
+    # a locally weakened copy. Compare Git tree entries, including mode/type.
+    for path in sorted(V0352_UPDATE_GATE_FILES):
+        head_entry = _git_tree_entry_or_none(git, "HEAD", path)
+        develop_entry = _git_tree_entry_or_none(git, governance_ref, path)
+        if head_entry is None or head_entry != develop_entry:
+            raise SystemExit("V0352 maintenance update denied: unreviewed gate file " + path)
+
+    return "v0352-exact-maintenance-update"
+
 def validate_v0352_maintenance_bootstrap(*, git, version, notes_name,
                                           base_notes, head_notes, base_cmake,
                                           head_cmake, actual_base_sha, head_ref):
@@ -724,6 +857,169 @@ def _test_v0352_maintenance_bootstrap():
             failures += 1
     return failures, cases
 
+
+
+def _test_v0352_maintenance_update():
+    faults = (
+        "none", "version", "base", "branch", "notes-path", "base-marker",
+        "head-marker", "base-version", "cmake", "base-blob", "tag", "old-tag",
+        "missing-source", "ancestry", "source-count", "source-scope",
+        "source-ancestor", "parent", "multi", "extra", "missing",
+        "source-blob", "source-mode", "notes-blob", "notes-mode",
+        "gate-blob", "trim", "notes-content",
+    )
+    base_sha = V0352_UPDATE_BASE_SHA
+    source_sha = V0352_UPDATE_SOURCE_SHA
+    governance_ref = DEVELOP_REF
+    base_cmake = b'project(HyRemote VERSION 0.3.5.2 DESCRIPTION "fixture" LANGUAGES C CXX)\n'
+    head_cmake = base_cmake
+    base_notes = CANDIDATE_MARKER + "\nold pending notes\n"
+    head_notes = (
+        CANDIDATE_MARKER + "\nrelease/v0.3.5.2 v0.3.5.2\n"
+        "本候选不调用 glibc malloc_trim(0)；#790 保持 OPEN。\n"
+        "this candidate does not call glibc malloc_trim(0); #790 stays OPEN.\n"
+    )
+    access_text = b"CaptureSource::releaseIdleResources();\n"
+    notes_text = head_notes.encode("utf-8")
+    gate_blobs = {
+        ".github/scripts/check-pr-branch-name.sh": "a" * 40,
+        ".github/scripts/release_correction.py": "b" * 40,
+        ".github/workflows/git-flow-policy.yml": "c" * 40,
+    }
+    base_blobs = dict(V0352_UPDATE_BASE_BLOBS)
+    expected_files = set(V0352_UPDATE_CHANGED_FILES)
+    cases = 0
+    failures = 0
+
+    for fault in faults:
+        files = set(expected_files)
+        source_files = {
+            "src/runtime/src/access_instance.cpp",
+            V0352_UPDATE_NOTES_NAME,
+        }
+        if fault == "extra":
+            files.add("unexpected/file.txt")
+        if fault == "missing":
+            files.remove(V0352_UPDATE_NOTES_NAME)
+        if fault == "source-scope":
+            source_files.add("unexpected/source.txt")
+
+        def git(*args):
+            if args[0] == "cat-file":
+                if fault == "missing-source" and source_sha in args[-1]:
+                    raise subprocess.CalledProcessError(1, args)
+                return b""
+            if args[0] == "merge-base" and args[1] == "--is-ancestor":
+                first, second = args[2], args[3]
+                if fault == "ancestry" and first in (V0352_UPDATE_TAG_SHA, base_sha):
+                    raise subprocess.CalledProcessError(1, args)
+                if first == source_sha and second == "HEAD":
+                    if fault == "source-ancestor":
+                        return b""
+                    raise subprocess.CalledProcessError(1, args)
+                if (first, second) in (
+                    (V0352_UPDATE_TAG_SHA, base_sha),
+                    (base_sha, source_sha),
+                    (base_sha, "HEAD"),
+                ):
+                    return b""
+                raise AssertionError("unexpected ancestry query: " + repr(args))
+            if args[0] == "rev-list":
+                if args[1:4] == ("--parents", "-n", "1"):
+                    return (b"HEAD " + base_sha.encode() + b" extra\n"
+                            if fault == "parent" else b"HEAD " + base_sha.encode() + b"\n")
+                if args[1] == "--count" and args[2] == f"{base_sha}..{source_sha}":
+                    return b"3\n" if fault == "source-count" else b"2\n"
+                if args[1] == "--count" and args[2] == f"{base_sha}..HEAD":
+                    return b"2\n" if fault == "multi" else b"1\n"
+            if args[0] == "diff" and args[1] == "--name-only":
+                left, right = args[2], args[3]
+                selected = source_files if right == source_sha else files
+                return "\n".join(sorted(selected)).encode()
+            if args[0] == "ls-remote":
+                if args[-1] == "refs/tags/v0.3.5.2":
+                    return b"tagged\n" if fault == "tag" else b""
+                if args[-1] == "refs/tags/v0.3.5.1^{}":
+                    tag = "0" * 40 if fault == "old-tag" else V0352_UPDATE_TAG_SHA
+                    return f"{tag}\trefs/tags/v0.3.5.1^{{}}\n".encode()
+            if args[0] == "rev-parse":
+                ref, path = args[1].split(":", 1)
+                if ref == base_sha:
+                    value = base_blobs.get(path)
+                    if fault == "base-blob" and path == "CMakeLists.txt":
+                        value = "0" * 40
+                    if value is None:
+                        raise subprocess.CalledProcessError(1, args)
+                    return value.encode()
+            if args[0] == "ls-tree":
+                ref, path = args[1], args[2]
+                if ref == base_sha:
+                    value = base_blobs.get(path)
+                elif ref == source_sha:
+                    value = (V0352_UPDATE_ACCESS_BLOB if path == "src/runtime/src/access_instance.cpp"
+                             else V0352_UPDATE_NOTES_BLOB if path == V0352_UPDATE_NOTES_NAME
+                             else None)
+                elif ref == "HEAD":
+                    value = (V0352_UPDATE_ACCESS_BLOB if path == "src/runtime/src/access_instance.cpp"
+                             else V0352_UPDATE_NOTES_BLOB if path == V0352_UPDATE_NOTES_NAME
+                             else gate_blobs.get(path))
+                    if fault == "source-blob" and path == "src/runtime/src/access_instance.cpp":
+                        value = "0" * 40
+                    if fault == "notes-blob" and path == V0352_UPDATE_NOTES_NAME:
+                        value = "0" * 40
+                    if fault == "gate-blob" and path == ".github/workflows/git-flow-policy.yml":
+                        value = "0" * 40
+                elif ref == governance_ref:
+                    value = gate_blobs.get(path)
+                else:
+                    raise AssertionError("unexpected tree ref: " + ref)
+                if value is None:
+                    return b""
+                mode = "100644"
+                kind = "blob"
+                if fault == "source-mode" and ref == "HEAD" and path == "src/runtime/src/access_instance.cpp":
+                    mode = "100755"
+                if fault == "notes-mode" and ref == "HEAD" and path == V0352_UPDATE_NOTES_NAME:
+                    mode = "100755"
+                return f"{mode} {kind} {value}\t{path}\n".encode()
+            if args[0] == "show":
+                if args[1] == "HEAD:src/runtime/src/access_instance.cpp":
+                    return b"malloc_trim(0);\n" if fault == "trim" else access_text
+                if args[1] == f"HEAD:{V0352_UPDATE_NOTES_NAME}":
+                    return b"candidate notes without required claims\n" if fault == "notes-content" else notes_text
+            raise AssertionError("unexpected Git query: " + repr(args))
+
+        version = "0.3.5.1" if fault == "version" else "0.3.5.2"
+        actual_base = "0" * 40 if fault == "base" else base_sha
+        head_ref = "feature/1105-wrong" if fault == "branch" else V0352_UPDATE_HEAD_REF
+        notes_name = "docs/releases/v0.3.5.1.md" if fault == "notes-path" else V0352_UPDATE_NOTES_NAME
+        test_base_notes = "not pending" if fault == "base-marker" else base_notes
+        test_head_notes = "not pending" if fault == "head-marker" else head_notes
+        test_base_cmake = (b'project(HyRemote VERSION 0.3.5.1 LANGUAGES C CXX)\n'
+                           if fault == "base-version" else base_cmake)
+        test_head_cmake = b"changed\n" if fault == "cmake" else head_cmake
+        try:
+            result = validate_v0352_maintenance_update(
+                git=git, version=version, notes_name=notes_name,
+                base_notes=test_base_notes, head_notes=test_head_notes,
+                base_cmake=test_base_cmake, head_cmake=test_head_cmake,
+                actual_base_sha=actual_base, head_ref=head_ref,
+                governance_ref=governance_ref)
+            error = None
+        except SystemExit as exc:
+            error = str(exc)
+
+        passed = (fault == "none" and error is None
+                  and result == "v0352-exact-maintenance-update") or (
+                      fault != "none" and error is not None)
+        cases += 1
+        if not passed:
+            print(f"FAIL V0352 maintenance update {fault}: {error}")
+            failures += 1
+        else:
+            print(f"ok: V0352 maintenance update {fault}")
+
+    return failures, cases
 
 def _test_v036_h_t01_b_validator():
     failures = 0
@@ -1458,6 +1754,10 @@ def self_test() -> int:
     v0352_failures, v0352_cases = _test_v0352_maintenance_bootstrap()
     failures += v0352_failures
     cases += v0352_cases
+
+    v0352_update_failures, v0352_update_cases = _test_v0352_maintenance_update()
+    failures += v0352_update_failures
+    cases += v0352_update_cases
 
     workflow_failures, workflow_cases = _test_v036_h_t01_b_workflow_binding()
     failures += workflow_failures
