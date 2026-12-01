@@ -44,7 +44,7 @@ bool expectRemoteInputWakeFromStaticWait(Gate &gate)
 {
     std::promise<void> waiting;
     auto entered = waiting.get_future();
-    gate.armStaticWaitObserverForTest([&] { waiting.set_value(); });
+    gate.armWaitObserverForTest([&] { waiting.set_value(); });
 
     std::promise<bool> completion;
     auto result = completion.get_future();
@@ -66,7 +66,7 @@ bool expectQtActivityWakeFromStaticWait(Gate &gate)
 {
     std::promise<void> waiting;
     auto entered = waiting.get_future();
-    gate.armStaticWaitObserverForTest([&] { waiting.set_value(); });
+    gate.armWaitObserverForTest([&] { waiting.set_value(); });
     std::promise<bool> completion;
     auto result = completion.get_future();
     std::thread waiter([&] { completion.set_value(gate.waitForViewer()); });
@@ -90,7 +90,7 @@ bool expectOwnGrabDoesNotWakeStaticWait(Gate &gate)
     gate.noteCaptureStarted();
     std::promise<void> waiting;
     auto entered = waiting.get_future();
-    gate.armStaticWaitObserverForTest([&] { waiting.set_value(); });
+    gate.armWaitObserverForTest([&] { waiting.set_value(); });
     std::promise<bool> completion;
     auto result = completion.get_future();
     std::thread waiter([&] { completion.set_value(gate.waitForViewer()); });
@@ -273,15 +273,13 @@ bool expectHeapTrimWaitsForRfbRelease()
 
     std::promise<Gate::WaitResult> trimCompletion;
     auto trimResult = trimCompletion.get_future();
-    std::promise<void> trimWaitStarted;
-    auto trimStarted = trimWaitStarted.get_future();
-    std::thread trimWaiter([&] {
-        trimWaitStarted.set_value();
-        trimCompletion.set_value(gate.waitForCapture());
-    });
-    trimStarted.wait();
-    const bool parkedUntilRfbRelease
-        = trimResult.wait_for(80ms) == std::future_status::timeout;
+    std::promise<void> trimWaitParked;
+    auto trimParked = trimWaitParked.get_future();
+    gate.armWaitObserverForTest([&] { trimWaitParked.set_value(); });
+    std::thread trimWaiter([&] { trimCompletion.set_value(gate.waitForCapture()); });
+    const bool enteredWait = trimParked.wait_for(2s) == std::future_status::ready;
+    const bool parkedUntilRfbRelease = enteredWait
+        && trimResult.wait_for(80ms) == std::future_status::timeout;
     gate.noteIdleFrameBuffersReleased();
     const bool trimWoke = trimResult.wait_for(2s) == std::future_status::ready;
     if (!trimWoke)
