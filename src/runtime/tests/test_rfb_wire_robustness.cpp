@@ -977,10 +977,34 @@ void testProducerBackedIdleRawFrameRelease()
         return;
 
     Recorder recorder;
+    std::mutex observedStorageMutex;
+    std::weak_ptr<const hyremote::FrameStorage> observedStorage;
+    std::atomic<int> callbackSequence{0};
+    std::atomic<int> queuedSequence{0};
+    std::atomic<int> releasedSequence{0};
+    std::atomic<int> releaseCount{0};
+    std::atomic<bool> everyReleaseFollowedStorageDrop{true};
     HyRemote::detail::RfbSecurityConfig security;
     security.initialFramebufferWidth = 128;
     security.initialFramebufferHeight = 128;
     security.releaseIdleFrameBuffers = true;
+    security.frameQueuedObserver = [&](bool usableForServerInit) {
+        (void)usableForServerInit;
+        queuedSequence.store(callbackSequence.fetch_add(1, std::memory_order_acq_rel) + 1,
+                             std::memory_order_release);
+    };
+    security.idleFrameBuffersReleased = [&] {
+        bool expired = false;
+        {
+            std::lock_guard<std::mutex> lock(observedStorageMutex);
+            expired = observedStorage.expired();
+        }
+        if (!expired)
+            everyReleaseFollowedStorageDrop.store(false, std::memory_order_release);
+        releasedSequence.store(callbackSequence.fetch_add(1, std::memory_order_acq_rel) + 1,
+                               std::memory_order_release);
+        releaseCount.fetch_add(1, std::memory_order_acq_rel);
+    };
     auto transport = HyRemote::detail::createRfbTransport(QHostAddress::LocalHost, port, security);
     CHECK(transport != nullptr);
     if (!transport)
@@ -995,10 +1019,27 @@ void testProducerBackedIdleRawFrameRelease()
         return storage.expired();
     };
 
+    const auto setObservedStorage = [&](const std::weak_ptr<const hyremote::FrameStorage> &storage) {
+        std::lock_guard<std::mutex> lock(observedStorageMutex);
+        observedStorage = storage;
+    };
+    const auto waitForReleaseCount = [&](int expected) {
+        QElapsedTimer timer;
+        timer.start();
+        while (releaseCount.load(std::memory_order_acquire) < expected && timer.elapsed() < 2000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return releaseCount.load(std::memory_order_acquire) >= expected;
+    };
+
     auto bootstrap = makeFrame(128, 128, 0x203040U);
     const std::weak_ptr<const hyremote::FrameStorage> firstStorage = bootstrap.storage;
+    setObservedStorage(firstStorage);
     transport->enqueueFrame(std::move(bootstrap));
+    CHECK(waitForReleaseCount(1));
     CHECK(released(firstStorage)); // idle before a first Viewer needs no cached RGBA pixels
+    CHECK(everyReleaseFollowedStorageDrop.load(std::memory_order_acquire));
+    CHECK(queuedSequence.load(std::memory_order_acquire)
+          < releasedSequence.load(std::memory_order_acquire));
 
     for (int attempt = 0; attempt < 3; ++attempt) {
         QTcpSocket viewer;
@@ -1012,6 +1053,8 @@ void testProducerBackedIdleRawFrameRelease()
         CHECK(noFramebufferData(viewer, 75)); // no old raw pixels/invalid fallback
         auto fresh = makeFrame(128, 128, 0x203040U);
         const std::weak_ptr<const hyremote::FrameStorage> currentStorage = fresh.storage;
+        setObservedStorage(currentStorage);
+        const int releaseTarget = releaseCount.load(std::memory_order_acquire) + 1;
         transport->enqueueFrame(std::move(fresh)); // simulate Runtime's ClientConnected-triggered new grab
         TestFramebuffer frame;
         frame.resize(width, height);
@@ -1023,7 +1066,11 @@ void testProducerBackedIdleRawFrameRelease()
         CHECK(!currentStorage.expired());
         viewer.disconnectFromHost();
         CHECK(waitForDisconnected(viewer));
+        CHECK(waitForReleaseCount(releaseTarget));
         CHECK(released(currentStorage)); // no retained unmarked raw frame at zero viewers
+        CHECK(everyReleaseFollowedStorageDrop.load(std::memory_order_acquire));
+        CHECK(queuedSequence.load(std::memory_order_acquire)
+              < releasedSequence.load(std::memory_order_acquire));
     }
 
     transport->stop();
