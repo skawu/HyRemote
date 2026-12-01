@@ -27,7 +27,9 @@ GitHub's repository setting **Automatically delete head branches** (`delete_bran
 `.github/workflows/branch-hygiene.yml` applies the same deletion rule weekly and on demand. The scheduled lane is a gate: it reports every branch ref outside the retained set and fails while any remain, so stale refs cannot stay green. Manual dispatch is dry-run by default. The workflow:
 
 - never deletes `main`, `develop`, `release/*`, `backmerge/*` or `hotfix/*`;
+- paginates the full branch listing before treating the scheduled gate as complete;
 - keeps any branch that is the head of an open PR;
+- treats a `release/*`, `backmerge/*` or `hotfix/*` ref without an open PR as an out-of-lifecycle ref for owner disposition, while still protecting it from automated deletion; the four historical `release/*` refs listed above remain retained;
 - fails closed when it cannot prove a branch belongs to a merged/closed PR;
 - keeps a branch whose current head is not exactly the head of one of its pull requests
   (a commit added after the PR closed is preserved; the head identity is a deletion gate,
@@ -36,7 +38,7 @@ GitHub's repository setting **Automatically delete head branches** (`delete_bran
   or returns a different commit; REST read + `DELETE` is not an atomic compare-and-swap, so a
   residual race window is acknowledged rather than claimed closed;
 - deletes only when `execute=true` is explicitly requested for manual runs;
-- fails the scheduled run when any branch ref is outside the documented retained set, including refs kept by the fail-closed rules (no PR association or a head newer than its PR), without deleting anything.
+- fails the scheduled run when any branch ref is outside the documented retained set, including out-of-lifecycle refs and refs kept by the fail-closed rules (no PR association or a head newer than its PR), without deleting anything.
 
 The scheduled workflow complements, rather than replaces, the repository setting. A failed scheduled run is the review signal for a manual dry-run: refs whose current head matches a closed or merged PR can be removed with an explicit `execute=true` run; no-PR and advanced-head refs require separate owner disposition and are never deleted by this workflow.
 
