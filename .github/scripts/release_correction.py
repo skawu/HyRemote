@@ -1298,6 +1298,57 @@ def _test_v036_h_t01_b_workflow_binding() -> tuple[int, int]:
     return failures, tested
 
 
+
+def _test_v0352_maintenance_update_workflow_binding() -> tuple[int, int]:
+    """Keep the one-time V0.3.5.2 validator wired to the exact protected PR path."""
+    failures = 0
+    tested = 0
+    root = Path(__file__).resolve().parents[2]
+    workflow_path = root / ".github/workflows/git-flow-policy.yml"
+    branch_path = root / ".github/scripts/check-pr-branch-name.sh"
+    try:
+        workflow = workflow_path.read_text(encoding="utf-8")
+        branch = branch_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        print(f"FAIL V0352 maintenance workflow binding: cannot read gate file: {exc}")
+        return 1, 1
+
+    checks = (
+        ("checks out the actual protected PR head",
+         "github.head_ref == 'feature/1105-maintenance-update'" in workflow
+         and "github.event.pull_request.head.sha" in workflow
+         and "git checkout --detach" in workflow),
+        ("admits only the exact V0.3.5.2 maintenance branch",
+         'version == "0.3.5.2" and head == "feature/1105-maintenance-update"' in workflow
+         and 'if [[ "$base" == release/v0.3.5.2 && "$head" == feature/1105-maintenance-update ]]' in branch),
+        ("dispatches the exact base/head validator",
+         "from release_correction import validate_v0352_maintenance_update" in workflow
+         and "actual_base == V0352_UPDATE_BASE_SHA" in workflow
+         and "head == V0352_UPDATE_HEAD_REF" in workflow
+         and "stage = validate_v0352_maintenance_update(" in workflow),
+        ("fetches the immutable proposal and reviewed develop gate",
+         "develop:refs/remotes/origin/develop" in workflow
+         and "feature/1105-release-preparation:refs/remotes/origin/feature/1105-release-preparation" in workflow),
+        ("keeps branch-family regression and release-gate self-tests active",
+         "run_case 'exact V0.3.5.2 maintenance update' feature/1105-maintenance-update release/v0.3.5.2 0" in branch
+         and "python .github/scripts/release_correction.py --self-test" in workflow),
+        ("pins all three gate files in the maintenance validator",
+         all(path in Path(__file__).read_text(encoding="utf-8")
+             for path in (
+                 ".github/scripts/check-pr-branch-name.sh",
+                 ".github/scripts/release_correction.py",
+                 ".github/workflows/git-flow-policy.yml",
+             ))),
+    )
+    for label, passed in checks:
+        tested += 1
+        if passed:
+            print(f"ok: V0352 maintenance workflow {label}")
+        else:
+            print(f"FAIL V0352 maintenance workflow {label}")
+            failures += 1
+    return failures, tested
+
 def self_test() -> int:
     failures = 0
     cases = 0
@@ -1770,6 +1821,10 @@ def self_test() -> int:
     workflow_failures, workflow_cases = _test_v036_h_t01_b_workflow_binding()
     failures += workflow_failures
     cases += workflow_cases
+
+    v0352_workflow_failures, v0352_workflow_cases = _test_v0352_maintenance_update_workflow_binding()
+    failures += v0352_workflow_failures
+    cases += v0352_workflow_cases
 
     if failures:
         print(f"release-correction self test: {failures} of {cases} case(s) failed")
