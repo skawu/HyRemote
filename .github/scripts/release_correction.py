@@ -439,6 +439,7 @@ V0352_BOOTSTRAP_CHANGED_FILES = frozenset({
 # only by this fail-closed, one-commit bootstrap.
 V0352_UPDATE_BASE_SHA = "2d496af609b4be16cf664817c41b3156b367b205"
 V0352_UPDATE_SOURCE_SHA = "7d461a57d89388792142dbaa2eea6f887ab30bb8"
+V0352_UPDATE_SOURCE_REF = "refs/remotes/origin/feature/1105-release-preparation"
 V0352_UPDATE_HEAD_REF = "feature/1105-maintenance-update"
 V0352_UPDATE_NOTES_NAME = "docs/releases/v0.3.5.2.md"
 V0352_UPDATE_ACCESS_BLOB = "43499eb9394ca60e09011c64c0c9200e62cd1f07"
@@ -708,6 +709,10 @@ def validate_v0352_maintenance_update(*, git, version, notes_name, base_notes,
     if peeled != [V0352_UPDATE_TAG_SHA, "refs/tags/v0.3.5.1^{}"]:
         raise SystemExit("V0352 maintenance update denied: V0.3.5.1 tag identity")
 
+    source_ref = git("rev-parse", V0352_UPDATE_SOURCE_REF).decode("ascii").strip()
+    if source_ref != V0352_UPDATE_SOURCE_SHA:
+        raise SystemExit("V0352 maintenance update denied: preparation branch head changed")
+
     try:
         git("cat-file", "-e", f"{V0352_UPDATE_SOURCE_SHA}^{{commit}}")
         git("cat-file", "-e", f"{governance_ref}^{{commit}}")
@@ -863,7 +868,7 @@ def _test_v0352_maintenance_update():
     faults = (
         "none", "version", "base", "branch", "notes-path", "base-marker",
         "head-marker", "base-version", "cmake", "base-blob", "tag", "old-tag",
-        "missing-source", "ancestry", "source-count", "source-scope",
+        "missing-source", "source-ref", "ancestry", "source-count", "source-scope",
         "source-ancestor", "parent", "multi", "extra", "missing",
         "source-blob", "source-mode", "notes-blob", "notes-mode",
         "gate-blob", "trim", "notes-content",
@@ -942,6 +947,8 @@ def _test_v0352_maintenance_update():
                 if args[-1] == "refs/tags/v0.3.5.1^{}":
                     tag = "0" * 40 if fault == "old-tag" else V0352_UPDATE_TAG_SHA
                     return f"{tag}\trefs/tags/v0.3.5.1^{{}}\n".encode()
+            if args[0] == "rev-parse" and args[1] == V0352_UPDATE_SOURCE_REF:
+                return ("0" * 40 if fault == "source-ref" else source_sha).encode()
             if args[0] == "rev-parse":
                 ref, path = args[1].split(":", 1)
                 if ref == base_sha:
