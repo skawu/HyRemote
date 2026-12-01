@@ -1781,8 +1781,13 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
         };
     effectiveSecurity.idleFrameBuffersReleased =
         [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)] {
-            if (const auto demand = weak.lock())
+            if (const auto demand = weak.lock()) {
+                // RFB invokes this only after dropping its raw frame caches.
+                // Latch the zero-viewer source release first, then the heap trim;
+                // waitForCapture() consumes them in that order.
+                demand->setViewerCount(0);
                 demand->noteIdleFrameBuffersReleased();
+            }
         };
     effectiveSecurity.frameBackpressureObserver =
         [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)](
