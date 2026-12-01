@@ -118,11 +118,11 @@ query_pr_associations() {
         # for historical runs with an empty pull_requests array; audit() resolves
         # it against the complete all-PR listing before deciding fail-closed.
         if [[ "${run_id}" == "${current_run_id}" && -z "${pr_numbers}" ]]; then
-            printf 'PR\\t%s\\t%s\\t%s\\n' "${pr_number}" "${run_id}" "${observed_branch}"
+            printf 'PR\t%s\t%s\t%s\n' "${pr_number}" "${run_id}" "${observed_branch}"
             continue
         fi
         if [[ -z "${pr_numbers}" ]]; then
-            printf 'UNKNOWN\\t\\t%s\\t%s\\n' "${run_id}" "${observed_branch}"
+            printf 'UNKNOWN\t\t%s\t%s\n' "${run_id}" "${observed_branch}"
             continue
         fi
 
@@ -160,7 +160,7 @@ audit() {
         unknown_runs=""
 
         if [[ -n "${rows}" ]]; then
-            while IFS=$'\\t' read -r kind number run_id observed_branch; do
+            while IFS=$'\t' read -r kind number run_id observed_branch; do
                 case "${kind}" in
                     PR)
                         if [[ ! "${number}" =~ ^[1-9][0-9]*$ || ! "${run_id}" =~ ^[1-9][0-9]*$ || -z "${observed_branch}" ]]; then
@@ -189,7 +189,7 @@ audit() {
                             unknown_runs="${unknown_runs} ${run_id}(branch:${observed_branch})"
                             continue
                         fi
-                        while IFS=$'\\t' read -r number associated_branch; do
+                        while IFS=$'\t' read -r number associated_branch; do
                             if [[ ! "${number}" =~ ^[1-9][0-9]*$ || -z "${associated_branch}" ]]; then
                                 echo "::error::invalid exact head-SHA PR association for workflow run ${run_id}: ${number} ${associated_branch}" >&2
                                 return 1
