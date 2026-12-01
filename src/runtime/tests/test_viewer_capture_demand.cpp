@@ -235,6 +235,9 @@ bool expectClientlessBootstrapIdleRelease()
                "clientless bootstrap did not deliver an idle-resource release"))
         return false;
 
+    // The allocator trim is a second, separately acknowledged edge. waitForViewer()
+    // must consume it without turning it into a capture or spinning.
+    gate.noteIdleFrameBuffersReleased();
     // One edge is one release: waitForViewer() must park rather than spin,
     // and a reconnect must wake it with fresh pixels.
     std::promise<bool> completion;
@@ -249,6 +252,50 @@ bool expectClientlessBootstrapIdleRelease()
     if (!check(parked && woke && result.get(),
                "bootstrap idle release repeated or reconnect was not admitted"))
         return false;
+    gate.stop();
+    return true;
+}
+
+
+// #790: heap trim must wait for the RFB worker's raw-frame release acknowledgement.
+// A reconnect before the scheduler consumes that acknowledgement cancels the trim.
+bool expectHeapTrimWaitsForRfbRelease()
+{
+    Gate gate;
+    gate.start();
+    if (!check(gate.waitForCapture() == Gate::WaitResult::Capture,
+               "initial clientless bootstrap capture was not admitted"))
+        return false;
+    gate.frameQueued(true);
+    if (!check(gate.waitForCapture() == Gate::WaitResult::IdleRelease,
+               "source idle release did not precede the RFB cache acknowledgement"))
+        return false;
+
+    std::promise<Gate::WaitResult> trimCompletion;
+    auto trimResult = trimCompletion.get_future();
+    std::thread trimWaiter([&] { trimCompletion.set_value(gate.waitForCapture()); });
+    const bool parkedUntilRfbRelease
+        = trimResult.wait_for(80ms) == std::future_status::timeout;
+    gate.noteIdleFrameBuffersReleased();
+    const bool trimWoke = trimResult.wait_for(2s) == std::future_status::ready;
+    if (!trimWoke)
+        gate.stop();
+    trimWaiter.join();
+    if (!check(parkedUntilRfbRelease && trimWoke
+                   && trimResult.get() == Gate::WaitResult::IdleTrim,
+               "heap trim ran before the RFB worker acknowledged raw-frame release"))
+        return false;
+
+    // After a real reconnect, a later idle acknowledgement is stale and must
+    // not run malloc_trim while the Viewer is active.
+    gate.setViewerCount(1);
+    gate.setViewerCount(0);
+    gate.noteIdleFrameBuffersReleased();
+    gate.setViewerCount(1);
+    if (!check(gate.waitForCapture() == Gate::WaitResult::Capture,
+               "a reconnect did not cancel the pending zero-viewer heap trim"))
+        return false;
+
     gate.stop();
     return true;
 }
@@ -296,6 +343,8 @@ int main()
         return 20;
     if (!expectBootstrapReleaseDroppedOnReconnect())
         return 21;
+    if (!expectHeapTrimWaitsForRfbRelease())
+        return 22;
     Gate gate;
     enterStaticGate(gate);
     if (!check(Gate::kStaticProbeInterval == 250ms,
