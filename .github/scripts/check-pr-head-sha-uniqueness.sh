@@ -56,7 +56,7 @@ resolve_historical_pr_associations() {
     if ! associations="$(printf '%s' "${association_json}" | jq -r --arg sha "${head_sha}" '[.[][] | select(.head.sha == $sha) | [.number, .head.ref] | @tsv] | unique | .[]' 2>/dev/null)"; then
         return 1
     fi
-    printf '%s\\n' "${associations}"
+    printf '%s\n' "${associations}"
 }
 
 query_pr_associations() {
@@ -118,7 +118,7 @@ query_pr_associations() {
         # retain pull_requests, but GitHub can clear that array after a merged PR's
         # head ref is auto-deleted. Recover all PRs sharing the exact head SHA.
         if [[ "${run_id}" == "${current_run_id}" && -z "${pr_numbers}" ]]; then
-            printf 'PR\\t%s\\t%s\\t%s\\n' "${pr_number}" "${run_id}" "${observed_branch}"
+            printf 'PR\t%s\t%s\t%s\n' "${pr_number}" "${run_id}" "${observed_branch}"
             continue
         fi
         if [[ -z "${pr_numbers}" ]]; then
@@ -127,15 +127,15 @@ query_pr_associations() {
                 return 1
             fi
             if [[ -z "${resolved_prs}" ]]; then
-                printf 'UNKNOWN\\t\\t%s\\t%s\\n' "${run_id}" "${observed_branch}"
+                printf 'UNKNOWN\t\t%s\t%s\n' "${run_id}" "${observed_branch}"
                 continue
             fi
-            while IFS=$'\\t' read -r number associated_branch; do
+            while IFS=$'\t' read -r number associated_branch; do
                 if [[ ! "${number}" =~ ^[1-9][0-9]*$ || -z "${associated_branch}" ]]; then
                     echo "::error::invalid exact head-SHA PR association for workflow run ${run_id}: ${number} ${associated_branch}" >&2
                     return 1
                 fi
-                printf 'PR\\t%s\\t%s\\t%s\\n' "${number}" "${run_id}" "${associated_branch}"
+                printf 'PR\t%s\t%s\t%s\n' "${number}" "${run_id}" "${associated_branch}"
             done <<< "${resolved_prs}"
             continue
         fi
@@ -288,23 +288,23 @@ self_test() {
     local all_prs_api_error="${tmpdir}/all-prs-api-error.sh"
     local malformed_all_prs="${tmpdir}/malformed-all-prs.sh"
 
-    write_stub "${only_current}" 'printf "PR\\t123\\t999\\tfeature/example\\n"'
-    write_stub "${duplicate_open}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t888\\thotfix/other\\n"'
-    write_stub "${no_current}" 'printf "PR\\t456\\t888\\thotfix/other\\n"'
-    write_stub "${force_pushed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t777\\tfeature/old-head\\n"'
-    write_stub "${same_pr_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t123\\t777\\tfeature/example\\n"'
-    write_stub "${unattributed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nUNKNOWN\\t\\t777\\tfeature/example\\n"'
-    write_stub "${wrong_current_run}" 'printf "PR\\t456\\t999\\thotfix/other\\n"'
-    write_stub "${branch_mismatch}" 'printf "PR\\t123\\t777\\thotfix/other\\nPR\\t123\\t999\\tfeature/example\\n"'
+    write_stub "${only_current}" 'printf "PR\t123\t999\tfeature/example\n"'
+    write_stub "${duplicate_open}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t888\thotfix/other\n"'
+    write_stub "${no_current}" 'printf "PR\t456\t888\thotfix/other\n"'
+    write_stub "${force_pushed_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t777\tfeature/old-head\n"'
+    write_stub "${same_pr_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t123\t777\tfeature/example\n"'
+    write_stub "${unattributed_history}" 'printf "PR\t123\t999\tfeature/example\nUNKNOWN\t\t777\tfeature/example\n"'
+    write_stub "${wrong_current_run}" 'printf "PR\t456\t999\thotfix/other\n"'
+    write_stub "${branch_mismatch}" 'printf "PR\t123\t777\thotfix/other\nPR\t123\t999\tfeature/example\n"'
     write_stub "${query_error}" 'exit 2'
-    write_stub "${same_pr_deleted_head}" "printf '%s\\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
-    write_stub "${other_pr_same_sha}" "printf '%s\\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
-    write_stub "${multiple_prs_same_sha}" "printf '%s\\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}},{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/other\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
-    write_stub "${other_branch_same_sha}" "printf '%s\\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/other\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
-    write_stub "${other_repo_same_sha}" "printf '%s\\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"fork/repo\"}}}]]'"
-    write_stub "${no_exact_sha_match}" "printf '%s\\n' '[[{\"number\":123,\"head\":{\"sha\":\"cafebabecafebabecafebabecafebabecafebabe\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${same_pr_deleted_head}" "printf '%s\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${other_pr_same_sha}" "printf '%s\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${multiple_prs_same_sha}" "printf '%s\n' '[[{\"number\":123,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}},{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/other\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${other_branch_same_sha}" "printf '%s\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/other\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
+    write_stub "${other_repo_same_sha}" "printf '%s\n' '[[{\"number\":456,\"head\":{\"sha\":\"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"fork/repo\"}}}]]'"
+    write_stub "${no_exact_sha_match}" "printf '%s\n' '[[{\"number\":123,\"head\":{\"sha\":\"cafebabecafebabecafebabecafebabecafebabe\",\"ref\":\"feature/example\",\"repo\":{\"full_name\":\"example/repo\"}}}]]'"
     write_stub "${all_prs_api_error}" 'exit 2'
-    write_stub "${malformed_all_prs}" "printf '%s\\n' '{\"message\":\"bad response\"}'"
+    write_stub "${malformed_all_prs}" "printf '%s\n' '{\"message\":\"bad response\"}'"
 
     expect_exit 'only the current PR has a check run on this SHA' 0 "${only_current}" || failures=$((failures + 1))
     expect_exit 'another open PR sharing the SHA fails' 1 "${duplicate_open}" || failures=$((failures + 1))
