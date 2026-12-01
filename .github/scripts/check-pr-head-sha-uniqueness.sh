@@ -47,7 +47,7 @@ resolve_historical_pr_associations() {
         fi
         associations="${historical_pr_associations}"
     fi
-    printf '%s\\n' "${associations}"
+    printf '%s\n' "${associations}"
 }
 
 query_pr_associations() {
@@ -285,23 +285,23 @@ self_test() {
     local all_prs_api_error="${tmpdir}/all-prs-api-error.sh"
     local malformed_all_prs="${tmpdir}/malformed-all-prs.sh"
 
-    write_stub "${only_current}" 'printf "PR\\t123\\t999\\tfeature/example\\n"'
-    write_stub "${duplicate_open}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t888\\thotfix/other\\n"'
-    write_stub "${no_current}" 'printf "PR\\t456\\t888\\thotfix/other\\n"'
-    write_stub "${force_pushed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t777\\tfeature/old-head\\n"'
-    write_stub "${same_pr_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t123\\t777\\tfeature/example\\n"'
-    write_stub "${unattributed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nUNKNOWN\\t-\\t777\\tfeature/example\\n"'
-    write_stub "${wrong_current_run}" 'printf "PR\\t456\\t999\\thotfix/other\\n"'
-    write_stub "${branch_mismatch}" 'printf "PR\\t123\\t777\\thotfix/other\\nPR\\t123\\t999\\tfeature/example\\n"'
+    write_stub "${only_current}" 'printf "PR\t123\t999\tfeature/example\n"'
+    write_stub "${duplicate_open}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t888\thotfix/other\n"'
+    write_stub "${no_current}" 'printf "PR\t456\t888\thotfix/other\n"'
+    write_stub "${force_pushed_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t777\tfeature/old-head\n"'
+    write_stub "${same_pr_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t123\t777\tfeature/example\n"'
+    write_stub "${unattributed_history}" 'printf "PR\t123\t999\tfeature/example\nUNKNOWN\t-\t777\tfeature/example\n"'
+    write_stub "${wrong_current_run}" 'printf "PR\t456\t999\thotfix/other\n"'
+    write_stub "${branch_mismatch}" 'printf "PR\t123\t777\thotfix/other\nPR\t123\t999\tfeature/example\n"'
     write_stub "${query_error}" 'exit 2'
-    write_stub "${same_pr_deleted_head}" 'printf "123\\tfeature/example\\n"'
-    write_stub "${other_pr_same_sha}" 'printf "456\\tfeature/example\\n"'
-    write_stub "${multiple_prs_same_sha}" 'printf "123\\tfeature/example\\n456\\tfeature/other\\n"'
-    write_stub "${other_branch_same_sha}" 'printf "456\\tfeature/other\\n"'
-    write_stub "${other_repo_same_sha}" 'printf "456\\tfeature/example\\n"'
+    write_stub "${same_pr_deleted_head}" 'printf "123\tfeature/example\n"'
+    write_stub "${other_pr_same_sha}" 'printf "456\tfeature/example\n"'
+    write_stub "${multiple_prs_same_sha}" 'printf "123\tfeature/example\n456\tfeature/other\n"'
+    write_stub "${other_branch_same_sha}" 'printf "456\tfeature/other\n"'
+    write_stub "${other_repo_same_sha}" 'printf "456\tfeature/example\n"'
     write_stub "${no_exact_sha_match}" ':'
     write_stub "${all_prs_api_error}" 'exit 2'
-    write_stub "${malformed_all_prs}" 'printf "not-a-number\\tfeature/example\\n"'
+    write_stub "${malformed_all_prs}" 'printf "not-a-number\tfeature/example\n"'
 
     expect_exit 'only the current PR has a check run on this SHA' 0 "${only_current}" || failures=$((failures + 1))
     expect_exit 'another open PR sharing the SHA fails' 1 "${duplicate_open}" || failures=$((failures + 1))
