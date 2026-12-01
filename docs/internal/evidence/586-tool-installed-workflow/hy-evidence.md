@@ -1,12 +1,13 @@
 # HyRemote Tool #586 安装态 QML Connection 页真实 Runtime 证据
 
-本记录对应一次已经完成的项目内部安装态工作流。执行结果由 Local Owner 提供；Cloud Owner 对当前仓库中可读取的 manifest、结构化报告文本和保留的样帧截图进行独立复核。该记录不把本地报告扩大为发行候选或客户环境验收。
+本记录对应一次已经完成的项目内部安装态工作流。执行结果由 Local Owner 提供；Cloud Owner 对当前仓库中可读取的 manifest 和结构化报告文本进行独立复核，并检查了原样帧截图。该截图实际为 1920×1080 全桌面画面，包含外层 Huayan Designer 窗口及 Windows 任务栏、托盘和日期，并非 Tool-only 截图，因此已从当前分支树移除，不作为当前可发布的视觉证据。本记录不把 Local Owner 报告扩大为发行候选或客户环境验收。
 
 ## 固定验收身份
 
 ```text
 LOCAL_EXECUTION=REPORTED_COMPLETE
-CLOUD_VISUAL_REVIEW=PARTIAL
+CLOUD_REVIEW=PARTIAL
+SAMPLE_FRAME_IMAGE=REMOVED_FROM_CURRENT_TREE_PRIVACY_CORRECTION
 DIAGNOSTICS_PAGE_SCREENSHOT=NOT_AVAILABLE
 SOURCE_SHA=62223df8c0a9b64885a4f212be6fe5864c827943
 QT=6.8.3
@@ -30,7 +31,7 @@ Manifest 原始记录见 [manifest.txt](manifest.txt)。其来源 SHA 与本次�
 
 ## 安装态工作流观察
 
-Local Owner 报告使用 Windows UI Automation 驱动隔离安装目录中的 `hyremote-tool.exe`，连接项目自有 Generic Quick Runtime Host。未启动第二 Viewer，未请求远程控制。
+以下执行结果由 Local Owner 报告；Cloud Owner 未重新运行 Windows 安装产物。
 
 连接页报告：
 
@@ -50,7 +51,7 @@ Frame size observed in client diagnostics: 460 x 190
 2026-11-30T10:08:28Z | Disconnected | None
 ```
 
-保留的 [04-sample-frame.png](04-sample-frame.png) 显示连接状态、1 帧 / 350750 bytes / 460×190 的客户端观察值，以及显式取样后的非空预览。截图中的样帧文字按实际可见内容转录：
+Local Owner 报告在显式点击 `Sample current frame` 后出现非空帧预览，并提供了以下样帧文字转录：
 
 ```text
 An ordinary Qt Quick application
@@ -60,11 +61,11 @@ Launch it with -plugin hyremote to make it remotely viewable with no
 source change.
 ```
 
-该样帧是 client-observed 本机预览；图像没有写入诊断报告。
+Cloud Owner 曾检查原始截图并确认其中有非空样帧预览；但原始截图是全桌面捕获，含有与验收无关的工作站界面信息，故不保留在当前分支树。上述转录属于 Local Owner 已报告的执行证据，不应被表述为当前可下载附件支持的独立视觉证明。
 
 ## Diagnostics 报告内容
 
-Local Owner 提供的 Diagnostics 页报告文本如下。此处保留的是报告内容，不把已移除的全桌面截图描述为当前可用的视觉证据。
+以下为 Local Owner 提供的 Diagnostics 页报告文本。当前没有可供 Cloud 独立检查的 Tool-only Diagnostics 页面截图。
 
 ```json
 {
@@ -121,16 +122,16 @@ Frame preview: empty ("Frame preview (explicit sample)")
 
 ```text
 manifest.txt
-04-sample-frame.png
 hy-evidence.md
 ```
 
-此前的全桌面截图包含与验收无关的工作区、终端或本机路径信息，已从当前分支树移除，不再作为项目证据发布。当前保留的样帧截图仅显示 Tool 工作流窗口。Diagnostics 页的独立裁切截图尚未发布；如需视觉级复核，应由项目内部 Local Owner 从已经存在的原始捕获中提供仅含 Tool Diagnostics 窗口的脱敏裁切件，不需要重跑安装、Runtime、CTest 或 GUI 工作流。
+原始全桌面截图已从当前 PR 分支树删除，不再作为当前证据附件发布。此前已合并的 PR #1131 中仍保留这些图片的历史 Git 对象；本次没有重写共享历史，也不声称历史对象已被清除。Diagnostics 页的独立裁切截图尚未发布；如需完成视觉级复核，只需由项目内部 Local Owner 从已经存在的原始捕获中提供仅含 Tool Diagnostics 窗口的脱敏裁切件，不需要重跑安装、Runtime、CTest 或 GUI 工作流。
 
 ## 验收边界
 
 - 本记录只针对固定 `SOURCE_SHA=62223df8c0a9b64885a4f212be6fe5864c827943` 的安装态补证，不是冻结候选验收。
-- 当前证据来自 Local Owner 报告及仓库可读附件；Cloud Owner 未在本执行环境中重新运行 Windows 安装产物。
+- 当前结构化报告和 manifest 可由 Cloud 读取；实际 GUI 执行由 Local Owner 报告，Cloud 未在本执行环境中重新运行 Windows 安装产物。
+- 当前分支树不保留样帧截图；Cloud 已检查的原始截图不作为发布证据。
 - 未启动第二 Viewer，未启用控制输入。
 - 本次连接为 loopback-only、无认证明文 RFB，不构成安全网络访问能力。
 - 未联系报告问题的用户，未执行 RK3588/EGLFS 或客户业务程序测试。
