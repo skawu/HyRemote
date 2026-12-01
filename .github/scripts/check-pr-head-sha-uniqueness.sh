@@ -14,6 +14,43 @@ workflow_id="${PR_HEAD_SHA_WORKFLOW_ID:-359215522}"
 attempts="${PR_HEAD_SHA_AUDIT_ATTEMPTS:-6}"
 delay="${PR_HEAD_SHA_AUDIT_DELAY_SECONDS:-2}"
 
+resolve_historical_pr_associations() {
+    local observed_branch="$1" association_json numbers
+
+    # A merged/closed PR whose head branch was auto-deleted may disappear from
+    # the workflow-run object's pull_requests array. Resolve the exact commit
+    # association instead; require the same head repo, ref and SHA. If more than
+    # one PR matches, the caller emits every number and the uniqueness audit fails.
+    if [[ -n "${PR_HEAD_SHA_COMMIT_PR_QUERY:-}" ]]; then
+        if ! association_json="$("${PR_HEAD_SHA_COMMIT_PR_QUERY}" "${head_sha}" "${repo}" "${observed_branch}")"; then
+            return 1
+        fi
+    else
+        if ! association_json="$(gh api --paginate --slurp "repos/${repo}/commits/${head_sha}/pulls?per_page=100" 2>/dev/null)"; then
+            return 1
+        fi
+    fi
+
+    # --slurp returns an array of page arrays. Reject malformed or incomplete
+    # PR records instead of silently dropping an association from the audit.
+    if ! printf '%s' "${association_json}" | jq -e '
+        type == "array" and
+        all(.[]; type == "array" and
+            all(.[]; (.number | type == "number") and
+                     (.head.sha | type == "string") and
+                     (.head.ref | type == "string") and
+                     (.head.repo.full_name | type == "string")))
+    ' >/dev/null 2>&1; then
+        echo "::error::commit-to-PR association response is malformed; head-SHA isolation fails closed" >&2
+        return 1
+    fi
+
+    if ! numbers="$(printf '%s' "${association_json}" | jq -r --arg sha "${head_sha}" --arg branch "${observed_branch}" --arg repo "${repo}" '[.[][] | select(.head.sha == $sha and .head.ref == $branch and .head.repo.full_name == $repo) | .number] | unique | .[]' 2>/dev/null)"; then
+        return 1
+    fi
+    printf '%s\\n' "${numbers}"
+}
+
 query_pr_associations() {
     if [[ -n "${PR_HEAD_SHA_QUERY:-}" ]]; then
         "${PR_HEAD_SHA_QUERY}" "${head_sha}" "${repo}" "${current_run_id}" "${pr_number}" "${head_ref}"
@@ -21,7 +58,7 @@ query_pr_associations() {
     fi
 
     local rows run_head_sha details_url prefix remainder run_id job_path run_row
-    local event observed_workflow observed_sha observed_branch pr_numbers number found_current
+    local event observed_workflow observed_sha observed_branch pr_numbers number found_current resolved_prs
 
     # filter=all is required: the GitHub check-runs API defaults to latest, which
     # can omit an older successful run on the same SHA from another PR.
@@ -69,15 +106,29 @@ query_pr_associations() {
         fi
 
         # The current run is identified by GITHUB_RUN_ID and its PR number is
-        # supplied by the triggering pull_request event. Older runs must retain
-        # an explicit PR association; an empty array is ambiguous (for example,
-        # a closed/merged historical PR) and therefore fails closed.
+        # supplied by the triggering pull_request event. Historical runs normally
+        # retain pull_requests, but GitHub can clear that array after a merged PR's
+        # head ref is auto-deleted. Recover only an exact commit/repo/ref association.
         if [[ "${run_id}" == "${current_run_id}" && -z "${pr_numbers}" ]]; then
-            printf 'PR\t%s\t%s\t%s\n' "${pr_number}" "${run_id}" "${observed_branch}"
+            printf 'PR\\t%s\\t%s\\t%s\\n' "${pr_number}" "${run_id}" "${observed_branch}"
             continue
         fi
         if [[ -z "${pr_numbers}" ]]; then
-            printf 'UNKNOWN\t\t%s\t%s\n' "${run_id}" "${observed_branch}"
+            if ! resolved_prs="$(resolve_historical_pr_associations "${observed_branch}")"; then
+                echo "::error::unable to resolve historical workflow run ${run_id} through exact commit-to-PR associations; head-SHA isolation fails closed" >&2
+                return 1
+            fi
+            if [[ -z "${resolved_prs}" ]]; then
+                printf 'UNKNOWN\\t\\t%s\\t%s\\n' "${run_id}" "${observed_branch}"
+                continue
+            fi
+            while IFS= read -r number; do
+                if [[ ! "${number}" =~ ^[1-9][0-9]*$ ]]; then
+                    echo "::error::invalid PR number in exact commit association for workflow run ${run_id}: ${number}" >&2
+                    return 1
+                fi
+                printf 'PR\\t%s\\t%s\\t%s\\n' "${number}" "${run_id}" "${observed_branch}"
+            done <<< "${resolved_prs}"
             continue
         fi
 
@@ -178,7 +229,7 @@ write_stub() {
 }
 
 expect_exit() {
-    local description="$1" expected="$2" query_hook="$3" status
+    local description="$1" expected="$2" query_hook="$3" commit_pr_query_hook="${4:-}" status
     GITHUB_REPOSITORY="example/repo"
     HEAD_SHA="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
     PR_NUMBER="123"
@@ -186,6 +237,7 @@ expect_exit() {
     GITHUB_RUN_ID="999"
     PR_HEAD_SHA_WORKFLOW_ID="359215522"
     PR_HEAD_SHA_QUERY="${query_hook}"
+    PR_HEAD_SHA_COMMIT_PR_QUERY="${commit_pr_query_hook}"
     PR_HEAD_SHA_AUDIT_ATTEMPTS=2
     PR_HEAD_SHA_AUDIT_DELAY_SECONDS=0
     repo="${GITHUB_REPOSITORY}"
@@ -219,23 +271,40 @@ self_test() {
     local wrong_current_run="${tmpdir}/wrong-current-run.sh"
     local query_error="${tmpdir}/query-error.sh"
     local branch_mismatch="${tmpdir}/branch-mismatch.sh"
+    local same_pr_deleted_head="${tmpdir}/same-pr-deleted-head.sh"
+    local other_pr_deleted_head="${tmpdir}/other-pr-deleted-head.sh"
+    local multiple_prs_deleted_head="${tmpdir}/multiple-prs-deleted-head.sh"
+    local no_exact_association="${tmpdir}/no-exact-association.sh"
+    local commit_association_api_error="${tmpdir}/commit-association-api-error.sh"
+    local malformed_commit_association="${tmpdir}/malformed-commit-association.sh"
 
-    write_stub "${only_current}" 'printf "PR\t123\t999\tfeature/example\n"'
-    write_stub "${duplicate_open}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t888\thotfix/other\n"'
-    write_stub "${no_current}" 'printf "PR\t456\t888\thotfix/other\n"'
-    write_stub "${force_pushed_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t777\tfeature/old-head\n"'
-    write_stub "${same_pr_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t123\t777\tfeature/example\n"'
-    write_stub "${unattributed_history}" 'printf "PR\t123\t999\tfeature/example\nUNKNOWN\t\t777\tfeature/example\n"'
-    write_stub "${wrong_current_run}" 'printf "PR\t456\t999\thotfix/other\n"'
-    write_stub "${branch_mismatch}" 'printf "PR\t123\t777\thotfix/other\nPR\t123\t999\tfeature/example\n"'
+    write_stub "${only_current}" 'printf "PR\\t123\\t999\\tfeature/example\\n"'
+    write_stub "${duplicate_open}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t888\\thotfix/other\\n"'
+    write_stub "${no_current}" 'printf "PR\\t456\\t888\\thotfix/other\\n"'
+    write_stub "${force_pushed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t456\\t777\\tfeature/old-head\\n"'
+    write_stub "${same_pr_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nPR\\t123\\t777\\tfeature/example\\n"'
+    write_stub "${unattributed_history}" 'printf "PR\\t123\\t999\\tfeature/example\\nUNKNOWN\\t\\t777\\tfeature/example\\n"'
+    write_stub "${wrong_current_run}" 'printf "PR\\t456\\t999\\thotfix/other\\n"'
+    write_stub "${branch_mismatch}" 'printf "PR\\t123\\t777\\thotfix/other\\nPR\\t123\\t999\\tfeature/example\\n"'
     write_stub "${query_error}" 'exit 2'
+    write_stub "${same_pr_deleted_head}" 'printf \'%s\\n\' \'[[{"number":123,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/example","repo":{"full_name":"example/repo"}}}]]\''
+    write_stub "${other_pr_deleted_head}" 'printf \'%s\\n\' \'[[{"number":456,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/example","repo":{"full_name":"example/repo"}}}]]\''
+    write_stub "${multiple_prs_deleted_head}" 'printf \'%s\\n\' \'[[{"number":123,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/example","repo":{"full_name":"example/repo"}}},{"number":456,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/example","repo":{"full_name":"example/repo"}}}]]\''
+    write_stub "${no_exact_association}" 'printf \'%s\\n\' \'[[{"number":123,"head":{"sha":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef","ref":"feature/other","repo":{"full_name":"example/repo"}}}]]\''
+    write_stub "${commit_association_api_error}" 'exit 2'
+    write_stub "${malformed_commit_association}" 'printf \'%s\\n\' \'{"message":"bad response"}\''
 
     expect_exit 'only the current PR has a check run on this SHA' 0 "${only_current}" || failures=$((failures + 1))
     expect_exit 'another open PR sharing the SHA fails' 1 "${duplicate_open}" || failures=$((failures + 1))
     expect_exit 'current workflow run missing from check history fails closed' 1 "${no_current}" || failures=$((failures + 1))
     expect_exit 'a force-pushed-away historical head still associated with another PR fails' 1 "${force_pushed_history}" || failures=$((failures + 1))
     expect_exit 'older check runs from the same PR remain allowed' 0 "${same_pr_history}" || failures=$((failures + 1))
-    expect_exit 'a closed historical run with no retained PR association fails closed' 1 "${unattributed_history}" || failures=$((failures + 1))
+    expect_exit 'same-PR history after auto-deleted head resolves through exact commit association' 0 "${unattributed_history}" "${same_pr_deleted_head}" || failures=$((failures + 1))
+    expect_exit 'a closed historical run associated with another PR still fails' 1 "${unattributed_history}" "${other_pr_deleted_head}" || failures=$((failures + 1))
+    expect_exit 'multiple PRs associated with the exact head SHA still fail' 1 "${unattributed_history}" "${multiple_prs_deleted_head}" || failures=$((failures + 1))
+    expect_exit 'no exact head/repo/ref association remains fail-closed' 1 "${unattributed_history}" "${no_exact_association}" || failures=$((failures + 1))
+    expect_exit 'commit-to-PR association API failure fails closed' 1 "${unattributed_history}" "${commit_association_api_error}" || failures=$((failures + 1))
+    expect_exit 'malformed commit-to-PR association response fails closed' 1 "${unattributed_history}" "${malformed_commit_association}" || failures=$((failures + 1))
     expect_exit 'current workflow run associated with the wrong PR fails' 1 "${wrong_current_run}" || failures=$((failures + 1))
     expect_exit 'a historical run from a different head branch fails' 1 "${branch_mismatch}" || failures=$((failures + 1))
     expect_exit 'GitHub API failure fails closed' 1 "${query_error}" || failures=$((failures + 1))
