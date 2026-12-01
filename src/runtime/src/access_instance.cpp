@@ -57,8 +57,9 @@ namespace HyRemote::Runtime {
 namespace {
 
 // #790 user-impact mitigation: return already-free glibc heap pages to the OS
-// at the zero-viewer edge. This never touches live allocations, Qt objects or
-// capture state; it only reduces RSS/PSS retained by the allocator.
+// only after the RFB worker has acknowledged that its zero-viewer raw-frame
+// caches have been dropped. This never touches live allocations, Qt objects or
+// capture state; it does not claim a measured RSS/PSS reduction.
 void releaseFreeProcessHeapToOs() noexcept
 {
 #if defined(__GLIBC__) && defined(__linux__)
@@ -367,11 +368,13 @@ public:
                             std::shared_ptr<std::atomic<std::size_t>> connectedClients,
                             std::shared_ptr<std::atomic<bool>> runActive,
                             std::shared_ptr<ViewerCaptureDemand> demand,
+                            bool frameQueueObserverOwnsDemand,
                             std::function<void()> onRuntimeObservation)
         : m_transport(std::move(transport))
         , m_connectedClients(std::move(connectedClients))
         , m_runActive(std::move(runActive))
         , m_demand(std::move(demand))
+        , m_frameQueueObserverOwnsDemand(frameQueueObserverOwnsDemand)
         , m_onRuntimeObservation(std::move(onRuntimeObservation))
     {
     }
@@ -446,13 +449,17 @@ public:
 
     void enqueueFrame(hyremote::RemoteFrame frame) override
     {
-        // The transport has accepted a real, Core-validated frame. RFB can
-        // now complete ServerInit for the first client without a capture
-        // bootstrap deadlock; clientless capture may go idle.
-        // AccessInstance's default transport is RFB, whose ServerInit width
-        // and height fields are unsigned 16-bit. Core-valid pixels larger than
-        // that cannot complete a first viewer handshake. Keep bootstrap demand
-        // alive until a frame can actually provide a ServerInit geometry.
+        if (m_frameQueueObserverOwnsDemand) {
+            // Built-in RFB publishes the demand edge after the shared frame
+            // mailbox accepts this frame but before frameAvailable is posted.
+            // Its later idle-release acknowledgement therefore follows the
+            // worker's actual raw-pixel drop.
+            m_transport->enqueueFrame(std::move(frame));
+            return;
+        }
+
+        // Custom composition/test transports do not necessarily implement the
+        // RFB mailbox callbacks. Preserve their historical wrapper observation.
         const auto geometry = frame.geometry.size;
         const bool usableForServerInit =
             geometry.width > 0 && geometry.height > 0
@@ -467,6 +474,7 @@ private:
     std::shared_ptr<std::atomic<std::size_t>> m_connectedClients;
     std::shared_ptr<std::atomic<bool>> m_runActive;
     std::shared_ptr<ViewerCaptureDemand> m_demand;
+    bool m_frameQueueObserverOwnsDemand = false;
     std::function<void()> m_onRuntimeObservation;
 };
 
@@ -654,6 +662,10 @@ public:
                 return false;
             if (wait == ViewerCaptureDemand::WaitResult::Capture)
                 break;
+            if (wait == ViewerCaptureDemand::WaitResult::IdleTrim) {
+                releaseFreeProcessHeapToOs();
+                continue;
+            }
             {
                 std::lock_guard<std::mutex> lock(m_idleReleaseMutex);
                 if (m_idleReleaseStopping)
@@ -664,7 +676,6 @@ public:
             // GPU fence, Qt render or worker join. Stop may wait only for
             // this already-entered hook to return, not for any capture frame.
             m_source->releaseIdleResources();
-            releaseFreeProcessHeapToOs();
             {
                 std::lock_guard<std::mutex> lock(m_idleReleaseMutex);
                 --m_idleReleasesInFlight;
@@ -1763,6 +1774,21 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     // #789: reuse transport's exact changed-pixel calculation to avoid repeatedly grabbing a
     // static Qt Quick scene at the active 60fps cap. Only a weak pointer crosses the worker seam.
     auto viewerDemand = std::make_shared<ViewerCaptureDemand>();
+    effectiveSecurity.frameQueuedObserver =
+        [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)](bool usableForServerInit) {
+            if (const auto demand = weak.lock())
+                demand->frameQueued(usableForServerInit);
+        };
+    effectiveSecurity.idleFrameBuffersReleased =
+        [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)] {
+            if (const auto demand = weak.lock()) {
+                // RFB invokes this only after dropping its raw frame caches.
+                // Latch the zero-viewer source release first, then the heap trim;
+                // waitForCapture() consumes them in that order.
+                demand->setViewerCount(0);
+                demand->noteIdleFrameBuffersReleased();
+            }
+        };
     effectiveSecurity.frameBackpressureObserver =
         [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)](
             bool blocked, bool noViewerUpdateDemand) {
@@ -1797,6 +1823,7 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
                                                                     connectedClients,
                                                                     runActive,
                                                                     viewerDemand,
+                                                                    transport.frameQueueObserverOwnsDemand,
                                                                     observeRuntime);
 
     // The Core scheduler is demand-gated at zero viewers, but an unpaced scheduler is free to issue

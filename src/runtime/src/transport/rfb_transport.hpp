@@ -59,6 +59,15 @@ struct RfbSecurityConfig
     // after ClientConnected may release the raw bootstrap pixels at zero clients.
     // Standalone RFB transports retain the old instant-reconnect semantics by default.
     bool releaseIdleFrameBuffers = false;
+    // Shared Runtime demand edge, called after the raw frame is installed in
+    // the shared mailbox while its mutex is still held. An already-queued worker
+    // notification cannot observe the new frame before this edge invalidates
+    // any older idle-trim ticket; ServerInit geometry is already available.
+    std::function<void(bool usableForServerInit)> frameQueuedObserver;
+    // Called after the RFB worker has dropped its local and shared raw-frame
+    // references at zero viewers. The callback is issued under the frame-mailbox
+    // mutex so a concurrent enqueue cannot overtake the release acknowledgement.
+    std::function<void()> idleFrameBuffersReleased;
     QByteArray password;
     // Optional product hook for the current target cursor. Tests and custom
     // compositions may leave it empty and receive the portable arrow fallback.
