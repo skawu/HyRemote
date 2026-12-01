@@ -289,6 +289,17 @@ jobs:
           notes_name = f"docs/releases/v{version}.md"
           marker = "Status: **candidate / acceptance pending**"
           actual_base = git("rev-parse", base_tree).decode("ascii").strip()
+          # Load release validators before any protected-preparation branch so
+          # one-time bootstrap paths cannot hit a NameError before the generic
+          # candidate-correction import block below.
+          sys.path.insert(0, ".github/scripts")
+          from release_correction import validate as validate_correction
+          from release_correction import validate_reopen, validate_reopen_rc7
+          from release_correction import validate_v035_numeric_watermark, validate_v036_notes
+          from release_correction import validate_v0351_maintenance, validate_v036_lineage
+          from release_correction import V036_H_T01_B_BASE_SHA, validate_v036_h_t01_b
+          from release_correction import V0352_BOOTSTRAP_BASE_SHA, V0352_BOOTSTRAP_HEAD_REF
+          from release_correction import validate_v0352_maintenance_bootstrap
           try:
               old_notes = git("show", base_tree + ":" + notes_name).decode("utf-8")
           except subprocess.CalledProcessError:
