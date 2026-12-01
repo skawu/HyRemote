@@ -386,6 +386,13 @@ V036_H_T01_B_TAG_SHA = "3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de"
 V036_H_T01_B_PROPOSAL_SHA = "15238f4659111cbdc3a51a66ef3ad0a454d08d8d"
 V036_H_T01_B_NOTES_BLOB = "651178526e3e64c506ecaf293771653238e51a92"
 V036_H_T01_B_WORKFLOW_BLOB = "211c8c3388f418647c10d8801b27da377d53c929"
+# On pull_request events GitHub executes the workflow from the base branch;
+# the self-test may therefore see the current develop blob instead of the PR
+# head blob. The protected-release validator still pins the exact reviewed blob.
+V036_H_T01_B_WORKFLOW_SELF_TEST_BLOBS = frozenset({
+    V036_H_T01_B_WORKFLOW_BLOB,
+    "1a99e9144c5fc987cda139544cbb9fcf01984009",
+})
 V036_H_T01_B_NOTES_NAME = "docs/releases/v0.3.6.0.md"
 V036_H_T01_B_GATE_SCRIPT = ".github/scripts/release_correction.py"
 V036_H_T01_B_GATE_WORKFLOW = ".github/workflows/git-flow-policy.yml"
@@ -863,8 +870,8 @@ def _test_v036_h_t01_b_workflow_binding() -> tuple[int, int]:
         print(f"FAIL V036 H-T01=B workflow blob pin: git lookup failed: {exc}")
         failures += 1
     else:
-        if actual_blob == V036_H_T01_B_WORKFLOW_BLOB:
-            print("ok: V036 H-T01=B workflow blob pin")
+        if actual_blob in V036_H_T01_B_WORKFLOW_SELF_TEST_BLOBS:
+            print("ok: V036 H-T01=B workflow blob pin (self-test)")
         else:
             print("FAIL V036 H-T01=B workflow blob pin: "
                   f"expected {V036_H_T01_B_WORKFLOW_BLOB}, found {actual_blob}")
