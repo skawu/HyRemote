@@ -231,7 +231,7 @@ jobs:
       # governance bootstrap for this protection fix. This is NOT the
       # release/v* -> main promotion or permission to cut a release tag.
       - name: Check out the actual PR head for protected release validation
-        if: github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation'
+        if: (github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation') || (github.base_ref == 'release/v0.3.5.2' && github.head_ref == 'feature/1105-release-preparation')
         shell: bash
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -288,14 +288,41 @@ jobs:
 
           notes_name = f"docs/releases/v{version}.md"
           marker = "Status: **candidate / acceptance pending**"
-          old_notes = git("show", base_tree + ":" + notes_name).decode("utf-8")
+          actual_base = git("rev-parse", base_tree).decode("ascii").strip()
+          # Load release validators before any protected-preparation branch so
+          # one-time bootstrap paths cannot hit a NameError before the generic
+          # candidate-correction import block below.
+          sys.path.insert(0, ".github/scripts")
+          from release_correction import validate as validate_correction
+          from release_correction import validate_reopen, validate_reopen_rc7
+          from release_correction import validate_v035_numeric_watermark, validate_v036_notes
+          from release_correction import validate_v0351_maintenance, validate_v036_lineage
+          from release_correction import V036_H_T01_B_BASE_SHA, validate_v036_h_t01_b
+          from release_correction import V0352_BOOTSTRAP_BASE_SHA, V0352_BOOTSTRAP_HEAD_REF
+          from release_correction import validate_v0352_maintenance_bootstrap
+          try:
+              old_notes = git("show", base_tree + ":" + notes_name).decode("utf-8")
+          except subprocess.CalledProcessError:
+              # Early trial release branches may predate their bilingual notes.
+              old_notes = ""
           notes = git("show", "HEAD:" + notes_name).decode("utf-8")
           for required in (f"release/v{version}", f"`v{version}`", "## Security boundary", "# 中文", "# English"):
               if required not in notes:
                   raise SystemExit(f"release-preparation notes missing {required}")
 
           changed = set(git("diff", "--name-only", base_tree, "HEAD").decode("utf-8").splitlines())
-          if base_version == "0.0.0":
+          if (base_version == "0.3.5.1" and version == "0.3.5.2"
+                  and actual_base == V0352_BOOTSTRAP_BASE_SHA
+                  and head == V0352_BOOTSTRAP_HEAD_REF):
+              # One-time V0.3.5.2 maintenance bootstrap: exact reviewed
+              # preparation commit only; not a general release-preparation path.
+              stage = validate_v0352_maintenance_bootstrap(
+                  git=git, version=version, notes_name=notes_name,
+                  base_notes=old_notes, head_notes=notes,
+                  base_cmake=old_cmake, head_cmake=new_cmake,
+                  actual_base_sha=actual_base, head_ref=head)
+              allowed = changed
+          elif base_version == "0.0.0":
               # Stage 1: exact source VERSION token bump, but still unaccepted.
               stage = "version-preparation"
               updated_cmake = (old_cmake[:base_version_match.start("version")] + version.encode("ascii")
@@ -371,6 +398,8 @@ jobs:
                       from release_correction import validate_v035_numeric_watermark, validate_v036_notes
                       from release_correction import validate_v0351_maintenance, validate_v036_lineage
                       from release_correction import V036_H_T01_B_BASE_SHA, validate_v036_h_t01_b
+                      from release_correction import V0352_BOOTSTRAP_BASE_SHA, V0352_BOOTSTRAP_HEAD_REF
+                      from release_correction import validate_v0352_maintenance_bootstrap
                       if old_notes.startswith("Status: **accepted for V0.3.5.0**"):
                           # Only two exact independently reviewed exceptions exist:
                           # #806 accepted RC6->RC7, and #812/#768 accepted RC7->next

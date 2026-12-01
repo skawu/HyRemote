@@ -385,7 +385,7 @@ V036_H_T01_B_HEAD_REF = "feature/594-release-preparation"
 V036_H_T01_B_TAG_SHA = "3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de"
 V036_H_T01_B_PROPOSAL_SHA = "15238f4659111cbdc3a51a66ef3ad0a454d08d8d"
 V036_H_T01_B_NOTES_BLOB = "651178526e3e64c506ecaf293771653238e51a92"
-V036_H_T01_B_WORKFLOW_BLOB = "211c8c3388f418647c10d8801b27da377d53c929"
+V036_H_T01_B_WORKFLOW_BLOB = "23faece587f4e850801ab334cad5fc0f4274d849"
 # On pull_request events GitHub executes the workflow from the base branch;
 # the self-test may therefore see the current develop blob instead of the PR
 # head blob. The protected-release validator still pins the exact reviewed blob.
@@ -396,6 +396,41 @@ V036_H_T01_B_WORKFLOW_SELF_TEST_BLOBS = frozenset({
 V036_H_T01_B_NOTES_NAME = "docs/releases/v0.3.6.0.md"
 V036_H_T01_B_GATE_SCRIPT = ".github/scripts/release_correction.py"
 V036_H_T01_B_GATE_WORKFLOW = ".github/workflows/git-flow-policy.yml"
+
+# #1105: one-time V0.3.5.2 protected-base bootstrap. The initial trial
+# release branch was cut before its bilingual notes/release-train authority
+# existed, so the ordinary release-preparation gate cannot self-bootstrap.
+# Admit only the exact reviewed preparation commit and file surface.
+V0352_BOOTSTRAP_BASE_SHA = "75b4a7e5b9bb76562fc8f0f37bc39c181a6f5cbd"
+V0352_BOOTSTRAP_HEAD_SHA = "1e7c678feccaa42a7c93eed5bbc9c8916240f819"
+V0352_BOOTSTRAP_HEAD_REF = "feature/1105-release-preparation"
+V0352_BOOTSTRAP_NOTES_NAME = "docs/releases/v0.3.5.2.md"
+V0352_BOOTSTRAP_CHANGED_FILES = frozenset({
+    ".github/release/release-trains.json",
+    ".github/scripts/check-pr-head-sha-uniqueness.sh",
+    ".github/workflows/git-flow-policy.yml",
+    "CMakeLists.txt",
+    "SECURITY.md",
+    "docs/compatibility.md",
+    "docs/dependency-policy.md",
+    "docs/en/compatibility.md",
+    "docs/en/dependency-policy.md",
+    "docs/en/known-limitations.md",
+    "docs/en/product-overview.md",
+    "docs/en/release-package-manifest.md",
+    "docs/en/security-model.md",
+    "docs/internal/product-version-delivery-roadmap-2026-10-23.md",
+    "docs/known-limitations.md",
+    "docs/product-overview.md",
+    "docs/release-package-manifest.md",
+    "docs/releases/v0.3.5.2.md",
+    "docs/security-model.md",
+    "src/runtime/src/transport/rfb_delivery_state.hpp",
+    "src/runtime/src/transport/rfb_transport.cpp",
+    "src/runtime/tests/test_rfb_wire_robustness.cpp",
+    "tests/release-readiness/check_release_authority_policy.cmake",
+    "tests/release-readiness/release_scope.cmake",
+})
 V036_H_T01_B_SOURCE_FILES = frozenset(
 [
     ".github/release/release-trains.json",
@@ -613,6 +648,81 @@ def validate_v036_h_t01_b(*, git, version, notes_name, base_notes, head_notes,
         workflow_blob=V036_H_T01_B_WORKFLOW_BLOB,
         governance_ref=governance_ref,
     )
+
+
+def validate_v0352_maintenance_bootstrap(*, git, version, notes_name,
+                                          base_notes, head_notes, base_cmake,
+                                          head_cmake, actual_base_sha, head_ref):
+    """One-time bootstrap from the early trial branch to the reviewed candidate base."""
+    if version != "0.3.5.2" or actual_base_sha != V0352_BOOTSTRAP_BASE_SHA:
+        raise SystemExit("V0352 bootstrap denied: version/base")
+    if head_ref != V0352_BOOTSTRAP_HEAD_REF or notes_name != V0352_BOOTSTRAP_NOTES_NAME:
+        raise SystemExit("V0352 bootstrap denied: branch/notes")
+    head_sha = git("rev-parse", "HEAD").decode("ascii").strip()
+    if head_sha != V0352_BOOTSTRAP_HEAD_SHA:
+        raise SystemExit("V0352 bootstrap denied: exact head SHA")
+
+    base_version = PROJECT_VERSION.search(base_cmake)
+    head_version = PROJECT_VERSION.search(head_cmake)
+    if (not base_version or not head_version
+            or base_version.group("version").decode("ascii") != "0.3.5.1"
+            or head_version.group("version").decode("ascii") != version):
+        raise SystemExit("V0352 bootstrap denied: VERSION tokens")
+
+    changed = set(git("diff", "--name-only", actual_base_sha, "HEAD")
+                  .decode("utf-8").splitlines())
+    if changed != V0352_BOOTSTRAP_CHANGED_FILES:
+        raise SystemExit("V0352 bootstrap denied: exact changed-file surface")
+    if not head_notes.startswith(CANDIDATE_MARKER):
+        raise SystemExit("V0352 bootstrap denied: pending candidate marker")
+    for required in ("release/v0.3.5.2", "`v0.3.5.2`", "## Security boundary",
+                     "# 中文", "# English"):
+        if required not in head_notes:
+            raise SystemExit("V0352 bootstrap denied: notes content " + required)
+    return "v0352-maintenance-bootstrap"
+
+
+def _test_v0352_maintenance_bootstrap():
+    failures = 0
+    cases = 0
+    required_notes = (
+        CANDIDATE_MARKER + "\nrelease/v0.3.5.2 `v0.3.5.2`\n"
+        "## Security boundary\n# 中文\n# English\n"
+    )
+    base_cmake = b'project(HyRemote VERSION 0.3.5.1 LANGUAGES C CXX)'
+    head_cmake = b'project(HyRemote VERSION 0.3.5.2 LANGUAGES C CXX)'
+    changed = ("\n".join(sorted(V0352_BOOTSTRAP_CHANGED_FILES)) + "\n").encode()
+
+    def make_git(head_sha=V0352_BOOTSTRAP_HEAD_SHA, extra=False):
+        diff = changed + (b"unexpected/file.txt\n" if extra else b"")
+        def git_fn(*args):
+            if args[:2] == ("rev-parse", "HEAD"):
+                return (head_sha + "\n").encode()
+            if args[0] == "diff":
+                return diff
+            raise AssertionError(f"unexpected git call: {args}")
+        return git_fn
+
+    faults = ("none", "wrong-base", "wrong-head", "wrong-branch", "wrong-version", "extra-file")
+    for fault in faults:
+        cases += 1
+        version = "0.3.5.2" if fault != "wrong-version" else "0.3.5.1"
+        head_ref = V0352_BOOTSTRAP_HEAD_REF if fault != "wrong-branch" else "feature/1105-wrong"
+        actual_base = V0352_BOOTSTRAP_BASE_SHA if fault != "wrong-base" else "0" * 40
+        head_sha = "0" * 40 if fault == "wrong-head" else V0352_BOOTSTRAP_HEAD_SHA
+        git_fn = make_git(head_sha, extra=(fault == "extra-file"))
+        try:
+            result = validate_v0352_maintenance_bootstrap(
+                git=git_fn, version=version, notes_name=V0352_BOOTSTRAP_NOTES_NAME,
+                base_notes="", head_notes=required_notes, base_cmake=base_cmake,
+                head_cmake=head_cmake, actual_base_sha=actual_base, head_ref=head_ref)
+            passed = fault == "none" and result == "v0352-maintenance-bootstrap"
+        except SystemExit:
+            passed = fault != "none"
+        print(("ok: " if passed else "FAIL ") + f"V0352 bootstrap {fault}")
+        if not passed:
+            failures += 1
+    return failures, cases
 
 
 def _test_v036_h_t01_b_validator():
@@ -848,7 +958,12 @@ def _test_v036_h_t01_b_workflow_binding() -> tuple[int, int]:
          (0 <= workflow.find("name: Check out the actual PR head for protected release validation")
           < workflow.find("name: Validate protected release preparation PR"))
          and "PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}" in workflow
-         and "if: github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation'" in workflow
+         and re.search(
+             r"if:.*github\.base_ref == 'release/v0\.3\.6\.0'.*github\.head_ref == 'feature/594-release-preparation'",
+             workflow) is not None
+         and re.search(
+             r"if:.*github\.base_ref == 'release/v0\.3\.5\.2'.*github\.head_ref == 'feature/1105-release-preparation'",
+             workflow) is not None
          and 'git cat-file -e "${PR_HEAD_SHA}^{commit}"' in workflow
          and 'git checkout --detach "${PR_HEAD_SHA}"' in workflow
          and 'git rev-parse HEAD' in workflow),
@@ -1339,6 +1454,10 @@ def self_test() -> int:
     v036_h01b_failures, v036_h01b_cases = _test_v036_h_t01_b_validator()
     failures += v036_h01b_failures
     cases += v036_h01b_cases
+
+    v0352_failures, v0352_cases = _test_v0352_maintenance_bootstrap()
+    failures += v0352_failures
+    cases += v0352_cases
 
     workflow_failures, workflow_cases = _test_v036_h_t01_b_workflow_binding()
     failures += workflow_failures
