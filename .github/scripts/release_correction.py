@@ -392,6 +392,7 @@ V036_H_T01_B_WORKFLOW_BLOB = "23faece587f4e850801ab334cad5fc0f4274d849"
 V036_H_T01_B_WORKFLOW_SELF_TEST_BLOBS = frozenset({
     V036_H_T01_B_WORKFLOW_BLOB,
     "1a99e9144c5fc987cda139544cbb9fcf01984009",
+    "9b48ec785fc14f34739db72b69173b4a81f15f9d",
 })
 V036_H_T01_B_NOTES_NAME = "docs/releases/v0.3.6.0.md"
 V036_H_T01_B_GATE_SCRIPT = ".github/scripts/release_correction.py"
