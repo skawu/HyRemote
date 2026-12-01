@@ -547,6 +547,7 @@ struct ClientState
     ClientEncoding preferredEncoding = ClientEncoding::Raw;
     RfbUpdateState delivery;
     std::chrono::steady_clock::time_point lastUpdateSentAt{};
+    std::chrono::steady_clock::time_point settleDeadline{};
     bool settleDeferred = false;
     std::uint16_t framebufferWidth = 0;
     std::uint16_t framebufferHeight = 0;
@@ -824,6 +825,7 @@ public:
             if (geometryChanged) {
                 client.delivery.invalidateFull(served->geometry.size.width, served->geometry.size.height);
                 client.settleDeferred = false;
+                client.settleDeadline = {};
             } else if (damage) {
                 client.delivery.accumulate(*damage);
             }
@@ -834,14 +836,14 @@ public:
             if (shouldDeferSettledUpdate(client, served->geometry.size.width,
                                          served->geometry.size.height, geometryChanged)) {
                 client.settleDeferred = true;
-                if (m_settleTimer && !m_settleTimer->isActive())
-                    m_settleTimer->start(m_largeDamageSettleMs);
                 continue;
             }
             client.settleDeferred = false;
+            client.settleDeadline = {};
             // #567: encode the exact frame the damage was computed from.
             trySendUpdate(client, &*served);
         }
+        armSettledUpdateTimer();
         m_observedFrame = *served;
     }
 
@@ -2102,17 +2104,17 @@ private:
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 
-    bool shouldDeferSettledUpdate(const ClientState &client, int width, int height,
-                                  bool geometryChanged) const
+    bool shouldDeferSettledUpdate(ClientState &client, int width, int height,
+                                  bool geometryChanged)
     {
         if (m_largeDamageSettleMs <= 0 || geometryChanged
             || client.awaitingResizeRefresh || !client.continuousEnabled
             || client.lastUpdateSentAt.time_since_epoch().count() == 0)
             return false;
 
-        const auto now = std::chrono::steady_clock::now();
-        if (now - client.lastUpdateSentAt
-            >= std::chrono::milliseconds(m_largeDamageSettleMs))
+        const auto deadline = client.lastUpdateSentAt
+            + std::chrono::milliseconds(m_largeDamageSettleMs);
+        if (std::chrono::steady_clock::now() >= deadline)
             return false;
 
         const auto frameArea = static_cast<std::uint64_t>(width)
@@ -2121,23 +2123,59 @@ private:
             return false;
         // Only damage inside the ContinuousUpdates region can reach this
         // viewer. Out-of-region damage must not trigger a display delay.
-        return rfbDamageCoversPercent(
-            client.delivery.pendingDamage().intersected(client.continuousRegion),
-            frameArea,
-            kLargeDamageSettlePercent);
+        if (!rfbDamageCoversPercent(
+                client.delivery.pendingDamage().intersected(client.continuousRegion),
+                frameArea,
+                kLargeDamageSettlePercent))
+            return false;
+
+        // Each Viewer owns its own settle deadline. A shared QTimer below is
+        // only a scheduler; another Viewer's timer must never shorten this one.
+        client.settleDeadline = deadline;
+        return true;
+    }
+
+    void armSettledUpdateTimer()
+    {
+        if (!m_settleTimer)
+            return;
+
+        auto earliest = std::chrono::steady_clock::time_point::max();
+        for (const auto &entry : m_clients) {
+            const ClientState &client = *entry.second;
+            if (client.settleDeferred
+                && client.settleDeadline != std::chrono::steady_clock::time_point{})
+                earliest = std::min(earliest, client.settleDeadline);
+        }
+        if (earliest == std::chrono::steady_clock::time_point::max()) {
+            m_settleTimer->stop();
+            return;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const auto remaining = earliest > now
+            ? earliest - now
+            : std::chrono::steady_clock::duration::zero();
+        const auto delay = std::chrono::ceil<std::chrono::milliseconds>(remaining);
+        const auto boundedMs = std::clamp<qint64>(
+            static_cast<qint64>(delay.count()), 0, kLargeDamageSettleMaxMs);
+        m_settleTimer->start(static_cast<int>(boundedMs));
     }
 
     void flushSettledUpdates()
     {
         if (m_stopping)
             return;
+        const auto now = std::chrono::steady_clock::now();
         for (auto &entry : m_clients) {
             ClientState &client = *entry.second;
-            if (!client.settleDeferred)
+            if (!client.settleDeferred || client.settleDeadline > now)
                 continue;
             client.settleDeferred = false;
+            client.settleDeadline = {};
             trySendUpdate(client);
         }
+        armSettledUpdateTimer();
     }
 
     void trySendUpdate(ClientState &client,
@@ -2294,6 +2332,11 @@ private:
             return;
         }
         client.lastUpdateSentAt = std::chrono::steady_clock::now();
+        const bool cancelledSettledUpdate = client.settleDeferred;
+        client.settleDeferred = false;
+        client.settleDeadline = {};
+        if (cancelledSettledUpdate)
+            armSettledUpdateTimer();
         // #567 field diagnostic: distinguish accepted payload bytes from the
         // actual local Qt write backlog and its later drain. None of these
         // values is a TCP ACK or a Viewer presentation timestamp.
