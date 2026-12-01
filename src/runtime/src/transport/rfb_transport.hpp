@@ -60,8 +60,9 @@ struct RfbSecurityConfig
     // Standalone RFB transports retain the old instant-reconnect semantics by default.
     bool releaseIdleFrameBuffers = false;
     // Shared Runtime demand edge, called after the raw frame is installed in
-    // the shared mailbox but before the worker notification is posted. This
-    // preserves ServerInit geometry and invalidates any older idle-trim ticket.
+    // the shared mailbox while its mutex is still held. An already-queued worker
+    // notification cannot observe the new frame before this edge invalidates
+    // any older idle-trim ticket; ServerInit geometry is already available.
     std::function<void(bool usableForServerInit)> frameQueuedObserver;
     // Called after the RFB worker has dropped its local and shared raw-frame
     // references at zero viewers. The callback is issued under the frame-mailbox
