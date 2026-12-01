@@ -2123,9 +2123,10 @@ private:
             return false;
         // Only damage inside the ContinuousUpdates region can reach this
         // viewer. Out-of-region damage must not trigger a display delay.
-        const auto pendingArea = damageArea(
-            client.delivery.pendingDamage().intersected(client.continuousRegion));
-        if (pendingArea * 100U < frameArea * kLargeDamageSettlePercent)
+        if (!rfbDamageCoversPercent(
+                client.delivery.pendingDamage().intersected(client.continuousRegion),
+                frameArea,
+                kLargeDamageSettlePercent))
             return false;
 
         // Each Viewer owns its own settle deadline. A shared QTimer below is
