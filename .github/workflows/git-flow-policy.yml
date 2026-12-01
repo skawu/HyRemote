@@ -404,7 +404,6 @@ jobs:
                       from release_correction import V036_H_T01_B_BASE_SHA, validate_v036_h_t01_b
                       from release_correction import V0352_BOOTSTRAP_BASE_SHA, V0352_BOOTSTRAP_HEAD_REF
                       from release_correction import V0352_UPDATE_BASE_SHA, V0352_UPDATE_HEAD_REF
-          from release_correction import V0352_UPDATE_BASE_SHA, V0352_UPDATE_HEAD_REF
                       from release_correction import validate_v0352_maintenance_bootstrap
                       from release_correction import validate_v0352_maintenance_update
                       if old_notes.startswith("Status: **accepted for V0.3.5.0**"):
