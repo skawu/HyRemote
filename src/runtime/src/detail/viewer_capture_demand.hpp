@@ -58,24 +58,26 @@ public:
     static constexpr std::size_t kConsecutiveUnchangedFrames = 3;
 
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
-    // Test-only concurrency seam; never defined in the shipped Runtime. The
-    // long deadline makes a wake necessarily notification-driven rather than
-    // an accidental 250ms fallback. The hook signals *after* the waiter
-    // acquired m_mutex and immediately before wait_until releases it.
-    void armStaticWaitObserverForTest(std::function<void()> observer)
+    // Test-only concurrency seam; never defined in the shipped Runtime. For
+    // static-wait tests, the long deadline makes wakeups notification-driven
+    // rather than accidental 250ms fallback. The hook signals while the waiter
+    // still owns m_mutex, immediately before the condition wait atomically
+    // releases it; a notifier cannot acquire the gate until the waiter enters wait.
+    void armWaitObserverForTest(std::function<void()> observer)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_nextStaticProbe = Clock::now() + std::chrono::hours(1);
-        m_testStaticWaitObserver = std::move(observer);
+        m_testWaitObserver = std::move(observer);
     }
 #endif
 
-    // Outcome of one scheduler wait. `IdleRelease` is a real transition, not a
-    // capture: the caller must release the source's idle pixel/GPU storage on
-    // this same scheduler thread and then wait again.
+    // Outcome of one scheduler wait. IdleRelease drops source-owned idle storage;
+    // IdleTrim is delivered only after the RFB worker confirms its raw frame caches
+    // are gone, so malloc_trim cannot race a still-queued FramebufferUpdate frame.
     enum class WaitResult {
         Stopped,
         IdleRelease,
+        IdleTrim,
         Capture,
     };
 
@@ -91,6 +93,7 @@ public:
         m_nextNoDemandProbe = {};
         m_backpressureEscape = false;
         m_idleReleasePending = false;
+        m_idleTrimPending = false;
         resetIdleLocked();
     }
 
@@ -102,6 +105,12 @@ public:
             m_bootstrapFrameQueued = usableForServerInit;
             if (!usableForServerInit)
                 resetIdleLocked();
+            // A newly published frame invalidates any older cache-release
+            // acknowledgement, even if the disconnect event has not yet updated
+            // the viewer count. RFB calls this observer under the mailbox lock,
+            // before a worker event can observe the new frame.
+            if (!m_stopped)
+                m_idleTrimPending = false;
             // #996/#967: a clientless bootstrap frame can fill a CaptureSource's
             // idle pixel/GPU cache (GL PBO, D3D11 staging, composite). If no
             // Viewer ever connects there is NO >0->0 transition to latch
@@ -117,14 +126,30 @@ public:
         m_changed.notify_all();
     }
 
+    // Called only after the RFB worker has dropped every shared raw-frame
+    // reference for the current zero-viewer state. This is separate from
+    // IdleRelease because the RFB frame notification is queued asynchronously.
+    void noteIdleFrameBuffersReleased()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_stopped || m_viewers != 0)
+                return;
+            m_idleTrimPending = true;
+        }
+        m_changed.notify_all();
+    }
+
     void setViewerCount(std::size_t viewers)
     {
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (m_viewers != viewers) {
                 resetIdleLocked(); // every new viewer requires a prompt, full initialization
-                if (viewers > m_viewers)
+                if (viewers > m_viewers) {
                     m_backpressureEscape = true;
+                    m_idleTrimPending = false; // a reconnect supersedes a pending idle trim
+                }
                 // #790: the >0 -> 0 edge is the ONE product signal that no Server
                 // can consume new pixels. It is latched, so the release still runs
                 // if the scheduler was not already parked in waitForCapture().
@@ -274,9 +299,15 @@ public:
                 if (m_viewers == 0)
                     return WaitResult::IdleRelease;
             }
+            if (m_idleTrimPending) {
+                m_idleTrimPending = false;
+                if (m_viewers == 0)
+                    return WaitResult::IdleTrim;
+            }
             if (m_viewers == 0) {
                 if (!m_bootstrapFrameQueued)
                     return WaitResult::Capture; // one valid bootstrap frame before any RFB ClientConnected
+                notifyWaitObserverForTestLocked();
                 m_changed.wait(lock);
                 continue;
             }
@@ -288,8 +319,10 @@ public:
                             m_nextNoDemandProbe = now + kStaticProbeInterval;
                             return WaitResult::Capture; // bound stale cached pixels for later requests
                         }
+                        notifyWaitObserverForTestLocked();
                         m_changed.wait_until(lock, m_nextNoDemandProbe);
                     } else {
+                        notifyWaitObserverForTestLocked();
                         m_changed.wait(lock); // encoding/network output cannot consume more
                     }
                     continue;
@@ -307,10 +340,7 @@ public:
                 return WaitResult::Capture; // local-only changes have bounded detection delay
             }
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
-            if (m_testStaticWaitObserver) {
-                auto observer = std::move(m_testStaticWaitObserver);
-                observer(); // test callback only signals a promise; never reenters this gate
-            }
+            notifyWaitObserverForTestLocked();
 #endif
             m_changed.wait_until(lock, m_nextStaticProbe);
         }
@@ -328,6 +358,7 @@ public:
             case WaitResult::Capture:
                 return true;
             case WaitResult::IdleRelease:
+            case WaitResult::IdleTrim:
                 continue;
             }
         }
@@ -347,6 +378,7 @@ public:
             // stop() frees the source itself; a pending idle release must not
             // leak into the next run.
             m_idleReleasePending = false;
+            m_idleTrimPending = false;
             resetIdleLocked();
         }
         m_changed.notify_all();
@@ -354,6 +386,16 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+
+#if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
+    void notifyWaitObserverForTestLocked()
+    {
+        if (m_testWaitObserver) {
+            auto observer = std::move(m_testWaitObserver);
+            observer(); // test callback only signals a promise; m_mutex remains held
+        }
+    }
+#endif
 
     void resetIdleLocked()
     {
@@ -373,9 +415,10 @@ private:
     Clock::time_point m_nextNoDemandProbe{};
     bool m_backpressureEscape = false;
     bool m_idleReleasePending = false;
+    bool m_idleTrimPending = false;
     bool m_stopped = true;
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
-    std::function<void()> m_testStaticWaitObserver;
+    std::function<void()> m_testWaitObserver;
 #endif
 };
 
