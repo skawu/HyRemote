@@ -1,5 +1,5 @@
 # 第三方依赖政策
-> **当前已发布基线（2026-11-02）：** V0.3.4.0 已发布（[发布说明](releases/v0.3.4.0.md)）；V0.3.3.0 的不可变 tag 存在[发布后勘误](releases/v0.3.3.0-errata.md)；首次 GA 仅对真实资格化的 Windows Qt5.15/Qt6.8 单元承诺支持。传输加密、网关（Gateway）/中继（Relay）/云服务及额外平台均须独立准入；不把历史 TODO 视为版本必交项。依赖/漏洞响应长期责任：[#611](https://github.com/skawu/HyRemote/issues/611)。
+> **当前已发布基线（2026-11-30）：** V0.3.5.1 已发布（[发布说明](releases/v0.3.5.1.md)）；V0.3.3.0 的不可变 tag 存在[发布后勘误](releases/v0.3.3.0-errata.md)；首次 GA 仅对真实资格化的 Windows Qt5.15/Qt6.8 单元承诺支持。传输加密、网关（Gateway）/中继（Relay）/云服务及额外平台均须独立准入；不把历史 TODO 视为版本必交项。依赖/漏洞响应长期责任：[#611](https://github.com/skawu/HyRemote/issues/611)。
 
 
 > 语言 / Language：**中文** ｜ [English](en/dependency-policy.md)
@@ -58,11 +58,11 @@ Core 保持与 Qt UI 技术无关。
 
 - 普通产品接入优先使用公共 Qt API；
 - Generic Plugin 保持公共 Qt 插件 API，并保留应用原生平台接入；
-- QPA 是唯一允许因产品角色依赖 Qt private/QPA ABI 的前端；
+- 四个接入**前端**中只有 QPA 可使用 Qt private/QPA 平台入口 ABI；依据 Human `AR-04=A`，共享 Runtime 的远程输入/高 DPI 专用内部实现单元另有严格限定的 `Qt6::GuiPrivate` 例外，Core、公开 SDK 类型和 Generic 插件代码不包含私有 Qt API；
 - QPA 兼容性按精确 Qt 补丁/平台组合认证；
-- 公共 API 兼容不表示 QPA private-ABI 兼容。
+- 公共 API 兼容不表示 QPA private-ABI 兼容，也不保证包含上述 Runtime Qt Private 内部依赖的共享 SDK 二进制可以跨 Qt Kit/补丁任意复用；
 
-当前桌面参考：Qt **6.8.3**。
+当前桌面参考：Qt **6.8.3**。共享 Runtime 专用私有输入单元与 QPA 平台入口应分别说明所需精确 Qt Kit、构建和平台资格验证；不得因发布有同一套四种前端而对所有 Qt 单元宣称支持。详细历史与修订见 [ADR-0007](adr/0007-four-integration-runtime-architecture.md) 及 [ADR-0008](adr/0008-stage02-human-approved-architecture-decisions.md)。
 
 Qt 仍受其自身许可条款约束。分发者负责其重新分发的精确 Qt 二进制所附带的许可、通知、重链接/源码可用性和其他义务。
 
@@ -85,7 +85,7 @@ HYREMOTE_WITH_TRANSPORT_SECURITY
 - HyRemote 不会把请求的安全构建静默降级为不安全构建；
 - 加密实现类型保持私有 Runtime 细节，不作为下游 SDK 目标。
 
-当前已发布 V0.3.4.0 产品线中，`AuthenticatedEncrypted` 仍不可用，并在创建 listener 前失败关闭；启用传统 VNC 认证不提供传输加密。
+当前已发布 V0.3.5.1 产品线中，`AuthenticatedEncrypted` 仍不可用，并在创建 listener 前失败关闭；启用传统 VNC 认证不提供传输加密。
 
 > **未来候选，非首轮 GA 自动必需：** 加密传输、证书及其第三方运行时依赖须按实际用户场景、安全评估和 #24/#95 另行准入；不能从 TODO 推断已交付，也不能宣称当前公网安全（#143/#190/#611）。
 

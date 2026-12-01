@@ -8,7 +8,7 @@
 
 ## 当前产品线
 
-当前产品线是 **V0.3.0.0 Product Preview**，参考环境：
+最新正式发行是 **V0.3.5.1**（源码发行）；V0.3.5.2 客户维护 train 已激活但未发布。当前产品线继续沿用 V0.3.0.0 产品化基线，参考环境：
 
 - Windows x86_64；
 - Linux x86_64；
@@ -19,7 +19,7 @@ Qt 5.15 LTS、嵌入式 Linux、ARM64 和其他 QPA private-ABI 组合不在 V0.
 
 ## 安全
 
-V0.3.0.0 不是面向 Internet 的远程访问服务器。
+当前产品线不是面向 Internet 的远程访问服务器。
 
 当前限制：
 
@@ -97,7 +97,7 @@ HyRemote 当前接受数字 IP 地址，不接受主机名/DNS 名称。
 
 ## 会话模型
 
-V0.3.0.0 暴露运行连接数，不提供完整认证会话管理 API。
+当前产品线暴露运行连接数，不提供完整认证会话管理 API。
 
 `connectedClientCount()` 告诉应用当前连接了多少客户端，但不提供：
 
@@ -111,7 +111,7 @@ V0.3.0.0 暴露运行连接数，不提供完整认证会话管理 API。
 
 ## QML API
 
-QML API 是 V0.3.0.0 的并列接入技术，和 C++ API 使用同一共享 Runtime。
+QML API 是当前产品线的并列接入技术，和 C++ API 使用同一共享 Runtime。
 
 它不创建第二套 Runtime。安装后 SDK 的学习/部署体验和更广资格认证仍在完善。
 
@@ -119,7 +119,7 @@ QML API 是 V0.3.0.0 的并列接入技术，和 C++ API 使用同一共享 Runt
 
 ## Generic Plugin
 
-Generic Plugin 是 V0.3.0.0 的并列零代码接入技术。
+Generic Plugin 是当前产品线的并列零代码接入技术。
 
 它的契约是应用原生 Qt 平台保持权威。部署后如果应用平台身份意外变成 `hyremote`，就不是有效 Generic 配置。
 
@@ -127,7 +127,7 @@ Generic 不继承 QPA private-ABI 兼容声明。
 
 ## QPA
 
-QPA 是 V0.3.0.0 的并列接入技术，比 Generic 更窄，因为它依赖 Qt 精确 private ABI。
+QPA 是当前产品线的并列接入技术，比 Generic 更窄，因为它依赖 Qt 精确 private ABI。
 
 限制：
 
@@ -153,7 +153,7 @@ HyRemote 面向一个 Qt 应用，不面向完整操作系统桌面。
 
 ## 性能
 
-V0.3.0.0 是正确性优先、CPU 可读的基线。
+当前产品线是正确性优先、CPU 可读的基线。
 
 它不承诺：
 

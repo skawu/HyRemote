@@ -2,11 +2,15 @@
 
 > Language / 语言: **English** | [中文](../security-model.md)
 
-Status: security model for the latest **published V0.3.4.0** line ([release notes](../releases/v0.3.4.0.md)). This document describes implemented security boundaries and requirements for subsequent work; V0.3.5.0 development features are not yet a published release.
+Status: security model for the latest **published V0.3.5.1** line (source distribution, [release notes](../releases/v0.3.5.1.md)). The V0.3.5.2 customer-maintenance train is active but unreleased. This document describes implemented security boundaries and requirements for subsequent work.
 
 HyRemote is remote-access infrastructure. A working viewer connection does not make a deployment secure. See [`security.md`](security.md) for the concise user-facing deployment rules.
 
 Capabilities marked as later work are not current product claims.
+
+## 2026-11-04 Stage 02 approved future security design (NOT IMPLEMENTED)
+
+Human approved H-02a: in future RFB-only, Native-only and Dual new-architecture runtimes, a trusted DeploymentAdmission policy must validate the app instance, allowed targets, actual network endpoint, security mode, initial view-only policy and trusted policy provenance **before opening any listener**. The old RFB configuration default stays `0.0.0.0:5921`, but a future new-architecture `start()` without admission must fail closed, without address/port fallback or security downgrade. Standard RFB remains independent; Native sessions, target grants, TLS username/password and no-downgrade are **future design requirements**. This section does **not** modify the presently shipped facts below, or imply Native/TLS/admission has been implemented. See [ADR-0008](adr/0008-stage02-human-approved-architecture-decisions.md).
 
 ## 1. Current security baseline
 
