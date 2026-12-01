@@ -385,7 +385,7 @@ V036_H_T01_B_HEAD_REF = "feature/594-release-preparation"
 V036_H_T01_B_TAG_SHA = "3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de"
 V036_H_T01_B_PROPOSAL_SHA = "15238f4659111cbdc3a51a66ef3ad0a454d08d8d"
 V036_H_T01_B_NOTES_BLOB = "651178526e3e64c506ecaf293771653238e51a92"
-V036_H_T01_B_WORKFLOW_BLOB = "211c8c3388f418647c10d8801b27da377d53c929"
+V036_H_T01_B_WORKFLOW_BLOB = "e40dee9ae9142b91f38631fab04349eb2fefc106"
 # On pull_request events GitHub executes the workflow from the base branch;
 # the self-test may therefore see the current develop blob instead of the PR
 # head blob. The protected-release validator still pins the exact reviewed blob.
