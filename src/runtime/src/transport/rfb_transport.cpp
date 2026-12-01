@@ -1031,17 +1031,17 @@ private:
                 if (normalViewerCount() < 2)
                     m_sharedUpdate.reset();
                 publishCaptureBackpressure();
-                // Publish the 1→0 edge first. The Runtime scheduler performs
-                // its source release, then waits for releaseIdleFrameCaches()
-                // to acknowledge that all RFB-held raw pixels are actually gone.
-                if (announced)
-                    publishEvent(hyremote::TransportEventCode::ClientDisconnected,
-                                 "RFB client disconnected");
                 if (m_clients.empty() && m_security.releaseIdleFrameBuffers) {
                     // 2→1 always retains, 1→0 releases true raw bytes only for
                     // a producer-backed Runtime which wakes on ClientConnected.
+                    // The release callback latches the demand edge and trim ticket
+                    // without invoking user observers; keep it before publishEvent,
+                    // whose observers may synchronously stop this Runtime.
                     releaseIdleFrameCaches();
                 }
+                if (announced)
+                    publishEvent(hyremote::TransportEventCode::ClientDisconnected,
+                                 "RFB client disconnected");
             });
 
             QPointer<QTcpSocket> guardedSocket(socket);
