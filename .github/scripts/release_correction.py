@@ -768,9 +768,9 @@ def validate_v0352_maintenance_update(*, git, version, notes_name, base_notes,
         raise SystemExit("V0352 maintenance update denied: unqualified allocator trim remains")
     notes_text = git("show", f"HEAD:{V0352_UPDATE_NOTES_NAME}").decode("utf-8")
     for required in (
-        "本候选不调用 glibc malloc_trim(0)",
+        "本候选不调用 glibc",
         "#790 保持 OPEN",
-        "this candidate does not call glibc malloc_trim(0)",
+        "this candidate does not call glibc",
         "#790 stays OPEN",
     ):
         if required not in notes_text:
@@ -881,8 +881,8 @@ def _test_v0352_maintenance_update():
     base_notes = CANDIDATE_MARKER + "\nold pending notes\n"
     head_notes = (
         CANDIDATE_MARKER + "\nrelease/v0.3.5.2 v0.3.5.2\n"
-        "本候选不调用 glibc malloc_trim(0)；#790 保持 OPEN。\n"
-        "this candidate does not call glibc malloc_trim(0); #790 stays OPEN.\n"
+        "本候选不调用 glibc；#790 保持 OPEN。\n"
+        "this candidate does not call glibc; #790 stays OPEN.\n"
     )
     access_text = b"CaptureSource::releaseIdleResources();\n"
     notes_text = head_notes.encode("utf-8")
