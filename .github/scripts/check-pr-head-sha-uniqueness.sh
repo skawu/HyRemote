@@ -66,7 +66,7 @@ query_pr_associations() {
     fi
 
     local rows run_head_sha details_url prefix remainder run_id job_path run_row
-    local event observed_workflow observed_sha observed_branch pr_numbers number found_current resolved_prs associated_branch
+    local event observed_workflow observed_sha observed_branch pr_numbers number found_current
 
     # filter=all is required: the GitHub check-runs API defaults to latest, which
     # can omit an older successful run on the same SHA from another PR.
@@ -114,29 +114,15 @@ query_pr_associations() {
         fi
 
         # The current run is identified by GITHUB_RUN_ID and its PR number is
-        # supplied by the triggering pull_request event. Historical runs normally
-        # retain pull_requests, but GitHub can clear that array after a merged PR's
-        # head ref is auto-deleted. Recover all PRs sharing the exact head SHA.
+        # supplied by the triggering pull_request event. Preserve an UNKNOWN row
+        # for historical runs with an empty pull_requests array; audit() resolves
+        # it against the complete all-PR listing before deciding fail-closed.
         if [[ "${run_id}" == "${current_run_id}" && -z "${pr_numbers}" ]]; then
-            printf 'PR\t%s\t%s\t%s\n' "${pr_number}" "${run_id}" "${observed_branch}"
+            printf 'PR\\t%s\\t%s\\t%s\\n' "${pr_number}" "${run_id}" "${observed_branch}"
             continue
         fi
         if [[ -z "${pr_numbers}" ]]; then
-            if ! resolved_prs="$(resolve_historical_pr_associations)"; then
-                echo "::error::unable to resolve historical workflow run ${run_id} through exact all-PR head-SHA associations; head-SHA isolation fails closed" >&2
-                return 1
-            fi
-            if [[ -z "${resolved_prs}" ]]; then
-                printf 'UNKNOWN\t\t%s\t%s\n' "${run_id}" "${observed_branch}"
-                continue
-            fi
-            while IFS=$'\t' read -r number associated_branch; do
-                if [[ ! "${number}" =~ ^[1-9][0-9]*$ || -z "${associated_branch}" ]]; then
-                    echo "::error::invalid exact head-SHA PR association for workflow run ${run_id}: ${number} ${associated_branch}" >&2
-                    return 1
-                fi
-                printf 'PR\t%s\t%s\t%s\n' "${number}" "${run_id}" "${associated_branch}"
-            done <<< "${resolved_prs}"
+            printf 'UNKNOWN\\t\\t%s\\t%s\\n' "${run_id}" "${observed_branch}"
             continue
         fi
 
@@ -161,7 +147,7 @@ query_pr_associations() {
 }
 
 audit() {
-    local attempt rows kind number run_id observed_branch current_run_seen current_pr_seen other_prs unknown_runs
+    local attempt rows kind number run_id observed_branch current_run_seen current_pr_seen other_prs unknown_runs resolved_prs associated_branch
     for ((attempt = 1; attempt <= attempts; attempt++)); do
         if ! rows="$(query_pr_associations 2>/dev/null)"; then
             echo "::error::unable to establish PR ownership for check runs on ${head_sha}; head-SHA isolation fails closed" >&2
@@ -174,7 +160,7 @@ audit() {
         unknown_runs=""
 
         if [[ -n "${rows}" ]]; then
-            while IFS=$'\t' read -r kind number run_id observed_branch; do
+            while IFS=$'\\t' read -r kind number run_id observed_branch; do
                 case "${kind}" in
                     PR)
                         if [[ ! "${number}" =~ ^[1-9][0-9]*$ || ! "${run_id}" =~ ^[1-9][0-9]*$ || -z "${observed_branch}" ]]; then
@@ -195,7 +181,27 @@ audit() {
                             echo "::error::malformed unattributed workflow-run row: ${run_id}" >&2
                             return 1
                         fi
-                        unknown_runs="${unknown_runs} ${run_id}(branch:${observed_branch})"
+                        if ! resolved_prs="$(resolve_historical_pr_associations)"; then
+                            echo "::error::unable to resolve historical workflow run ${run_id} through exact all-PR head-SHA associations; head-SHA isolation fails closed" >&2
+                            return 1
+                        fi
+                        if [[ -z "${resolved_prs}" ]]; then
+                            unknown_runs="${unknown_runs} ${run_id}(branch:${observed_branch})"
+                            continue
+                        fi
+                        while IFS=$'\\t' read -r number associated_branch; do
+                            if [[ ! "${number}" =~ ^[1-9][0-9]*$ || -z "${associated_branch}" ]]; then
+                                echo "::error::invalid exact head-SHA PR association for workflow run ${run_id}: ${number} ${associated_branch}" >&2
+                                return 1
+                            fi
+                            if [[ "${associated_branch}" != "${head_ref}" ]]; then
+                                other_prs="${other_prs} PR#${number}(run:${run_id},branch:${associated_branch})"
+                            elif [[ "${number}" == "${pr_number}" ]]; then
+                                current_pr_seen=true
+                            else
+                                other_prs="${other_prs} ${number}(run:${run_id})"
+                            fi
+                        done <<< "${resolved_prs}"
                         ;;
                     *)
                         echo "::error::unexpected association row kind: ${kind}" >&2
@@ -210,7 +216,7 @@ audit() {
             return 1
         fi
         if [[ -n "${unknown_runs}" ]]; then
-            echo "::error::head SHA ${head_sha} has historical pull-request-topology runs without a retained PR association:${unknown_runs}; refusing possible cross-PR check reuse" >&2
+            echo "::error::head SHA ${head_sha} has historical pull-request-topology runs without a retained or recoverable PR association:${unknown_runs}; refusing possible cross-PR check reuse" >&2
             return 1
         fi
 
