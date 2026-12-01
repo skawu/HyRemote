@@ -226,6 +226,43 @@ audit() {
     return 1
 }
 
+expect_cached_lookup_once() {
+    local query_hook="$1" all_prs_query_hook="$2" count_file="$3" status calls
+    GITHUB_REPOSITORY="example/repo"
+    HEAD_SHA="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+    PR_NUMBER="123"
+    GITHUB_HEAD_REF="feature/example"
+    GITHUB_RUN_ID="999"
+    PR_HEAD_SHA_WORKFLOW_ID="359215522"
+    PR_HEAD_SHA_QUERY="${query_hook}"
+    PR_HEAD_SHA_ALL_PRS_QUERY="${all_prs_query_hook}"
+    PR_HEAD_SHA_ALL_PRS_CALL_COUNT_FILE="${count_file}"
+    export PR_HEAD_SHA_ALL_PRS_CALL_COUNT_FILE
+    historical_pr_associations=""
+    historical_pr_associations_loaded=false
+    PR_HEAD_SHA_AUDIT_ATTEMPTS=2
+    PR_HEAD_SHA_AUDIT_DELAY_SECONDS=0
+    repo="${GITHUB_REPOSITORY}"
+    head_sha="${HEAD_SHA}"
+    pr_number="${PR_NUMBER}"
+    head_ref="${GITHUB_HEAD_REF}"
+    current_run_id="${GITHUB_RUN_ID}"
+    workflow_id="${PR_HEAD_SHA_WORKFLOW_ID}"
+    attempts=2
+    delay=0
+    audit >/dev/null 2>&1
+    status=$?
+    calls="$(wc -l < "${count_file}")"
+    unset PR_HEAD_SHA_ALL_PRS_CALL_COUNT_FILE
+    if [[ "${status}" -ne 0 || "${calls}" -ne 1 ]]; then
+        echo "CASE FAILED: exact-SHA all-PR lookup is cached across UNKNOWN rows: exit ${status}, lookup calls ${calls}, expected 1" >&2
+        return 1
+    fi
+    echo "  ok: exact-SHA all-PR lookup is cached across UNKNOWN rows"
+    return 0
+}
+
+
 write_stub() {
     local path="$1" body="$2"
     printf '%s\n' '#!/usr/bin/env bash' "${body}" >"${path}"
@@ -285,6 +322,9 @@ self_test() {
     local no_exact_sha_match="${tmpdir}/no-exact-sha-match.sh"
     local all_prs_api_error="${tmpdir}/all-prs-api-error.sh"
     local malformed_all_prs="${tmpdir}/malformed-all-prs.sh"
+    local two_unattributed_history="${tmpdir}/two-unattributed-history.sh"
+    local counted_same_pr="${tmpdir}/counted-same-pr.sh"
+    local lookup_calls="${tmpdir}/lookup-calls.txt"
 
     write_stub "${only_current}" 'printf "PR\t123\t999\tfeature/example\n"'
     write_stub "${duplicate_open}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t888\thotfix/other\n"'
@@ -303,6 +343,8 @@ self_test() {
     write_stub "${no_exact_sha_match}" ':'
     write_stub "${all_prs_api_error}" 'exit 2'
     write_stub "${malformed_all_prs}" 'printf "not-a-number\tfeature/example\n"'
+    write_stub "${two_unattributed_history}" 'printf "PR\t123\t999\tfeature/example\nUNKNOWN\t-\t777\tfeature/example\nUNKNOWN\t-\t778\tfeature/example\n"'
+    write_stub "${counted_same_pr}" 'printf "%s\n" called >> "${PR_HEAD_SHA_ALL_PRS_CALL_COUNT_FILE}"; printf "123\tfeature/example\n"'
 
     expect_exit 'only the current PR has a check run on this SHA' 0 "${only_current}" || failures=$((failures + 1))
     expect_exit 'another open PR sharing the SHA fails' 1 "${duplicate_open}" || failures=$((failures + 1))
@@ -310,6 +352,8 @@ self_test() {
     expect_exit 'a force-pushed-away historical head still associated with another PR fails' 1 "${force_pushed_history}" || failures=$((failures + 1))
     expect_exit 'older check runs from the same PR remain allowed' 0 "${same_pr_history}" || failures=$((failures + 1))
     expect_exit 'same-PR history after auto-deleted head resolves by exact SHA' 0 "${unattributed_history}" "${same_pr_deleted_head}" || failures=$((failures + 1))
+    : > "${lookup_calls}"
+    expect_cached_lookup_once "${two_unattributed_history}" "${counted_same_pr}" "${lookup_calls}" || failures=$((failures + 1))
     expect_exit 'a closed historical run associated with another PR still fails' 1 "${unattributed_history}" "${other_pr_same_sha}" || failures=$((failures + 1))
     expect_exit 'multiple PRs associated with the exact head SHA still fail' 1 "${unattributed_history}" "${multiple_prs_same_sha}" || failures=$((failures + 1))
     expect_exit 'a different branch with the same head SHA still fails' 1 "${unattributed_history}" "${other_branch_same_sha}" || failures=$((failures + 1))
