@@ -702,6 +702,16 @@ public:
         m_lastComparedFrameUnchanged = false;
         std::lock_guard<std::mutex> lock(m_frames->mutex);
         m_frames->latest.reset();
+        // Keep the mailbox locked until the scheduler has its release
+        // acknowledgement. A concurrent enqueue then calls frameQueuedObserver
+        // only after this ticket exists, invalidating it before any later trim.
+        if (m_security.idleFrameBuffersReleased) {
+            try {
+                m_security.idleFrameBuffersReleased();
+            } catch (...) {
+                // A diagnostic/maintenance observer must never break RFB delivery.
+            }
+        }
     }
 
     void frameAvailable()
@@ -714,7 +724,7 @@ public:
             m_frames->notificationPending = false;
         }
 
-        const auto frame = latestFrame();
+        auto frame = latestFrame();
         if (!frame)
             return;
         HYREMOTE_P1_TRACE_FRAME(RfbObserved, *frame, 0);
@@ -740,6 +750,10 @@ public:
         // normal fail-closed watermark validation applies before any pixels
         // reach RFB. Only the RFB worker thread owns m_clients.
         if (m_clients.empty() && m_security.releaseIdleFrameBuffers) {
+            // Drop this local snapshot before clearing the shared mailbox and
+            // acknowledging the release; otherwise malloc_trim could run while
+            // this last shared_ptr still owns the captured pixels.
+            frame.reset();
             releaseIdleFrameCaches();
             return;
         }
@@ -1017,14 +1031,17 @@ private:
                 if (normalViewerCount() < 2)
                     m_sharedUpdate.reset();
                 publishCaptureBackpressure();
+                // Publish the 1→0 edge first. The Runtime scheduler performs
+                // its source release, then waits for releaseIdleFrameCaches()
+                // to acknowledge that all RFB-held raw pixels are actually gone.
+                if (announced)
+                    publishEvent(hyremote::TransportEventCode::ClientDisconnected,
+                                 "RFB client disconnected");
                 if (m_clients.empty() && m_security.releaseIdleFrameBuffers) {
                     // 2→1 always retains, 1→0 releases true raw bytes only for
                     // a producer-backed Runtime which wakes on ClientConnected.
                     releaseIdleFrameCaches();
                 }
-                if (announced)
-                    publishEvent(hyremote::TransportEventCode::ClientDisconnected,
-                                 "RFB client disconnected");
             });
 
             QPointer<QTcpSocket> guardedSocket(socket);
@@ -2475,6 +2492,11 @@ public:
         // discarded after stop(). Core assigned FrameId before this call.
         HYREMOTE_P1_TRACE_FRAME(CoreFrameQueued, frame, 0);
 
+        const auto geometry = frame.geometry.size;
+        const bool usableForServerInit =
+            geometry.width > 0 && geometry.height > 0
+            && geometry.width <= std::numeric_limits<std::uint16_t>::max()
+            && geometry.height <= std::numeric_limits<std::uint16_t>::max();
         bool notify = false;
         {
             std::lock_guard<std::mutex> frameLock(m_frames->mutex);
@@ -2482,6 +2504,16 @@ public:
             if (!m_frames->notificationPending) {
                 m_frames->notificationPending = true;
                 notify = true;
+            }
+        }
+        // Publish demand only after the latest frame/geometry is visible to
+        // ServerInit, but before the asynchronous worker notification. This
+        // orders a zero-viewer release edge before its eventual cache-drop ack.
+        if (m_security.frameQueuedObserver) {
+            try {
+                m_security.frameQueuedObserver(usableForServerInit);
+            } catch (...) {
+                // Demand observation is advisory; it must not lose a valid frame.
             }
         }
         if (notify) {
