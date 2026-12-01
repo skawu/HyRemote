@@ -230,6 +230,21 @@ jobs:
       # constrained to the exact version change/notes plus the initial
       # governance bootstrap for this protection fix. This is NOT the
       # release/v* -> main promotion or permission to cut a release tag.
+      - name: Check out the actual PR head for protected release validation
+        if: github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation'
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "${PR_HEAD_SHA}^{commit}"
+          git checkout --detach "${PR_HEAD_SHA}"
+          actual="$(git rev-parse HEAD)"
+          if [ "${actual}" != "${PR_HEAD_SHA}" ]; then
+            echo "::error::protected release validation must inspect the actual PR head SHA"
+            exit 1
+          fi
+          echo "protected release validation commit: ${actual}"
       - name: Validate protected release preparation PR
         if: startsWith(github.base_ref, 'release/v')
         shell: python
@@ -355,6 +370,7 @@ jobs:
                       from release_correction import validate_reopen, validate_reopen_rc7
                       from release_correction import validate_v035_numeric_watermark, validate_v036_notes
                       from release_correction import validate_v0351_maintenance, validate_v036_lineage
+                      from release_correction import V036_H_T01_B_BASE_SHA, validate_v036_h_t01_b
                       if old_notes.startswith("Status: **accepted for V0.3.5.0**"):
                           # Only two exact independently reviewed exceptions exist:
                           # #806 accepted RC6->RC7, and #812/#768 accepted RC7->next
@@ -412,6 +428,15 @@ jobs:
                           # the two governance files must already be on develop.
                           # Never import unrelated #609/#876/Qt native work.
                           stage = validate_v035_numeric_watermark(
+                              git=git, version=version, notes_name=notes_name,
+                              base_notes=old_notes, head_notes=notes,
+                              base_cmake=old_cmake, head_cmake=new_cmake,
+                              actual_base_sha=actual_base, head_ref=head)
+                      elif (actual_base == V036_H_T01_B_BASE_SHA
+                            and head == "feature/594-release-preparation"):
+                          # H-T01=B: admit only the exact reviewed selective file map on the current
+                          # V0.3.6.0 release base. The generic path below requires the entire develop tree.
+                          stage = validate_v036_h_t01_b(
                               git=git, version=version, notes_name=notes_name,
                               base_notes=old_notes, head_notes=notes,
                               base_cmake=old_cmake, head_cmake=new_cmake,
