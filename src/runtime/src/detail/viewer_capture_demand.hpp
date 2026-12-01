@@ -105,10 +105,10 @@ public:
             if (!usableForServerInit)
                 resetIdleLocked();
             // A newly published frame invalidates any older cache-release
-            // acknowledgement. RFB calls this observer after storing the frame
-            // but before posting frameAvailable(), so the next acknowledgement
-            // necessarily follows the drop of this frame too.
-            if (!m_stopped && m_viewers == 0)
+            // acknowledgement, even if the disconnect event has not yet updated
+            // the viewer count. RFB calls this observer under the mailbox lock,
+            // before a worker event can observe the new frame.
+            if (!m_stopped)
                 m_idleTrimPending = false;
             // #996/#967: a clientless bootstrap frame can fill a CaptureSource's
             // idle pixel/GPU cache (GL PBO, D3D11 staging, composite). If no
