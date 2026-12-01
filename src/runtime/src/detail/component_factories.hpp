@@ -30,6 +30,10 @@ struct TransportComponent
 {
     std::unique_ptr<hyremote::Transport> transport;
     QString error;
+    // True only when the transport invokes RfbSecurityConfig::frameQueuedObserver
+    // after publishing its shared frame mailbox and before its worker notification.
+    // Custom test transports default to false and retain the wrapper fallback.
+    bool frameQueueObserverOwnsDemand = false;
 };
 
 using TargetFactory = std::function<TargetComponents(QObject *target, bool remoteInputEnabled)>;
