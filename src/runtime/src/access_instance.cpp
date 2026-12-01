@@ -57,8 +57,9 @@ namespace HyRemote::Runtime {
 namespace {
 
 // #790 user-impact mitigation: return already-free glibc heap pages to the OS
-// at the zero-viewer edge. This never touches live allocations, Qt objects or
-// capture state; it only reduces RSS/PSS retained by the allocator.
+// only after the RFB worker has acknowledged that its zero-viewer raw-frame
+// caches have been dropped. This never touches live allocations, Qt objects or
+// capture state; it does not claim a measured RSS/PSS reduction.
 void releaseFreeProcessHeapToOs() noexcept
 {
 #if defined(__GLIBC__) && defined(__linux__)
@@ -446,20 +447,11 @@ public:
 
     void enqueueFrame(hyremote::RemoteFrame frame) override
     {
-        // The transport has accepted a real, Core-validated frame. RFB can
-        // now complete ServerInit for the first client without a capture
-        // bootstrap deadlock; clientless capture may go idle.
-        // AccessInstance's default transport is RFB, whose ServerInit width
-        // and height fields are unsigned 16-bit. Core-valid pixels larger than
-        // that cannot complete a first viewer handshake. Keep bootstrap demand
-        // alive until a frame can actually provide a ServerInit geometry.
-        const auto geometry = frame.geometry.size;
-        const bool usableForServerInit =
-            geometry.width > 0 && geometry.height > 0
-            && geometry.width <= std::numeric_limits<std::uint16_t>::max()
-            && geometry.height <= std::numeric_limits<std::uint16_t>::max();
+        // RFB's frameQueuedObserver publishes the demand edge after the shared
+        // frame mailbox has accepted this frame but before frameAvailable is
+        // posted. The later idle-frame-release acknowledgement is therefore
+        // ordered after the worker has actually dropped these raw pixels.
         m_transport->enqueueFrame(std::move(frame));
-        m_demand->frameQueued(usableForServerInit);
     }
 
 private:
@@ -654,6 +646,10 @@ public:
                 return false;
             if (wait == ViewerCaptureDemand::WaitResult::Capture)
                 break;
+            if (wait == ViewerCaptureDemand::WaitResult::IdleTrim) {
+                releaseFreeProcessHeapToOs();
+                continue;
+            }
             {
                 std::lock_guard<std::mutex> lock(m_idleReleaseMutex);
                 if (m_idleReleaseStopping)
@@ -664,7 +660,6 @@ public:
             // GPU fence, Qt render or worker join. Stop may wait only for
             // this already-entered hook to return, not for any capture frame.
             m_source->releaseIdleResources();
-            releaseFreeProcessHeapToOs();
             {
                 std::lock_guard<std::mutex> lock(m_idleReleaseMutex);
                 --m_idleReleasesInFlight;
@@ -1763,6 +1758,16 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     // #789: reuse transport's exact changed-pixel calculation to avoid repeatedly grabbing a
     // static Qt Quick scene at the active 60fps cap. Only a weak pointer crosses the worker seam.
     auto viewerDemand = std::make_shared<ViewerCaptureDemand>();
+    effectiveSecurity.frameQueuedObserver =
+        [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)](bool usableForServerInit) {
+            if (const auto demand = weak.lock())
+                demand->frameQueued(usableForServerInit);
+        };
+    effectiveSecurity.idleFrameBuffersReleased =
+        [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)] {
+            if (const auto demand = weak.lock())
+                demand->noteIdleFrameBuffersReleased();
+        };
     effectiveSecurity.frameBackpressureObserver =
         [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)](
             bool blocked, bool noViewerUpdateDemand) {
