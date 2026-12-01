@@ -2505,15 +2505,16 @@ public:
                 m_frames->notificationPending = true;
                 notify = true;
             }
-        }
-        // Publish demand only after the latest frame/geometry is visible to
-        // ServerInit, but before the asynchronous worker notification. This
-        // orders a zero-viewer release edge before its eventual cache-drop ack.
-        if (m_security.frameQueuedObserver) {
-            try {
-                m_security.frameQueuedObserver(usableForServerInit);
-            } catch (...) {
-                // Demand observation is advisory; it must not lose a valid frame.
+            // Publish demand only after the latest frame/geometry is visible
+            // to ServerInit, but while the mailbox is still locked. An older
+            // frameAvailable notification may already be queued; it must not
+            // observe this frame or acknowledge its release before this edge.
+            if (m_security.frameQueuedObserver) {
+                try {
+                    m_security.frameQueuedObserver(usableForServerInit);
+                } catch (...) {
+                    // Demand observation is advisory; it must not lose a valid frame.
+                }
             }
         }
         if (notify) {
