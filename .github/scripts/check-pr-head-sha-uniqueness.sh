@@ -122,7 +122,7 @@ query_pr_associations() {
             continue
         fi
         if [[ -z "${pr_numbers}" ]]; then
-            printf 'UNKNOWN\t\t%s\t%s\n' "${run_id}" "${observed_branch}"
+            printf 'UNKNOWN\t-\t%s\t%s\n' "${run_id}" "${observed_branch}"
             continue
         fi
 
@@ -177,8 +177,8 @@ audit() {
                         fi
                         ;;
                     UNKNOWN)
-                        if [[ ! "${run_id}" =~ ^[1-9][0-9]*$ || -z "${observed_branch}" ]]; then
-                            echo "::error::malformed unattributed workflow-run row: ${run_id}" >&2
+                        if [[ "${number}" != "-" || ! "${run_id}" =~ ^[1-9][0-9]*$ || -z "${observed_branch}" ]]; then
+                            echo "::error::malformed unattributed workflow-run row: ${number} ${run_id}" >&2
                             return 1
                         fi
                         if ! resolved_prs="$(resolve_historical_pr_associations)"; then
@@ -299,7 +299,7 @@ self_test() {
     write_stub "${no_current}" 'printf "PR\t456\t888\thotfix/other\n"'
     write_stub "${force_pushed_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t456\t777\tfeature/old-head\n"'
     write_stub "${same_pr_history}" 'printf "PR\t123\t999\tfeature/example\nPR\t123\t777\tfeature/example\n"'
-    write_stub "${unattributed_history}" 'printf "PR\t123\t999\tfeature/example\nUNKNOWN\t\t777\tfeature/example\n"'
+    write_stub "${unattributed_history}" 'printf "PR\t123\t999\tfeature/example\nUNKNOWN\t-\t777\tfeature/example\n"'
     write_stub "${wrong_current_run}" 'printf "PR\t456\t999\thotfix/other\n"'
     write_stub "${branch_mismatch}" 'printf "PR\t123\t777\thotfix/other\nPR\t123\t999\tfeature/example\n"'
     write_stub "${query_error}" 'exit 2'
