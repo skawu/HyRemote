@@ -19,7 +19,9 @@ historical_pr_associations=""
 historical_pr_associations_loaded=false
 
 resolve_historical_pr_associations() {
-    local associations
+    if [[ "${historical_pr_associations_loaded}" == true ]]; then
+        return 0
+    fi
 
     # GitHub can clear a historical workflow run's pull_requests array after
     # the PR head ref is auto-deleted. Enumerate all PRs (open and closed) and
@@ -27,27 +29,23 @@ resolve_historical_pr_associations() {
     # diagnostics. Do not filter by branch or head repository: SHA reuse across
     # branches or forks is still cross-PR reuse.
     if [[ -n "${PR_HEAD_SHA_ALL_PRS_QUERY:-}" ]]; then
-        if ! associations="$("${PR_HEAD_SHA_ALL_PRS_QUERY}" "${head_sha}" "${repo}")"; then
+        if ! historical_pr_associations="$("${PR_HEAD_SHA_ALL_PRS_QUERY}" "${head_sha}" "${repo}")"; then
             return 1
         fi
     else
-        if [[ "${historical_pr_associations_loaded}" != true ]]; then
-            if ! historical_pr_associations="$(
-                PR_HEAD_SHA_AUDIT_SHA="${head_sha}" gh api --paginate "repos/${repo}/pulls?state=all&per_page=100" --jq '
-                    .[] |
-                    if (.number | type) != "number" or (.head.sha | type) != "string" or (.head.ref | type) != "string"
-                    then error("incomplete PR head record")
-                    else select(.head.sha == env.PR_HEAD_SHA_AUDIT_SHA) | [.number, .head.ref] | @tsv
-                    end
-                ' 2>/dev/null
-            )"; then
-                return 1
-            fi
-            historical_pr_associations_loaded=true
+        if ! historical_pr_associations="$(
+            PR_HEAD_SHA_AUDIT_SHA="${head_sha}" gh api --paginate "repos/${repo}/pulls?state=all&per_page=100" --jq '
+                .[] |
+                if (.number | type) != "number" or (.head.sha | type) != "string" or (.head.ref | type) != "string"
+                then error("incomplete PR head record")
+                else select(.head.sha == env.PR_HEAD_SHA_AUDIT_SHA) | [.number, .head.ref] | @tsv
+                end
+            ' 2>/dev/null
+        )"; then
+            return 1
         fi
-        associations="${historical_pr_associations}"
     fi
-    printf '%s\n' "${associations}"
+    historical_pr_associations_loaded=true
 }
 
 query_pr_associations() {
@@ -172,10 +170,11 @@ audit() {
                             echo "::error::malformed unattributed workflow-run row: ${number} ${run_id}" >&2
                             return 1
                         fi
-                        if ! resolved_prs="$(resolve_historical_pr_associations)"; then
+                        if ! resolve_historical_pr_associations; then
                             echo "::error::unable to resolve historical workflow run ${run_id} through exact all-PR head-SHA associations; head-SHA isolation fails closed" >&2
                             return 1
                         fi
+                        resolved_prs="${historical_pr_associations}"
                         if [[ -z "${resolved_prs}" ]]; then
                             unknown_runs="${unknown_runs} ${run_id}(branch:${observed_branch})"
                             continue
@@ -243,6 +242,8 @@ expect_exit() {
     PR_HEAD_SHA_WORKFLOW_ID="359215522"
     PR_HEAD_SHA_QUERY="${query_hook}"
     PR_HEAD_SHA_ALL_PRS_QUERY="${all_prs_query_hook}"
+    historical_pr_associations=""
+    historical_pr_associations_loaded=false
     PR_HEAD_SHA_AUDIT_ATTEMPTS=2
     PR_HEAD_SHA_AUDIT_DELAY_SECONDS=0
     repo="${GITHUB_REPOSITORY}"
