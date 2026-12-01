@@ -43,6 +43,18 @@
 
 新增头文件跟随所在模块已有的形式。
 
+### 现有文件名例外
+
+以下 V1 QML 前端文件早于 `snake_case` 规则，按 V1 不重命名策略保留原名：
+
+- `src/integrations/qml/QmlRemoteAccess.cpp`
+- `src/integrations/qml/QmlRemoteAccess.h`
+- `src/integrations/qml/QmlRemoteAccessDiagnostics.cpp`
+
+它们只作为历史例外，不是新文件的命名先例。新增内部源文件和测试文件仍必须使用 `snake_case`，并遵守上面的 `hy` 前缀要求。
+
+仓库以 `.github/scripts/check_source_naming.py` 做命名审计；当前工作流为 advisory，不是 required status。审计只报告，不重命名、不格式化。
+
 ## CMake
 
 - 选项和预处理宏：`HYREMOTE_`（`HYREMOTE_BUILD_TESTS`、`HYREMOTE_WITH_QPA_PROXY`）。

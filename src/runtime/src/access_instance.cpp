@@ -38,6 +38,10 @@
 #include <thread>
 #include <utility>
 
+#if defined(__GLIBC__) && defined(__linux__)
+#  include <malloc.h>
+#endif
+
 #include "detail/component_factories.hpp"
 #include "detail/cursor_mapping.hpp"
 #include "detail/host_paths.hpp"
@@ -51,6 +55,19 @@
 
 namespace HyRemote::Runtime {
 namespace {
+
+// #790 user-impact mitigation: return already-free glibc heap pages to the OS
+// at the zero-viewer edge. This never touches live allocations, Qt objects or
+// capture state; it only reduces RSS/PSS retained by the allocator.
+void releaseFreeProcessHeapToOs() noexcept
+{
+#if defined(__GLIBC__) && defined(__linux__)
+    // The developer-only probe records caller-thread CPU and elapsed wall time.
+    // It does not infer bytes returned or RSS/PSS benefit from malloc_trim's result.
+    HYREMOTE_P1_SCOPE(HeapTrim);
+    (void)malloc_trim(0);
+#endif
+}
 
 QPolygon polygonFrom(std::initializer_list<QPoint> points)
 {
@@ -647,6 +664,7 @@ public:
             // GPU fence, Qt render or worker join. Stop may wait only for
             // this already-entered hook to return, not for any capture frame.
             m_source->releaseIdleResources();
+            releaseFreeProcessHeapToOs();
             {
                 std::lock_guard<std::mutex> lock(m_idleReleaseMutex);
                 --m_idleReleasesInFlight;

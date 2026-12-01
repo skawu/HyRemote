@@ -105,11 +105,13 @@ class FakeRfbServer final : public QObject
 {
 public:
     explicit FakeRfbServer(int width = 4, int height = 2, quint8 bitsPerPixel = 32,
-                           QByteArray serverName = QByteArray("fake-rfb"))
+                           QByteArray serverName = QByteArray("fake-rfb"),
+                           bool largeFrame = false)
         : m_width(width)
         , m_height(height)
         , m_bitsPerPixel(bitsPerPixel)
         , m_serverName(serverName)
+        , m_largeFrame(largeFrame)
     {
     }
 
@@ -166,18 +168,25 @@ private:
                 m_in.remove(0, 1);
                 sendServerInit();
                 m_phase = Phase::Streaming;
-                QTimer::singleShot(10, this, [this] {
-                    if (m_socket)
-                        m_socket->write(cursorMessage());
-                });
-                QTimer::singleShot(20, this, [this] {
-                    if (m_socket)
-                        m_socket->write(framebufferMessage(4, 2));
-                });
-                QTimer::singleShot(80, this, [this] {
-                    if (m_socket)
-                        m_socket->write(framebufferMessage(8, 4, true));
-                });
+                if (m_largeFrame) {
+                    QTimer::singleShot(10, this, [this] {
+                        if (m_socket)
+                            m_socket->write(framebufferMessage(m_width, m_height));
+                    });
+                } else {
+                    QTimer::singleShot(10, this, [this] {
+                        if (m_socket)
+                            m_socket->write(cursorMessage());
+                    });
+                    QTimer::singleShot(20, this, [this] {
+                        if (m_socket)
+                            m_socket->write(framebufferMessage(4, 2));
+                    });
+                    QTimer::singleShot(80, this, [this] {
+                        if (m_socket)
+                            m_socket->write(framebufferMessage(8, 4, true));
+                    });
+                }
                 continue;
             }
 
@@ -253,6 +262,7 @@ private:
     int m_height = 2;
     quint8 m_bitsPerPixel = 32;
     QByteArray m_serverName;
+    bool m_largeFrame = false;
 };
 
 
@@ -576,6 +586,36 @@ int main(int argc, char **argv)
         guarded.connectToHost(QStringLiteral("127.0.0.1"), unsupportedPixelFormat.port());
         loop.exec();
         CHECK(failed);
+    }
+
+    {
+        CHECK(RfbClient::kSocketReadBufferBytes >= 256 * 1024);
+        CHECK(RfbClient::kSocketReadBufferBytes <= 16 * 1024 * 1024);
+
+        FakeRfbServer large(1920, 1080, 32, QByteArray("fake-rfb"), true);
+        if (!large.listen()) {
+            std::cerr << "large-frame fake server could not listen\n";
+            return 1;
+        }
+        RfbClient guarded;
+        bool frameSeen = false;
+        QEventLoop loop;
+        QObject::connect(&guarded, &RfbClient::frameUpdated, &loop,
+                         [&](const QImage &image) {
+                             CHECK(image.size() == QSize(1920, 1080));
+                             frameSeen = true;
+                             loop.quit();
+                         });
+        QObject::connect(&guarded, &RfbClient::stateChanged, &loop,
+                         [&](RfbClient::State state) {
+                             if (state == RfbClient::State::Failed)
+                                 loop.quit();
+                         });
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        guarded.connectToHost(QStringLiteral("127.0.0.1"), large.port());
+        loop.exec();
+        CHECK(frameSeen);
+        guarded.disconnectFromHost();
     }
 
     FakeRfbServer server;

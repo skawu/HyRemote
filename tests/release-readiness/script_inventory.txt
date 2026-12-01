@@ -1,6 +1,8 @@
 .github/release/resolve-release-tag.py
 .github/scripts/check_review_dispositions.py
 .github/scripts/check-pr-branch-name.sh
+.github/scripts/check-pr-head-sha-uniqueness.sh
+.github/scripts/check_source_naming.py
 .github/scripts/drain-superseded-v1-runs.ps1
 .github/scripts/finalize-v1-repository-settings.ps1
 .github/scripts/install-linux-qt-desktop-deps.sh

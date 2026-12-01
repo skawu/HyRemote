@@ -152,9 +152,9 @@ hyremote_deploy(TARGET ExistingQtApp QPA)
 
 应用不要手工复制 HyRemote 内部库/插件，也不要依赖源码树或构建树的运行时路径。
 
-## 6. 当前产品线：V0.3.0.0 Product Preview
+## 6. 当前产品线：V0.3.5.1 维护发行
 
-V0.3.0.0 是当前已发布版本，目标是让 Qt 开发者完成自助接入，并得到可运行的远程访问路径。版本包含：
+最新正式发行是 V0.3.5.1（源码发行）。V0.3.5.2 客户维护 train 已激活但未发布；V0.3.6.0 是 SDK 开发与诊断工作台，旧候选保持 HOLD。当前产品线继续沿用 V0.3.0.0 产品化基线，并包含后续维护发行，不新增未声明的 Qt/平台资格。当前产品线包含：
 
 - Windows x86_64 和 Linux x86_64；
 - Qt 6.8.3 参考 SDK；
@@ -163,7 +163,7 @@ V0.3.0.0 是当前已发布版本，目标是让 Qt 开发者完成自助接入�
 - C++、QML、Generic、QPA 四条并列前端；
 - 配套 HyRemoteTool：通过显式 IP/端口连接远端 HyRemote 应用，提供画面、只读/控制输入、FPS/吞吐和连接诊断。
 
-HyRemoteTool 的管理面能力不在 V0.3.0.0 范围内。版本语义和后续产品线见 [`versioning.md`](versioning.md)。
+HyRemoteTool 的管理面能力不在当前产品线范围内。版本语义和后续产品线见 [`versioning.md`](versioning.md)。
 
 ## 7. 安全模型
 

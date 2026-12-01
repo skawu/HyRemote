@@ -4538,6 +4538,126 @@ hyremote::RemoteFrame makeTexturedPageFrame(std::uint32_t width,
     return frame;
 }
 
+void testOverlappingDamageUnionCoverage()
+{
+    using HyRemote::detail::RfbDamageRegion;
+    using HyRemote::detail::coalesceRfbDamageForPaint;
+    using HyRemote::detail::rfbDamageCoversPercent;
+
+    // The rectangle sum reaches exactly 25%, but overlap leaves the actual
+    // viewer-visible union below 25%; this must not trigger large-damage settle.
+    RfbDamageRegion overlapping;
+    overlapping.add({0, 0, 64, 32});
+    overlapping.add({40, 0, 64, 32});
+    CHECK(overlapping.size() == 2U);
+    constexpr std::uint64_t frameArea = 128U * 128U;
+    constexpr std::uint64_t summedArea = 2U * 64U * 32U;
+    CHECK(summedArea * 100U >= frameArea * 25U);
+    CHECK(!rfbDamageCoversPercent(overlapping, frameArea, 25U));
+    CHECK(rfbDamageCoversPercent(overlapping, frameArea, 20U));
+    CHECK(coalesceRfbDamageForPaint(overlapping, 128U, 128U).size() == 2U);
+
+    // A true overlapping large region still crosses the threshold.
+    RfbDamageRegion large;
+    large.add({0, 0, 64, 64});
+    large.add({32, 0, 64, 64});
+    CHECK(rfbDamageCoversPercent(large, frameArea, 25U));
+    CHECK(coalesceRfbDamageForPaint(large, 128U, 128U).size() == 1U);
+
+    // Disjoint regions retain the inexpensive exact sum path.
+    RfbDamageRegion disjoint;
+    disjoint.add({0, 0, 64, 32});
+    disjoint.add({0, 64, 64, 32});
+    CHECK(disjoint.size() == 2U);
+    CHECK(rfbDamageCoversPercent(disjoint, frameArea, 25U));
+}
+
+void testLargeDamageSettleWindow()
+{
+    constexpr std::uint16_t width = 128;
+    constexpr std::uint16_t height = 128;
+    const QByteArray settleEnv = "HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS";
+    const QByteArray previousSettle = qgetenv(settleEnv.constData());
+    const bool hadSettle = qEnvironmentVariableIsSet(settleEnv.constData());
+    struct RestoreSettleEnv {
+        QByteArray name;
+        QByteArray previous;
+        bool had;
+        ~RestoreSettleEnv()
+        {
+            if (had)
+                qputenv(name.constData(), previous);
+            else
+                qunsetenv(name.constData());
+        }
+    } restoreSettle{settleEnv, previousSettle, hadSettle};
+    qputenv(settleEnv.constData(), "40");
+
+    const quint16 port = freePort();
+    CHECK(port != 0);
+    if (port == 0)
+        return;
+
+    Recorder recorder;
+    auto transport = startTransport(port, recorder, makeFrame(width, height, 0x101010U));
+    CHECK(transport != nullptr);
+    if (!transport)
+        return;
+
+    QTcpSocket viewer;
+    std::uint16_t actualWidth = 0;
+    std::uint16_t actualHeight = 0;
+    const bool connected = connectRawRfb(viewer, port, false, &actualWidth, &actualHeight);
+    CHECK(connected);
+    if (!connected) {
+        transport->stop();
+        return;
+    }
+    CHECK(actualWidth == width && actualHeight == height);
+    CHECK(sendSetEncodings(viewer, {-313, 0}));
+    CHECK(readExact(viewer, 1) == QByteArray(1, char(150)));
+
+    TestFramebuffer frame;
+    frame.resize(width, height);
+    std::vector<UpdateRect> rectangles;
+    CHECK(sendUpdateRequest(viewer, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(viewer, frame, rectangles));
+    CHECK(sendContinuousUpdates(viewer, true, 0, 0, width, height));
+
+    std::atomic<bool> producerDone{false};
+    std::thread producer([&] {
+        for (int index = 0; index < 8; ++index) {
+            transport->enqueueFrame(makeFrame(
+                width, height,
+                static_cast<std::uint32_t>(0x200000U + index * 0x010101U)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        producerDone = true;
+    });
+
+    int fbuCount = 0;
+    QElapsedTimer deadline;
+    deadline.start();
+    while ((!producerDone || viewer.bytesAvailable() > 0) && deadline.elapsed() < 3000) {
+        if (viewer.bytesAvailable() == 0
+            && !viewer.waitForReadyRead(producerDone ? 50 : 1000))
+            continue;
+        if (!readFramebufferUpdate(viewer, frame, rectangles))
+            break;
+        ++fbuCount;
+        if (fbuCount > 16)
+            break;
+    }
+    producer.join();
+    transport->stop();
+
+    CHECK(fbuCount >= 1);
+    // Eight full-frame changes arrive within ~40 ms. The bounded large-damage
+    // settle window must collapse at least one pair; an unthrottled path sends
+    // one FBU per frame.
+    CHECK(fbuCount < 8);
+}
+
 void testFullPageTransitionSingleWireRectangle()
 {
     constexpr std::uint16_t width = 512;
@@ -5219,6 +5339,8 @@ int main(int argc, char **argv)
     testChangedTileAreaThresholdAndClippedEdges();
     testDisjointSparseOverflowDoesNotInflateFullPage();
     testFullPageTransitionSingleWireRectangle();
+    testOverlappingDamageUnionCoverage();
+    testLargeDamageSettleWindow();
     testStaticViewerCaptureDemandFeedback();
     testRfbFeedbackUsesActualServedPixels();
     testRequestPausedViewerDoesNotStallContinuousPeer();

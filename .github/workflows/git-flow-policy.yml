@@ -32,6 +32,8 @@ on:
         type: string
 
 permissions:
+  actions: read
+  checks: read
   contents: read
   issues: read
   pull-requests: read
@@ -135,6 +137,11 @@ jobs:
 
   pull-request-topology:
     if: github.event_name == 'pull_request'
+    # Required checks are commit-SHA scoped. Serialize PRs that share a head
+    # SHA so the later run sees the full PR association set and fails closed.
+    concurrency:
+      group: git-flow-pr-head-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -145,6 +152,10 @@ jobs:
       - name: Self-test the branch family gate
         shell: bash
         run: bash .github/scripts/check-pr-branch-name.sh --self-test
+
+      - name: Self-test PR head SHA isolation
+        shell: bash
+        run: bash .github/scripts/check-pr-head-sha-uniqueness.sh --self-test
 
       - name: Self-test SHA-locked candidate correction and reopen gates
         shell: bash
@@ -162,6 +173,14 @@ jobs:
           # develop, which is how fix/*, refactor/*, chore/* and one-off names accumulated; the check lives in a script
           # so its matrix is tested rather than reviewed by eye.
           bash .github/scripts/check-pr-branch-name.sh "${HEAD_REF}" "${BASE_REF}"
+
+      - name: Require a unique pull-request head SHA
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/check-pr-head-sha-uniqueness.sh
 
       # The pull request gate must validate the tree that will actually land. A merge commit is built from the pull
       # request head against the base's CURRENT tip, so a hosted run recorded against an older base no longer

@@ -411,6 +411,48 @@
       },
       "rule": "V0.3.5.1 is the customer-priority maintenance release of the accepted V0.3.5.0 lineage under Owner #594. Scope is the reviewed independently deliverable defect fixes only, with actual evidence and no added capability or unqualified default native capture. Unresolved customer issues retain their own follow-up and truthful qualification. This registration enables implementation and selection, not acceptance or release authorization; all existing exact-candidate protections apply."
     },
+    "0.3.5.2": {
+      "authority_parent": 594,
+      "candidate_freeze_authority": 1105,
+      "lineage_parent": "0.3.5.1",
+      "mandatory_children": [
+        1105
+      ],
+      "candidate_prerequisites": [],
+      "required_evidence": [
+        "accepted-v0.3.5.1-lineage",
+        "reviewed-bounded-maintenance-fix-set-and-dependencies",
+        "affected-user-behavior-and-regression-evidence",
+        "exact-candidate-artifact-identity-and-rollback",
+        "current-head-ci-l2-and-independent-review",
+        "truthful-customer-field-acceptance-and-remaining-defect-disposition"
+      ],
+      "cross_version_references": [
+        24,
+        95,
+        609,
+        567,
+        789,
+        790,
+        1008
+      ],
+      "non_blockers": [
+        586,
+        592,
+        605,
+        1016
+      ],
+      "notes": {
+        "567": "Customer display defect remains open unless actually resolved; do not attribute it to a third-party Viewer without evidence.",
+        "586": "The independent V0.3.6.0 candidate must not block this maintenance train.",
+        "609": "Existing implementation and agreed verification plan; not a closeable version-wide prerequisite.",
+        "789": "Customer CPU defect remains open unless actually resolved; the accepted static single-Viewer CPU subgoal is not retested.",
+        "790": "Customer memory/resource defect remains open unless actually resolved; resident-page retention is not a proven leak.",
+        "1008": "Use the existing field acceptance entry for the actual qualified new candidate; no unapproved production deployment.",
+        "1016": "Further native capture qualification does not block independently qualified maintenance fixes."
+      },
+      "rule": "V0.3.5.2 is the activated customer-maintenance train of the accepted V0.3.5.1 lineage under Owner #594. Human activation on 2026-11-30 authorizes candidate preparation and selection only. Scope is the reviewed independently deliverable defect fixes only, with #790 prioritized, #567 accepted only after attribution, and no added capability or unqualified default native capture. Unresolved customer issues retain their own follow-up and truthful qualification. This registration enables implementation and selection, not acceptance, tag or release authorization; all existing exact-candidate protections apply."
+    },
     "0.3.6.0": {
       "authority_parent": 594,
       "candidate_freeze_authority": 586,

@@ -20,6 +20,10 @@ class RfbClient final : public QObject
     Q_OBJECT
 
 public:
+    // Qt's default readBufferSize()==0 means unlimited. Keep the socket's
+    // internal hold bounded; RfbClient::m_in retains the aggregate 128 MiB cap.
+    static constexpr qint64 kSocketReadBufferBytes = 1024 * 1024;
+
     enum class State {
         Disconnected,
         Connecting,
