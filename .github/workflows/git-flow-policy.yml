@@ -231,7 +231,7 @@ jobs:
       # governance bootstrap for this protection fix. This is NOT the
       # release/v* -> main promotion or permission to cut a release tag.
       - name: Check out the actual PR head for protected release validation
-        if: (github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation') || (github.base_ref == 'release/v0.3.5.2' && (github.head_ref == 'feature/1105-release-preparation' || github.head_ref == 'feature/1105-maintenance-update'))
+        if: (github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation') || (github.base_ref == 'release/v0.3.5.2' && (github.head_ref == 'feature/1105-release-preparation' || github.head_ref == 'feature/790-release-preparation'))
         shell: bash
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -261,7 +261,7 @@ jobs:
               raise SystemExit("protected release PR base must be an exact release/vX.Y.Z.W branch")
           version = branch.group(1)
           if not (re.fullmatch(r"feature/[0-9]+-release-preparation", head)
-                  or (version == "0.3.5.2" and head == "feature/1105-maintenance-update")):
+                  or (version == "0.3.5.2" and head == "feature/790-release-preparation")):
               raise SystemExit("only the exact issue-linked release-preparation branch or the V0.3.5.2 maintenance-update bootstrap may target this release")
 
           def git(*args):
