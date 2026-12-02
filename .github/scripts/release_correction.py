@@ -1376,6 +1376,7 @@ def _test_v0352_maintenance_update_workflow_binding() -> tuple[int, int]:
     try:
         workflow = workflow_path.read_text(encoding="utf-8")
         branch = branch_path.read_text(encoding="utf-8")
+        source = Path(__file__).read_text(encoding="utf-8")
     except OSError as exc:
         print(f"FAIL V0352 maintenance workflow binding: cannot read gate file: {exc}")
         return 1, 1
@@ -1387,7 +1388,558 @@ def _test_v0352_maintenance_update_workflow_binding() -> tuple[int, int]:
          and "git checkout --detach" in workflow),
         ("admits only the exact V0.3.5.2 maintenance branch",
          'version == "0.3.5.2" and head == "feature/790-release-preparation"' in workflow
-         and 'if [[ "$base" == release/v0.3.5.2 && "$head" == feature/790-release-preparation ]]' in branch),
+         and '"$head" =~ ^feature/[0-9]+-release-preparation
+        ("supports the legacy base workflow validate() dispatch and merge-parent resolution",
+         "validate_v0352_maintenance_update_from_legacy_workflow(" in source
+         and "_v0352_maintenance_candidate_ref(git, actual_base_sha)" in source
+         and "parents[2]" in source),
+        ("dispatches the exact base/head validator",
+         "from release_correction import validate_v0352_maintenance_update" in workflow
+         and "actual_base == V0352_UPDATE_BASE_SHA" in workflow
+         and "head == V0352_UPDATE_HEAD_REF" in workflow
+         and "stage = validate_v0352_maintenance_update(" in workflow),
+        ("fetches the immutable proposal and reviewed develop gate",
+         "develop:refs/remotes/origin/develop" in workflow
+         and "feature/1105-release-preparation:refs/remotes/origin/feature/1105-release-preparation" in workflow),
+        ("keeps branch-family regression and release-gate self-tests active",
+         "run_case 'exact V0.3.5.2 maintenance update' feature/790-release-preparation release/v0.3.5.2 0" in branch
+         and "python .github/scripts/release_correction.py --self-test" in workflow),
+        ("pins all three gate files in the maintenance validator",
+         all(path in Path(__file__).read_text(encoding="utf-8")
+             for path in (
+                 ".github/scripts/check-pr-branch-name.sh",
+                 ".github/scripts/release_correction.py",
+                 ".github/workflows/git-flow-policy.yml",
+             ))),
+    )
+    for label, passed in checks:
+        tested += 1
+        if passed:
+            print(f"ok: V0352 maintenance workflow {label}")
+        else:
+            print(f"FAIL V0352 maintenance workflow {label}")
+            failures += 1
+    return failures, tested
+
+def self_test() -> int:
+    failures = 0
+    cases = 0
+
+    marker_notes = CANDIDATE_MARKER + "\n\n# 中文\n- 候选\n\n# English\n- candidate\n"
+
+    def scenario(name: str, *, develop_extra: bool, head_extra_file: bool,
+                 break_notes: bool, break_cmake: bool, expect_error: str | None,
+                 break_version_token: bool = False) -> None:
+        nonlocal failures, cases
+        cases += 1
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            _run(root, "git", "init", "-q")
+            _run(root, "git", "config", "core.autocrlf", "false")
+            _write(root, "CMakeLists.txt",
+                   'project(HyRemote VERSION 0.0.0 DESCRIPTION "x" LANGUAGES C CXX)\n')
+            _write(root, "docs/releases/v9.9.9.9.md", marker_notes)
+            _write(root, "src/a.cpp", "int a = 1;\n")
+            _commit(root, "develop base")
+            if develop_extra:
+                _write(root, "src/b.cpp", "int b = 2;\n")
+                _commit(root, "develop extra")
+            _run(root, "git", "update-ref", DEVELOP_REF, "HEAD")
+
+            # Release branch base: versioned from the same tree, notes pending.
+            _run(root, "git", "switch", "-q", "-c", "release")
+            _write(root, "CMakeLists.txt",
+                   'project(HyRemote VERSION 9.9.9.9 DESCRIPTION "x" LANGUAGES C CXX)\n')
+            _commit(root, "version")
+            base_notes = _run(root, "git", "show",
+                              "HEAD:docs/releases/v9.9.9.9.md").decode("utf-8")
+
+            # Head: re-base onto the develop candidate, then version it.
+            _run(root, "git", "switch", "-q", "-c", "head", DEVELOP_REF)
+            if head_extra_file:
+                _write(root, "src/c.cpp", "int c = 3;\n")
+                _commit(root, "undisclosed extra")
+            if break_cmake:
+                _write(root, "src/a.cpp", "int a = 42;\n")
+                _commit(root, "product change")
+            _write(root, "CMakeLists.txt",
+                   'project(HyRemote VERSION 9.9.9.9 DESCRIPTION "y" LANGUAGES C CXX)\n'
+                   if break_version_token else
+                   'project(HyRemote VERSION 9.9.9.9 DESCRIPTION "x" LANGUAGES C CXX)\n')
+            if break_notes:
+                _write(root, "docs/releases/v9.9.9.9.md", marker_notes + "\nextra\n")
+            _commit(root, "correction")
+
+            git = _git_in(root)
+            try:
+                validate(git=git, version="9.9.9.9", notes_name="docs/releases/v9.9.9.9.md",
+                         base_notes=base_notes,
+                         head_notes=git("show", "HEAD:docs/releases/v9.9.9.9.md").decode("utf-8"),
+                         head_cmake=git("show", "HEAD:CMakeLists.txt"))
+                if expect_error is not None:
+                    print(f"FAIL {name}: correction was accepted but '{expect_error}' was expected")
+                    failures += 1
+                else:
+                    print(f"ok: {name}")
+            except SystemExit as error:
+                if expect_error is None:
+                    print(f"FAIL {name}: unexpected rejection: {error}")
+                    failures += 1
+                elif expect_error not in str(error):
+                    print(f"FAIL {name}: rejected with '{error}', expected '{expect_error}'")
+                    failures += 1
+                else:
+                    print(f"ok: {name}")
+
+    scenario("exact develop candidate re-base is admitted",
+             develop_extra=True, head_extra_file=False, break_notes=False,
+             break_cmake=False, expect_error=None)
+    scenario("undeclared product drift is rejected",
+             develop_extra=True, head_extra_file=True, break_notes=False,
+             break_cmake=False, expect_error="must equal the develop candidate")
+    scenario("product change beyond the candidate is rejected",
+             develop_extra=False, head_extra_file=False, break_notes=False,
+             break_cmake=True, expect_error="must equal the develop candidate")
+    scenario("CMake metadata change beyond the VERSION token is rejected",
+             develop_extra=False, head_extra_file=False, break_notes=False,
+             break_cmake=False, expect_error="may differ from the develop candidate",
+             break_version_token=True)
+    scenario("notes must stay pending and unchanged",
+             develop_extra=False, head_extra_file=False, break_notes=True,
+             break_cmake=False, expect_error="pending bilingual notes unchanged")
+
+    # Positive and negative tests for the exact one-off #806 accepted-RC6 reopen. This
+    # independently checks SHA lock, unchanged reviewed-develop notes, and source equality.
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        _run(root, "git", "init", "-q")
+        _run(root, "git", "config", "core.autocrlf", "false")
+        notes_name = "docs/releases/v0.3.5.0.md"
+        pending = CANDIDATE_MARKER + "\n# 中文\n\n## Security boundary\n# English\n"
+        _write(root, "CMakeLists.txt", 'project(HyRemote VERSION 0.0.0 LANGUAGES CXX)\n')
+        _write(root, notes_name, pending)
+        _write(root, "src/a.cpp", "int value = 3;\n")
+        _commit(root, "reviewed develop candidate")
+        _run(root, "git", "update-ref", DEVELOP_REF, "HEAD")
+        _run(root, "git", "switch", "-q", "-c", "release")
+        _write(root, "CMakeLists.txt", 'project(HyRemote VERSION 0.3.5.0 LANGUAGES CXX)\n')
+        _write(root, notes_name, REOPEN_ACCEPTED_MARKER + "\n# 中文\n# English\n")
+        _commit(root, "accepted RC6")
+        base_notes = _run(root, "git", "show", f"HEAD:{notes_name}").decode("utf-8")
+        _run(root, "git", "switch", "-q", "-c", "reopen", DEVELOP_REF)
+        _write(root, "CMakeLists.txt", 'project(HyRemote VERSION 0.3.5.0 LANGUAGES CXX)\n')
+        _commit(root, "exact new candidate")
+        git = _git_in(root)
+        head_cmake = git("show", "HEAD:CMakeLists.txt")
+        # Compare committed blobs, not Python's in-memory LF strings: on Windows Path.write_text()
+        # may create CRLF, which git preserves with core.autocrlf=false. The production gate also
+        # compares git blobs, so the self-test must reproduce that exact byte-level contract.
+        committed_notes = git("show", f"HEAD:{notes_name}").decode("utf-8")
+        candidates = (
+            ("exact post-acceptance reopen", REOPEN_BASE_SHA, committed_notes, None),
+            ("wrong accepted base SHA blocked", "0" * 40, committed_notes, "not authorized"),
+            ("arbitrary notes rewrite blocked", REOPEN_BASE_SHA, committed_notes + "edited\n", "pending develop notes"),
+        )
+        for name, tested_base, tested_notes, expected_error in candidates:
+            cases += 1
+            try:
+                validate_reopen(git=git, version=REOPEN_VERSION, notes_name=notes_name,
+                                base_notes=base_notes, head_notes=tested_notes,
+                                head_cmake=head_cmake, actual_base_sha=tested_base)
+                if expected_error is not None:
+                    print(f"FAIL {name}: expected {expected_error}")
+                    failures += 1
+                else:
+                    print(f"ok: {name}")
+            except SystemExit as error:
+                if expected_error is None or expected_error not in str(error):
+                    print(f"FAIL {name}: {error}")
+                    failures += 1
+                else:
+                    print(f"ok: {name}")
+
+    # #812/#768: exact post-RC7 candidate release guard. These fake Git blobs test
+    # byte-level scope and identities without depending on live GitHub state.
+    rc7_notes_name = "docs/releases/v0.3.5.0.md"
+    rc7_pending = CANDIDATE_MARKER + "\n# 中文\n# English\n## Security boundary\n"
+    rc7_accepted = REOPEN_ACCEPTED_MARKER + "\n# 中文\n# English\n"
+    rc7_files = RC7_PRODUCT_FILES | RC7_GOVERNANCE_FILES | {rc7_notes_name}
+    rc7_cmake = b"project(HyRemote VERSION 0.3.5.0 LANGUAGES CXX)\n"
+
+    def rc7_scenario(name, *, wrong_base=False, wrong_branch=False, missing_file=False,
+                     wrong_product=False, wrong_governance=False,
+                     wrong_notes=False, wrong_cmake=False, expect_error=None):
+        nonlocal failures, cases
+        cases += 1
+        changed = rc7_files - ({"tools/local-owner/worker.py"} if missing_file else set())
+
+        def git_fixture(*args):
+            if args[:2] == ("diff", "--name-only"):
+                return ("\n".join(sorted(changed)) + "\n").encode("utf-8")
+            if args[0] == "show" and len(args) == 2:
+                address = args[1]
+                if address == f"{DEVELOP_REF}:{rc7_notes_name}":
+                    return rc7_pending.encode("utf-8")
+                if ":" not in address:
+                    raise AssertionError("unexpected fixture Git show: " + address)
+                ref, path = address.split(":", 1)
+                if path in RC7_PRODUCT_FILES:
+                    if ref == "HEAD" and wrong_product and path == "tools/local-owner/worker.py":
+                        return b"BAD-PRODUCT-BLOB\n"
+                    return ("REVIEWED-SOURCE:" + path).encode("utf-8")
+                if path in RC7_GOVERNANCE_FILES:
+                    if ref == "HEAD" and wrong_governance and path == ".github/workflows/git-flow-policy.yml":
+                        return b"BAD-GOVERNANCE-BLOB\n"
+                    return ("REVIEWED-GOVERNANCE:" + path).encode("utf-8")
+            raise AssertionError("unexpected fixture Git query: " + repr(args))
+
+        try:
+            validate_reopen_rc7(
+                git=git_fixture, version="0.3.5.0", notes_name=rc7_notes_name,
+                base_notes=rc7_accepted,
+                head_notes=rc7_pending + ("arbitrary edit\n" if wrong_notes else ""),
+                base_cmake=rc7_cmake,
+                head_cmake=rc7_cmake + (b"tampered\n" if wrong_cmake else b""),
+                actual_base_sha=("0" * 40 if wrong_base else RC7_REOPEN_BASE_SHA),
+                head_ref=("feature/768-release-preparation" if wrong_branch
+                          else "feature/812-release-preparation"),
+                fixed_source_ref="reviewed-source")
+            if expect_error is not None:
+                print(f"FAIL {name}: expected rejection containing '{expect_error}'")
+                failures += 1
+            else:
+                print(f"ok: {name}")
+        except SystemExit as error:
+            if expect_error is None or expect_error not in str(error):
+                print(f"FAIL {name}: {error}")
+                failures += 1
+            else:
+                print(f"ok: {name}")
+
+    rc7_scenario("RC7 exact P2+governance correction accepted")
+    rc7_scenario("RC7 unrelated issue preparation branch rejected", wrong_branch=True,
+                 expect_error="unauthorized preparation branch")
+    rc7_scenario("RC7 different accepted base rejected", wrong_base=True,
+                 expect_error="unapproved version/base")
+    rc7_scenario("RC7 incomplete source scope rejected", missing_file=True,
+                 expect_error="changed-file scope")
+    rc7_scenario("RC7 altered worker source rejected", wrong_product=True,
+                 expect_error="product-source blob differs")
+    rc7_scenario("RC7 unreviewed governance rejected", wrong_governance=True,
+                 expect_error="governance blob differs")
+    rc7_scenario("RC7 arbitrary pending notes rejected", wrong_notes=True,
+                 expect_error="exact pending bilingual notes")
+    rc7_scenario("RC7 CMake/version alteration rejected", wrong_cmake=True,
+                 expect_error="must not alter the release VERSION")
+
+    # #95/#1047: one-time unpublished b068 candidate security correction.
+    # Probe successful exact source + multiple fail-closed adversarial inputs.
+    v035_notes = CANDIDATE_MARKER + "\n# 中文\n# English\n## Security boundary\n"
+    v035_cmake = b"project(HyRemote VERSION 0.3.5.0 LANGUAGES CXX)\n"
+    v035_files = V035_NUMERIC_SOURCE_FILES | V035_NUMERIC_GOVERNANCE_FILES
+
+    def v035_scenario(name, *, wrong_version=False, wrong_base=False,
+                      wrong_head=False, wrong_notes=False, wrong_cmake=False,
+                      extra_file=False, missing_file=False, bad_source=False,
+                      bad_governance=False, tagged=False, expect_error=None):
+        nonlocal failures, cases
+        cases += 1
+        changed = set(v035_files)
+        if missing_file:
+            changed.remove("src/runtime/tests/test_watermark_policy.cpp")
+        if extra_file:
+            changed.add("src/runtime/src/transport/rfb_transport.cpp")
+
+        def git_fixture(*args):
+            if args == ("tag", "--list", "v0.3.5.0"):
+                return b"v0.3.5.0\n" if tagged else b""
+            if args[:2] == ("diff", "--name-only"):
+                return ("\n".join(sorted(changed)) + "\n").encode("utf-8")
+            if args[0] == "show" and len(args) == 2:
+                ref, file_name = args[1].split(":", 1)
+                if file_name in V035_NUMERIC_SOURCE_FILES:
+                    if ref == "HEAD" and bad_source:
+                        return b"TAMPERED-SOURCE\n"
+                    return ("REVIEWED-1047:" + file_name).encode("utf-8")
+                if file_name in V035_NUMERIC_GOVERNANCE_FILES:
+                    if ref == "HEAD" and bad_governance:
+                        return b"TAMPERED-GOVERNANCE\n"
+                    return ("REVIEWED-GOVERNANCE:" + file_name).encode("utf-8")
+            raise AssertionError("unexpected Git query: " + repr(args))
+
+        try:
+            validate_v035_numeric_watermark(
+                git=git_fixture,
+                version=("0.3.6.0" if wrong_version else "0.3.5.0"),
+                notes_name="docs/releases/v0.3.5.0.md",
+                base_notes=v035_notes,
+                head_notes=(v035_notes + "changed\n" if wrong_notes else v035_notes),
+                base_cmake=v035_cmake,
+                head_cmake=(v035_cmake + b"changed" if wrong_cmake else v035_cmake),
+                actual_base_sha=("0" * 40 if wrong_base else V035_NUMERIC_BASE_SHA),
+                head_ref=("feature/789-release-preparation" if wrong_head
+                          else V035_NUMERIC_HEAD_REF),
+                fixed_source_ref="reviewed-source",
+                governance_ref="reviewed-governance")
+            if expect_error is not None:
+                print(f"FAIL {name}: expected {expect_error}")
+                failures += 1
+            else:
+                print(f"ok: {name}")
+        except SystemExit as error:
+            if expect_error is None or expect_error not in str(error):
+                print(f"FAIL {name}: {error}")
+                failures += 1
+            else:
+                print(f"ok: {name}")
+
+    v035_scenario("V035 exact #1047 security correction accepted")
+    v035_scenario("V035 wrong version denied", wrong_version=True,
+                  expect_error="unapproved version/base")
+    v035_scenario("V035 wrong frozen candidate denied", wrong_base=True,
+                  expect_error="unapproved version/base")
+    v035_scenario("V035 unrelated issue branch denied", wrong_head=True,
+                  expect_error="unauthorized preparation branch")
+    v035_scenario("V035 notes rewrite denied", wrong_notes=True,
+                  expect_error="pending bilingual notes")
+    v035_scenario("V035 project VERSION change denied", wrong_cmake=True,
+                  expect_error="VERSION/CMake")
+    v035_scenario("V035 extra RFB product edit denied", extra_file=True,
+                  expect_error="changed-file scope")
+    v035_scenario("V035 missing regression test denied", missing_file=True,
+                  expect_error="changed-file scope")
+    v035_scenario("V035 altered source blob denied", bad_source=True,
+                  expect_error="unreviewed source blob")
+    v035_scenario("V035 altered gate blob denied", bad_governance=True,
+                  expect_error="unreviewed governance blob")
+    v035_scenario("V035 already-tagged version denied", tagged=True,
+                  expect_error="version already tagged")
+
+
+    # #1076 exact note repair: keep the existing self-test identity.
+    v036_path = "docs/releases/v0.3.6.0.md"
+    v036_cmake = b"project(HyRemote VERSION 0.3.6.0)\n"
+
+    def v036_scenario(name, *, wrong_base=False, wrong_branch=False,
+                      bad_old=False, bad_new=False, extra=False,
+                      bad_gate=False, tagged=False, wrong_cmake=False,
+                      missing_marker=False, expect_error=None):
+        nonlocal cases, failures
+        cases += 1
+        files = V035_NUMERIC_GOVERNANCE_FILES | {v036_path}
+        if extra:
+            files = files | {"src/runtime/src/access_instance.cpp"}
+
+        def git_fixture(*args):
+            if args == ("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0"):
+                return b"tagged\n" if tagged else b""
+            if args == ("rev-parse", f"{V036_NOTES_BASE_SHA}:{v036_path}"):
+                return (("0" * 40 if bad_old else V036_NOTES_OLD_BLOB) + "\n").encode("ascii")
+            if args == ("rev-parse", f"HEAD:{v036_path}"):
+                return (("0" * 40 if bad_new else V036_NOTES_NEW_BLOB) + "\n").encode("ascii")
+            if args[:2] == ("diff", "--name-only"):
+                return "\n".join(sorted(files)).encode("utf-8")
+            if args[0] == "show":
+                ref, file_name = args[1].split(":", 1)
+                if file_name in V035_NUMERIC_GOVERNANCE_FILES:
+                    return b"altered" if ref == "HEAD" and bad_gate else b"reviewed"
+            raise AssertionError("unexpected Git query: " + repr(args))
+
+        try:
+            validate_v036_notes(
+                git=git_fixture, version="0.3.6.0", notes_name=v036_path,
+                head_notes="" if missing_marker else CANDIDATE_MARKER,
+                base_cmake=v036_cmake,
+                head_cmake=v036_cmake + b"changed" if wrong_cmake else v036_cmake,
+                actual_base_sha="0" * 40 if wrong_base else V036_NOTES_BASE_SHA,
+                head_ref="feature/789-release-preparation" if wrong_branch else V036_NOTES_HEAD_REF)
+            if expect_error is not None:
+                print(f"FAIL {name}: expected {expect_error}")
+                failures += 1
+            else:
+                print(f"ok: {name}")
+        except SystemExit as error:
+            if expect_error is None or expect_error not in str(error):
+                print(f"FAIL {name}: {error}")
+                failures += 1
+            else:
+                print(f"ok: {name}")
+
+    v036_scenario("V036 exact candidate notes correction accepted")
+    v036_scenario("V036 wrong frozen candidate denied", wrong_base=True, expect_error="unapproved version/base")
+    v036_scenario("V036 wrong branch denied", wrong_branch=True, expect_error="unauthorized branch")
+    v036_scenario("V036 wrong old notes denied", bad_old=True, expect_error="unapproved notes blob")
+    v036_scenario("V036 wrong new notes denied", bad_new=True, expect_error="unapproved notes blob")
+    v036_scenario("V036 extra product edit denied", extra=True, expect_error="changed-file scope")
+    v036_scenario("V036 altered gate denied", bad_gate=True, expect_error="unreviewed gate blob")
+    v036_scenario("V036 tagged version denied", tagged=True, expect_error="version already tagged")
+    v036_scenario("V036 version change denied", wrong_cmake=True, expect_error="VERSION/CMake")
+    v036_scenario("V036 missing candidate marker denied", missing_marker=True, expect_error="missing pending marker")
+
+    # Reuse the existing self-test entry, exercising each exact-correction boundary.
+    for fault, expected_error in (
+        ("none", None), ("version", "version/base"), ("base", "version/base"),
+        ("branch", "branch/notes"), ("notes", "pending notes"),
+        ("cmake", "VERSION/CMake"), ("tag", "already tagged"),
+        ("extra", "changed-file scope"), ("missing", "changed-file scope"),
+        ("blob", "unreviewed maintenance blob"), ("gate", "unreviewed gate blob"),
+    ):
+        cases += 1
+        files = set(V0351_FIXED_BLOBS) | V035_NUMERIC_GOVERNANCE_FILES
+        if fault == "extra":
+            files.add("src/runtime/src/access_instance.cpp")
+        if fault == "missing":
+            files.remove("src/runtime/tests/test_rfb_wire_robustness.cpp")
+
+        def maintenance_git(*args):
+            if args == ("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.1"):
+                return b"tagged" if fault == "tag" else b""
+            if args[:2] == ("diff", "--name-only"):
+                return "\n".join(sorted(files)).encode()
+            if args[0] == "rev-parse" and args[1].startswith("HEAD:"):
+                blob = V0351_FIXED_BLOBS[args[1][5:]]
+                return ("0" * 40 if fault == "blob" else blob).encode()
+            if args[0] == "show":
+                ref, path = args[1].split(":", 1)
+                if path in V035_NUMERIC_GOVERNANCE_FILES:
+                    return b"altered" if ref == "HEAD" and fault == "gate" else b"reviewed"
+            raise AssertionError("unexpected Git query: " + repr(args))
+
+        try:
+            validate_v0351_maintenance(
+                git=maintenance_git, version="0.3.5.0" if fault == "version" else "0.3.5.1",
+                notes_name="docs/releases/v0.3.5.1.md", base_notes=CANDIDATE_MARKER,
+                head_notes="" if fault == "notes" else CANDIDATE_MARKER,
+                base_cmake=b"version", head_cmake=b"changed" if fault == "cmake" else b"version",
+                actual_base_sha="0" * 40 if fault == "base" else V0351_BASE_SHA,
+                head_ref="feature/95-release-preparation" if fault == "branch" else V0351_HEAD_REF)
+            error = None
+        except SystemExit as exc:
+            error = str(exc)
+        if (expected_error is None and error is not None
+                or expected_error is not None and (error is None or expected_error not in error)):
+            print(f"FAIL V0351 {fault}: {error}")
+            failures += 1
+        else:
+            print(f"ok: V0351 {fault}")
+
+
+    # Exact V036 lineage: reuse the existing release-correction self-test.
+    for fault, expected_error in (
+        ("none", None), ("version", "version/base"), ("base", "version/base"),
+        ("branch", "branch/notes"), ("notes", "pending notes"),
+        ("cmake", "VERSION/CMake"), ("tag", "already tagged"),
+        ("old-tag", "maintenance tag identity"), ("ancestry", "missing reviewed ancestry"),
+        ("extra", "changed-file scope"), ("missing", "changed-file scope"),
+        ("blob", "unreviewed lineage blob"), ("gate", "unreviewed gate blob"),
+    ):
+        cases += 1
+        files = set(V036_LINEAGE_BLOBS) | V035_NUMERIC_GOVERNANCE_FILES
+        if fault == "extra":
+            files.add("src/runtime/src/access_instance.cpp")
+        if fault == "missing":
+            files.remove("docs/releases/v0.3.5.1.md")
+
+        def lineage_git(*args):
+            if args == ("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0"):
+                return b"tagged" if fault == "tag" else b""
+            if args == ("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.1^{}"):
+                return (("0" * 40 if fault == "old-tag" else V036_LINEAGE_TAG)
+                        + "\trefs/tags/v0.3.5.1^{}\n").encode()
+            if args[:2] == ("merge-base", "--is-ancestor"):
+                if fault == "ancestry":
+                    raise subprocess.CalledProcessError(1, args)
+                return b""
+            if args[:2] == ("diff", "--name-only"):
+                return "\n".join(sorted(files)).encode()
+            if args[0] == "rev-parse" and args[1].startswith("HEAD:"):
+                return ("0" * 40 if fault == "blob" else V036_LINEAGE_BLOBS[args[1][5:]]).encode()
+            if args[0] == "show":
+                ref, path = args[1].split(":", 1)
+                if path in V035_NUMERIC_GOVERNANCE_FILES:
+                    return b"altered" if ref == "HEAD" and fault == "gate" else b"reviewed"
+            raise AssertionError("unexpected Git query: " + repr(args))
+
+        try:
+            validate_v036_lineage(
+                git=lineage_git, version="0.3.5.1" if fault == "version" else "0.3.6.0",
+                notes_name="docs/releases/v0.3.6.0.md", base_notes=CANDIDATE_MARKER,
+                head_notes="" if fault == "notes" else CANDIDATE_MARKER,
+                base_cmake=b"version", head_cmake=b"changed" if fault == "cmake" else b"version",
+                actual_base_sha="0" * 40 if fault == "base" else V036_LINEAGE_BASE,
+                head_ref="feature/1086-release-preparation" if fault == "branch" else V036_NOTES_HEAD_REF)
+            error = None
+        except SystemExit as exc:
+            error = str(exc)
+        if (expected_error is None and error is not None
+                or expected_error is not None and (error is None or expected_error not in error)):
+            print(f"FAIL V036 lineage {fault}: {error}")
+            failures += 1
+        else:
+            print(f"ok: V036 lineage {fault}")
+
+    v036_h01b_failures, v036_h01b_cases = _test_v036_h_t01_b_validator()
+    failures += v036_h01b_failures
+    cases += v036_h01b_cases
+
+    v0352_failures, v0352_cases = _test_v0352_maintenance_bootstrap()
+    failures += v0352_failures
+    cases += v0352_cases
+
+    v0352_update_failures, v0352_update_cases = _test_v0352_maintenance_update()
+    failures += v0352_update_failures
+    cases += v0352_update_cases
+
+    candidate_ref_failures, candidate_ref_cases = _test_v0352_maintenance_candidate_ref()
+    failures += candidate_ref_failures
+    cases += candidate_ref_cases
+
+    workflow_failures, workflow_cases = _test_v036_h_t01_b_workflow_binding()
+    failures += workflow_failures
+    cases += workflow_cases
+
+    v0352_workflow_failures, v0352_workflow_cases = _test_v0352_maintenance_update_workflow_binding()
+    failures += v0352_workflow_failures
+    cases += v0352_workflow_cases
+
+    if failures:
+        print(f"release-correction self test: {failures} of {cases} case(s) failed")
+        return 1
+    print(f"release-correction self test: PASS ({cases} cases)")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if "--self-test" in argv:
+        return self_test()
+
+    head = os.environ.get("HEAD_REF", "")
+    base = os.environ.get("BASE_REF", "")
+    branch = re.fullmatch(r"release/v([0-9]+(?:\.[0-9]+){3})", base)
+    if not branch or not re.fullmatch(r"feature/[0-9]+-release-preparation", head):
+        raise SystemExit("only issue-linked feature/<issue>-release-preparation may target an exact release branch")
+    version = branch.group(1)
+    notes_name = f"docs/releases/v{version}.md"
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(("git", *args))
+
+    base_tree = f"refs/remotes/origin/{base}"
+    base_notes = git("show", f"{base_tree}:{notes_name}").decode("utf-8")
+    head_notes = git("show", f"HEAD:{notes_name}").decode("utf-8")
+    head_cmake = git("show", "HEAD:CMakeLists.txt")
+
+    stage = validate(git=git, version=version, notes_name=notes_name, base_notes=base_notes,
+                     head_notes=head_notes, head_cmake=head_cmake)
+    changed = set(git("diff", "--name-only", base_tree, "HEAD").decode("utf-8").splitlines())
+    print(f"protected release preparation gate PASS: {head} -> {base} phase={stage} "
+          f"scope={sorted(changed)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+ in branch),
         ("dispatches the exact base/head validator",
          "from release_correction import validate_v0352_maintenance_update" in workflow
          and "actual_base == V0352_UPDATE_BASE_SHA" in workflow
