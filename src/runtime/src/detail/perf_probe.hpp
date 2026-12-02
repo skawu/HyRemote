@@ -43,7 +43,7 @@ enum class Stage : std::size_t {
     QuickCopy,
     QuickGlRenderCallback,    // Qt scenegraph callback CPU+wall cost
     QuickGlGpuMapCopy,        // GL fence-ready map and raw GPU->CPU memcpy
-    QuickGlCpuRepack,         // pool worker row normalization
+    QuickGlCpuRepack,         // CPU row normalization (GL retire worker or pool worker)
     QuickGlExplicitRender,    // count: source-forced Qt update (not real frames)
     QuickGlRetirementRender,  // count: extra frame to retire a GL fence
     QuickGlGpuSubmit,         // count: GL PBO readback submissions
