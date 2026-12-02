@@ -722,7 +722,7 @@ def validate_v0352_maintenance_update_from_legacy_workflow(
 def validate_v0352_maintenance_update(*, git, version, notes_name, base_notes,
                                       head_notes, base_cmake, head_cmake,
                                       actual_base_sha, head_ref,
-                                      governance_ref=DEVELOP_REF, candidate_ref=candidate_ref):
+                                      governance_ref=DEVELOP_REF, candidate_ref="HEAD"):
     """Admit one exact #790 trim-removal correction plus reviewed gate files."""
     if version != "0.3.5.2" or actual_base_sha != V0352_UPDATE_BASE_SHA:
         raise SystemExit("V0352 maintenance update denied: version/base")
