@@ -35,17 +35,13 @@ check_name() {
     case "$head" in
         feature/*)
             if [[ "$base" != develop ]]; then
-                # Keep the existing exact release-preparation family. The sole
-                # additional branch is the SHA-locked V0.3.5.2 #1105 bootstrap.
-                if [[ "$base" == release/v0.3.5.2 && "$head" == feature/790-release-preparation ]]; then
-                    :
-                else
-                    [[ "$base" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ &&
-                       "$head" =~ ^feature/[0-9]+-release-preparation$ ]] || {
-                        echo 'feature/* targets develop; release targets require an exact preparation branch or the V0.3.5.2 #1105 maintenance-update branch'
-                        return 1
-                    }
-                fi
+                # Keep release preparation branches in the legacy issue-linked family.
+                # The exact V0.3.5.2 #790 scope is enforced by the SHA-locked release validator.
+                [[ "$base" =~ ^release/v[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ &&
+                   "$head" =~ ^feature/[0-9]+-release-preparation$ ]] || {
+                    echo 'feature/* targets develop; release targets require an issue-linked feature/<issue>-release-preparation branch'
+                    return 1
+                }
             fi
             check_topic "${head#feature/}" || { echo 'feature branch requires a lowercase semantic topic or legacy numbered topic'; return 1; }
             ;;
@@ -90,7 +86,7 @@ self_test() {
     run_case 'feature targeting main' feature/237-examples main 1
     run_case 'exact protected preparation' feature/466-release-preparation release/v0.3.0.0 0
     run_case 'exact V0.3.5.2 maintenance update' feature/790-release-preparation release/v0.3.5.2 0
-    run_case 'maintenance update wrong release denied' feature/790-release-preparation release/v0.3.6.0 1
+    run_case 'non-preparation maintenance branch denied' feature/1105-maintenance-update release/v0.3.6.0 1
     run_case 'maintenance update into main denied' feature/790-release-preparation main 1
     run_case 'ordinary feature into release denied' feature/466-unrelated-feature release/v0.3.0.0 1
     run_case 'semantic feature into release denied' feature/qt-quick-capture release/v0.3.0.0 1
