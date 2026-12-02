@@ -43,6 +43,7 @@ struct QuickGlPboSessionSelfTest {
     bool ran = false;
     bool ok = false;
     bool pixelsOk = false;
+    bool rowOrderOk = false; // asymmetric top/bottom true-GL oracle
     bool zeroViewerNoReadback = false;
     unsigned buffersCreated = 0;  // glGenBuffers calls
     unsigned bufferDataCalls = 0; // glBufferData calls

@@ -175,6 +175,8 @@ struct GlRetireJob {
 
 struct GlRetireResult {
     GlRetireJob job;
+    // Owned RGBA rows in top-down order. GL readPixels writes bottom-up, so
+    // the retire worker normalizes row order inside the mapped PBO window.
     std::shared_ptr<std::byte> pixels; // null on failure
     const char *failure = nullptr;
 };
@@ -389,8 +391,20 @@ private:
                 }
                 if (!owned)
                     mapFailure = "GL PBO CPU frame allocation failed";
-                else
-                    std::memcpy(owned.get(), mapped, bytes);
+                else {
+                    // #1152 review: read each GPU bottom-up row once and write
+                    // it straight into its top-down CPU destination. This
+                    // removes the later in-place row-swap scratch/2x copies;
+                    // the mapped pointer never outlives this scope.
+                    HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
+                    const std::size_t rowBytes =
+                        static_cast<std::size_t>(readbackWidth) * 4u;
+                    for (std::size_t y = 0; y < readbackHeight; ++y) {
+                        std::memcpy(owned.get()
+                                        + (readbackHeight - y - 1u) * rowBytes,
+                                    mapped + y * rowBytes, rowBytes);
+                    }
+                }
                 if (!gl->glUnmapBuffer(kPackTarget) && mapFailure == nullptr)
                     mapFailure = "GL PBO unmap failed";
             }
@@ -1253,13 +1267,13 @@ private:
         int width, int height, float dpr,
         hyremote::TimePoint renderTime)
     {
-        // Pool worker only: the PBO is unmapped and the bytes are CPU-owned.
-        // Neither Qt's render thread nor the GUI thread flips the image rows.
-        HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
+        // Pool worker only: GlRetireResult pixels are already top-down. The
+        // row normalization work is attributed to the retire worker scope;
+        // this path only adopts the owned CPU buffer without another flip.
         const auto stride = static_cast<std::size_t>(width) * 4u;
         const auto storage = raw ? adoptReadbackFrameStorage(
             raw, stride * static_cast<std::size_t>(height), stride, stride,
-            static_cast<std::size_t>(height), ReadbackRowOrder::BottomUp)
+            static_cast<std::size_t>(height), ReadbackRowOrder::TopDown)
             : std::shared_ptr<const hyremote::FrameStorage>{};
 
         std::vector<hyremote::CaptureRequest> requests;
@@ -1435,10 +1449,11 @@ private:
             if (beforeCpuAdoption)
                 beforeCpuAdoption(s);
 #if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
-            // #967: the worker fence has retired and the PBO is mapped; the
-            // CPU row-normalization has not started yet. Emitted on the GL
-            // worker thread with the same steady_clock domain as the GUI and
-            // render-thread records.
+            // #967: the worker fence retired and owned top-down pixels now
+            // exist; row normalization has moved into the same GL retire
+            // worker and is attributed there, not to finishCpuConversion.
+            // Emitted on the GL worker thread with the same steady_clock
+            // domain as the GUI and render-thread records.
             {
                 std::lock_guard<std::mutex> guard(s->mutex);
                 for (const auto &request : s->converting)
@@ -1773,7 +1788,7 @@ public:
             GlRetireJob job;
             job.generation = s->generation;
             job.width = 1;
-            job.height = 1;
+            job.height = 1; // 1x1 is row-order neutral and already top-down
             job.dpr = 1;
             job.renderTime = now;
             auto pixels = std::shared_ptr<std::byte>(
@@ -2375,6 +2390,60 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
             && std::abs(int(p[2]) - b) <= 8
             && p[3] >= 240;
     };
+    const auto pixelAtRowIs = [](const GlRetireResult &res, int row,
+                                 int r, int g, int b) {
+        if (!res.pixels || res.job.width <= 0 || row < 0
+            || row >= res.job.height)
+            return false;
+        const auto *p = reinterpret_cast<const unsigned char *>(res.pixels.get())
+            + static_cast<std::size_t>(row) * static_cast<std::size_t>(res.job.width) * 4u;
+        return std::abs(int(p[0]) - r) <= 8
+            && std::abs(int(p[1]) - g) <= 8
+            && std::abs(int(p[2]) - b) <= 8
+            && p[3] >= 240;
+    };
+
+    const auto submitRowOrder = [&](Gen &g, GlRetireWorker *worker,
+                                    Capture *capture) -> bool {
+        g.gl->glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
+        g.gl->glBindBuffer(kPackTarget, g.pbo);
+        g.gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        g.gl->glPixelStorei(kPackRowLength, 0);
+        g.gl->glPixelStorei(kPackSkipRows, 0);
+        g.gl->glPixelStorei(kPackSkipPixels, 0);
+        // GL framebuffer origin is bottom-left: red bottom, green top.
+        g.gl->glClearColor(1.f, 0.f, 0.f, 1.f);
+        g.gl->glClear(GL_COLOR_BUFFER_BIT);
+        g.gl->glEnable(GL_SCISSOR_TEST);
+        g.gl->glScissor(0, kH / 2, kW, kH - kH / 2);
+        g.gl->glClearColor(0.f, 1.f, 0.f, 1.f);
+        g.gl->glClear(GL_COLOR_BUFFER_BIT);
+        g.gl->glDisable(GL_SCISSOR_TEST);
+        g.gl->glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        GLsync fence = g.gl->glFenceSync(kFenceGpu, 0);
+        g.gl->glFlush();
+        if (!fence)
+            return false;
+        {
+            std::lock_guard<std::mutex> lock(capture->mutex);
+            capture->done = false;
+            capture->result = GlRetireResult{};
+            GlRetireJob job;
+            job.pbo = g.pbo;
+            job.fence = fence;
+            job.width = kW;
+            job.height = kH;
+            job.dpr = 1.f;
+            job.renderTime = hyremote::Clock::now();
+            job.generation = 1;
+            worker->enqueue(std::move(job));
+        }
+        std::unique_lock<std::mutex> lock(capture->mutex);
+        if (!capture->cv.wait_for(lock, std::chrono::seconds(5),
+                                  [&] { return capture->done; }))
+            return false;
+        return capture->result.pixels != nullptr;
+    };
 
     const auto makeWorker = [&](Gen &g, Capture *capture) -> GlRetireWorker * {
         auto *shared = new QOpenGLContext;
@@ -2420,6 +2489,13 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
             && pixelIs(capture1->result, 0, 255, 0);
         out.pixelsOk = out.pixelsOk && ok;
     }
+    if (ok && worker1) {
+        ok = submitRowOrder(gen1, worker1, capture1)
+            && pixelAtRowIs(capture1->result, 0, 0, 255, 0)
+            && pixelAtRowIs(capture1->result, kH - 1, 255, 0, 0);
+        out.rowOrderOk = ok;
+        out.pixelsOk = out.pixelsOk && ok;
+    }
     if (worker1) {
         std::unique_lock<std::mutex> lock(capture1->mutex);
         capture1->done = false;
@@ -2463,7 +2539,8 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
     out.workersCreated = g_quickGlPboWorkersCreated.load();
     out.workersRetired = g_quickGlPboWorkersRetired.load();
     out.invalidations = g_quickGlPboInvalidations.load();
-    out.ok = ok && ok2 && out.ran && out.pixelsOk && out.zeroViewerNoReadback
+    out.ok = ok && ok2 && out.ran && out.pixelsOk && out.rowOrderOk
+        && out.zeroViewerNoReadback
         && out.buffersCreated == 2 && out.bufferDataCalls == 2 && out.reuses == 1
         && out.workersCreated == 2 && out.workersRetired == 2
         && out.invalidations == 1;
