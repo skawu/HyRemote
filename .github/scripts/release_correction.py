@@ -1388,7 +1388,7 @@ def _test_v0352_maintenance_update_workflow_binding() -> tuple[int, int]:
          and "git checkout --detach" in workflow),
         ("admits only the exact V0.3.5.2 maintenance branch",
          'version == "0.3.5.2" and head == "feature/790-release-preparation"' in workflow
-         and '"$head" =~ ^feature/[0-9]+-release-preparation
+         and "feature/[0-9]+-release-preparation" in branch),
         ("supports the legacy base workflow validate() dispatch and merge-parent resolution",
          "validate_v0352_maintenance_update_from_legacy_workflow(" in source
          and "_v0352_maintenance_candidate_ref(git, actual_base_sha)" in source
