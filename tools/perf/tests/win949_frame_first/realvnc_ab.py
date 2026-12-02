@@ -504,15 +504,21 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     if sampler_stuck:
         raise RuntimeError(f"{label}: CPU/screen sampler survived segment cleanup")
 
-    route_lines = [line for line in reader.lines
-                   if line.startswith("HYREMOTE_QUICK_CAPTURE=")
-                   or line.startswith("HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=")
-                   or line.startswith("HYREMOTE_QUICK_NATIVE_START_FALLBACK=")
-                   or line.startswith("HYREMOTE_QUICK_ACCEPTED_FRAME=")]
+    route_transition_lines = [line for line in reader.lines
+                              if line.startswith("HYREMOTE_QUICK_CAPTURE=")
+                              or line.startswith("HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=")
+                              or line.startswith("HYREMOTE_QUICK_NATIVE_START_FALLBACK=")
+                              or line.startswith("HYREMOTE_QUICK_NATIVE_FALLBACK_REASON=")]
+    accepted_frame_lines = [line for line in reader.lines
+                            if line.startswith("HYREMOTE_QUICK_ACCEPTED_FRAME=")]
     res = {"label": label, "viewers": viewers, "seconds": seconds,
            "backend": args.backend,
            "requested_capture_backend": ("public" if label.startswith("A") else "native"),
-           "effective_route_lines": route_lines[-12:],
+           "route_transition_lines": route_transition_lines,
+           "accepted_frame_counts": {
+               "NATIVE": sum(line.endswith("=NATIVE") for line in accepted_frame_lines),
+               "PUBLIC": sum(line.endswith("=PUBLIC") for line in accepted_frame_lines),
+           },
            "cpu_one_core_pct_avg": round(statistics.mean(
                [s["cpu_one_core_pct"] for s in samples]) if samples else 0.0, 2),
            "cpu_one_core_pct_p95": (round(sorted(s["cpu_one_core_pct"] for s in samples)[
