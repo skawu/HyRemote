@@ -2220,6 +2220,7 @@ void testQuickGlPboSessionReuseAndInvalidationRecovery(bool requireGl)
         return;
     }
     CHECK(result.pixelsOk);
+    CHECK(result.rowOrderOk);
     CHECK(result.zeroViewerNoReadback);
     CHECK(result.buffersCreated == 2);
     CHECK(result.bufferDataCalls == 2);

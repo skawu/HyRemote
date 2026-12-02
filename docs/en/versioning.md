@@ -158,6 +158,7 @@ This roadmap correction does not reopen retired V0.3.1/V0.3.2 slots, imply Qt6.5
 | V0.3.5.0 | Host config/state paths and server-side static text watermark #591/#589 | **Released** (November 24, 2026) |
 | V0.3.6.0 | HyRemoteTool SDK development and diagnostics workbench S1: static SDK/Qt Kit inspection, four-route guidance, read-only protocol/frame diagnostics, redacted report and local language #581–#586/#590 | Registered; #581 implementation complete, #586 new-scope acceptance open |
 | V0.3.7.0 | Real user Qt app + HyRemote Docker deployment #592 | Conditional plan; actual container required |
+| Independent V0.3.x Feature (version pending) | Optional protocol-neutral SDK extension interface; standalone SDK and standard RFB preserved | Pre-RC ordering approved; exact version, implementation and release authorization pending |
 | V0.4.0.0 | Qualification-only RC, **not development of missing features** | Inactive conditional RC |
 | V1.0.0.0 | Windows first GA qualified Qt5.15/Qt6.8 support contract | Not released |
 | V1.0.1.0 / V1.0.2.0 | Independently qualify Qt6.5 / Qt6.12 post-GA #605 | Planned, not activated |
