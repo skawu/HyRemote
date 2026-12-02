@@ -25,13 +25,15 @@ user would install.
 
 Usage (from the repo root):
   python tools/perf/tests/win949_frame_first/realvnc_ab.py \
-    --dist-a tmp/taskA-8105f1a/dist-A --dist-b tmp/taskA-8105f1a/dist-B \
-    --fixture-exe tmp/win967-a8b/fixture-build/win949-frame-fixture.exe \
+    --dist-a <dist-A> --dist-b <dist-B> \
+    --fixture-exe <win949-frame-fixture.exe> \
     --qt-prefix C:/Qt/6.8.3/msvc2022_64 \
     --vncviewer "C:/Program Files/RealVNC/VNC Viewer/vncviewer.exe" \
-    --outdir tmp/taskA-8105f1a/ab-realvnc
+    --outdir <outdir> --source-sha <exact-40-hex-source-sha>
 
-Outputs `result.json` plus per-segment probe JSONL and host logs.
+`--source-sha` must appear in both distribution manifests; the summary is
+bound to that exact SHA instead of historical task identities. Outputs
+`result.json` plus per-segment probe JSONL and host logs.
 """
 
 from __future__ import annotations
@@ -51,6 +53,8 @@ from pathlib import Path
 import numpy as np
 import psutil
 from PIL import ImageGrab
+
+SPAWNED_PROCESSES = []
 
 # Must match kMarkerPalette in app/fixture_scene.hpp.
 MARK_PALETTE = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0),
@@ -397,7 +401,15 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     # This is a package-internal path, not a developer-SDK fallback.
     env["QML_IMPORT_PATH"] = str(active / "qml")
     env["QML2_IMPORT_PATH"] = str(active / "qml")
-    env["QSG_RHI_BACKEND"] = "opengl"
+    env["QSG_RHI_BACKEND"] = args.backend
+    for name in ("HYREMOTE_QUICK_CAPTURE_BACKEND",
+                 "HYREMOTE_QUICK_DISABLE_NATIVE_CAPTURE",
+                 "HYREMOTE_QUICK_DISABLE_GL_PBO",
+                 "HYREMOTE_QUICK_DISABLE_D3D11"):
+        env.pop(name, None)
+    if label.startswith("A"):
+        env["HYREMOTE_QUICK_CAPTURE_BACKEND"] = "public"
+    env["HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF"] = "1"
     env["QT_LOGGING_RULES"] = "qt.qpa.*=false"
     env["QT_FORCE_STDERR_LOGGING"] = "1"
     env["QT_LOGGING_TO_CONSOLE"] = "1"
@@ -418,6 +430,7 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     proc = subprocess.Popen([str(installed_fixture)] + fixture_args, cwd=str(active),
                             env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace")
+    SPAWNED_PROCESSES.append(proc)
     reader = StdoutReader(proc)
     wait_ready(proc, reader)
     wait_rfb(port)
@@ -434,7 +447,9 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
         for i in range(viewers):
             if i:
                 time.sleep(1.5)
-            vnc_procs.append(subprocess.Popen([args.vncviewer, f"127.0.0.1::{port}"]))
+            viewer = subprocess.Popen([args.vncviewer, f"127.0.0.1::{port}"])
+            SPAWNED_PROCESSES.append(viewer)
+            vnc_procs.append(viewer)
         time.sleep(2.5)
         dismissed = dismiss_encryption_dialog({p.pid for p in vnc_procs})
         if dismissed:
@@ -489,7 +504,15 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     if sampler_stuck:
         raise RuntimeError(f"{label}: CPU/screen sampler survived segment cleanup")
 
+    route_lines = [line for line in reader.lines
+                   if line.startswith("HYREMOTE_QUICK_CAPTURE=")
+                   or line.startswith("HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=")
+                   or line.startswith("HYREMOTE_QUICK_NATIVE_START_FALLBACK=")
+                   or line.startswith("HYREMOTE_QUICK_ACCEPTED_FRAME=")]
     res = {"label": label, "viewers": viewers, "seconds": seconds,
+           "backend": args.backend,
+           "requested_capture_backend": ("public" if label.startswith("A") else "native"),
+           "effective_route_lines": route_lines[-12:],
            "cpu_one_core_pct_avg": round(statistics.mean(
                [s["cpu_one_core_pct"] for s in samples]) if samples else 0.0, 2),
            "cpu_one_core_pct_p95": (round(sorted(s["cpu_one_core_pct"] for s in samples)[
@@ -523,8 +546,11 @@ def main():
     ap.add_argument("--qt-prefix", default="C:/Qt/6.8.3/msvc2022_64")
     ap.add_argument("--vncviewer", required=True)
     ap.add_argument("--outdir", required=True)
+    ap.add_argument("--source-sha", required=True,
+                    help="exact source SHA bound to both dist manifests")
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--scenario", default="motion")
+    ap.add_argument("--backend", choices=("opengl", "d3d11"), default="opengl")
     # 880x540 keeps the RealVNC Viewer window at a 1:1 pixel display on this
     # desktop (no resampling, so palette colours survive exactly) while still
     # exercising a full-page repaint every tick. The real user page (#567) is
@@ -550,13 +576,21 @@ def main():
     results = []
     partial = outdir / "partial-results.jsonl"
     if args.gate_scope == "one-viewer":
-        plan = [("A-1v", "A", 1, 20), ("B-1v", "B", 1, 20)]
+        plan = [("A1-1v", "A", 1, 20), ("B-1v", "B", 1, 20),
+                ("A2-1v", "A", 1, 20)]
     else:
         plan = [("A-0v", "A", 0, 10), ("A-1v", "A", 1, 20),
                 ("A-2v", "A", 2, 14), ("B-0v", "B", 0, 10),
                 ("B-1v", "B", 1, 20), ("B-2v", "B", 2, 14),
                 ("A-rollback-1v", "A", 1, 12)]
     dists = {"A": Path(args.dist_a), "B": Path(args.dist_b)}
+    for name, dist in dists.items():
+        manifest = dist / "HYREMOTE-MANIFEST.txt"
+        if not manifest.is_file():
+            raise RuntimeError(f"dist-{name} has no HYREMOTE-MANIFEST.txt")
+        if f"SOURCE_SHA={args.source_sha}" not in manifest.read_text(
+                encoding="utf-8", errors="replace"):
+            raise RuntimeError(f"dist-{name} is not bound to {args.source_sha}")
     # Each arm transition, INCLUDING rollback A, is a fresh installation.
     # Reusing the first A directory would only prove a cached old install can
     # still start; it would not exercise the actual rollback operation.
@@ -577,13 +611,18 @@ def main():
             with partial.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(r) + "\n")
     finally:
-        subprocess.run(["taskkill", "/IM", "vncviewer.exe", "/F"],
-                       capture_output=True)
-        subprocess.run(["taskkill", "/IM", "win949-frame-fixture.exe", "/F"],
-                       capture_output=True)
+        for proc in reversed(SPAWNED_PROCESSES):
+            if proc.poll() is not None:
+                continue
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
-    summary = {"source_sha_b": "8105f1a0067865672747e2b3d5728bb87b98e063",
-               "source_sha_a": "b0680d5d",
+    summary = {"source_sha_b": args.source_sha,
+               "source_sha_a": args.source_sha,
+               "backend": args.backend,
                "scenario": args.scenario, "size": args.size,
                "phase_ms": args.phase_ms, "vnc": args.vncviewer,
                "segments": results}
