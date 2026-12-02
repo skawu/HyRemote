@@ -82,7 +82,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 
 > **本节是本文件最优先的「已知用户成果 → 确切版本 → 本地 Owner 任务」分配。** 老 Issue 中的「no exact version」仅保留历史审计作用，遇到冲突以本节为准。以后版本允许调整，但必须由 #594 的新决议与受审 PR 明确写出“原目标→新目标、原因、依赖/里程碑影响和生效 SHA”，不能靠本地负责人猜，也不能默默把功能搬到 V0.4。**规划编号不等于激活 release train / 可发布 tag**；机器 selector 只负责已激活的确切版本。已合并的机读准入 PR #655 已登记 V0.3.4.0；以下更远的编号均为「计划目标，未激活」，不得直接执行发布选择器。
 >
-> **排程优先级：** 已发缺陷/安全修复可独立维护 → V0.3.4 Qt 主线 → V0.3.5 宿主配置/文字水印 → V0.3.6 Tool S1 → V0.3.7 Docker 条件性交付 → V0.4 RC → V1 GA → GA 后独立 Feature。若条件性产品功能没有真实环境可验收，必须在 RC 冻结前通过审查将其保留为未发行计划或重新安排具体 GA 后版本，不能伪造通过，也不能以它阻塞已承诺的 Windows GA 支持范围。
+> **排程优先级：** 已发缺陷/安全修复可独立维护 → V0.3.4 Qt 主线 → V0.3.5 宿主配置/文字水印 → V0.3.6 Tool S1 → V0.3.7 Docker 条件性交付 → 独立 SDK 扩展 Feature（编号待审） → V0.4 RC → V1 GA → GA 后独立 Feature。若条件性产品功能没有真实环境可验收，必须在 RC 冻结前通过审查将其保留为未发行计划或重新安排具体 GA 后版本，不能伪造通过，也不能以它阻塞已承诺的 Windows GA 支持范围。
 
 ### A. 版本总表：从已发布版本到 GA
 
@@ -95,6 +95,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 | **V0.3.5.2** | **客户维护**：从 V0.3.5.1 纳入经证据确认的最小 CPU、画面刷新、内存/资源修复，不新增产品能力 | **#1105 候选冻结；#790 优先、#567 归因后收口、#789 仅按证据残余**；沿用 #609/#95/#1008 与现有精确候选门禁 | **ACTIVATED / UNRELEASED**；未解决项保持 OPEN，不表示缺陷已解决，不新增平台承诺 |
 | **V0.3.6.0** | **HyRemoteTool SDK 开发与诊断工作台 S1**：本地 SDK/Qt Kit 静态核对、四接入准确最小指导、显式协议/帧验证、基础诊断/脱敏报告、本机语言；存量 RFB 兼容入口不扩展 | **#579 B 产品设计、#581 研发导航及静态核对/指导、#582/#583/#584 存量兼容安全回归、#585 基础诊断、#590 语言、#586 同 SHA 实装研发任务验收**；既有兼容、安全、部署、候选门禁继续 | **已登记 train 的范围修订；旧候选 HOLD**；#587/#588 仍为后续深化计划 |
 | **V0.3.7.0** | **用户 Qt 应用与 HyRemote 的真实 Docker 联合部署**：Qt 应用、插件、RFB、挂载 config/state/secret、非 root、重建保持配置 | **#592，依赖 #591/#589**；必须真实 Dockerfile/Compose、Qt App container、RFB Viewer、restart/recreate 与权限测试；没有 Linux/Docker 实验事实只能 NOT_RUN | **PLANNED / CONDITIONAL**；非 Windows 首 GA mandatory；若缺真实环境，RC 冻结前需显式作出保留/移版决定，**不得因其未实现直接进入 V0.4 开发 Docker 功能** |
+| **独立 V0.3.x Feature（编号待审）** | **可选、协议中立的 SDK 扩展接口**：稳定版本化接口、受控装配、共享 Runtime 的资源和生命周期契约；不依赖扩展也可独立构建、安装并标准 RFB 访问 | #594；在客户维护及 Tool 的实际范围、依赖和资格明确后审定具体编号；复用已有 Core/Runtime、保持四入口和公开 ABI，验证独立 SDK 消费、未装扩展时标准 RFB 与安全边界 | **RC 前独立排程已批准（2026-12-02）；编号、范围资格及实施授权待审**；不激活 train，不占用维护、Tool、Docker 或 RC 版次 |
 | **V0.4.0.0** | **Release Candidate 资格验证，不是功能开发** | **#235/#343/#57/#370/#602/#269**；只冻结并证明已在 V0.3 家族实现的 Windows Qt5.15/6.8 真实适用单元和已交付 Tool/Host 功能，真实 Viewer、安装/安全/性能/回滚、CI、P1/P2；不承诺未实测 Docker/Linux | **CONDITIONAL_RC / NOT_ACTIVE**，`active:false` 保持；缺实现即退回相应 V0.3.x，不准由本地 Owner 以 V0.4 做功能开发 |
 | **V1.0.0.0** | **Windows 第一版 GA / 长期 SDK 和支持合同** | **#33/#95/#57**；只提升已认证的 RC 支持矩阵；公开 API、二语安装/安全限制、Qt Kit/ABI/维护窗口与制品 SHA；#602 已完成 V1 继承 26 项 machine mandatory 对账，V1 只保留 11 条可关闭 Windows GA 门禁（台账见 [GA 范围对账](v1-ga-scope-reconciliation-2026-10-28.md)） | **GA_PLANNED / NOT_RELEASED**；Qt6.5/6.12、Linux/ARM64 非首版 GA 门禁 |
 
@@ -145,7 +146,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 
 **四种对等接入方式：** Embedded C++ API、Declarative QML API、Generic Plugin、Transparent QPA Proxy。它们共享一套 Core/Shared Runtime；Widgets 与 Qt Quick 是 UI 目标，不是新增 Runtime。Qt5.15/Qt6.8 的实际合格单元逐个按 Windows Qt Kit/CPU/编译器/Qt patch、C++/QML/Generic/QPA 路线、Widgets/Quick、安装消费者、RFB Viewer 和 QPA exact Private ABI 判断，不承诺未经实测的所有组合。
 
-**GA 前产品交付主线**：V0.3.4.0、V0.3.5.0、V0.3.5.1 已发布 → V0.3.5.2 客户维护 train（已激活，未发布）→ V0.3.6.0 Tool S1（已登记）→ V0.3.7.0 条件 Docker → V0.4 RC 资格冻结 → V1 GA；GA 后既定 Feature 不变。现场维护根据真实反馈另行分流。
+**GA 前产品交付主线**：V0.3.4.0、V0.3.5.0、V0.3.5.1 已发布 → V0.3.5.2 客户维护 train（已激活，未发布）→ V0.3.6.0 Tool S1（已登记）→ V0.3.7.0 条件 Docker → 独立 SDK 扩展 Feature（编号待审） → V0.4 RC 资格冻结 → V1 GA；GA 后既定 Feature 不变。现场维护根据真实反馈另行分流。
 
 ## 二、版本与功能完整分配
 
