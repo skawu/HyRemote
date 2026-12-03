@@ -29,6 +29,7 @@ bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expect
 {
     if (GetModuleHandleW(L"HyRemoteRemoteAccess.dll"))
         return false;
+    std::cerr << "SDK_DLL_STAGE=LOAD" << std::endl;
     const HMODULE runtime = LoadLibraryExW(dllPath, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!runtime)
         return false;
@@ -49,6 +50,7 @@ bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expect
     reservation.close();
     window.setColor(expected);
     window.update();
+    std::cerr << "SDK_DLL_STAGE=START" << std::endl;
     void *instance = start(&window, port);
     if (!instance)
         return false;
@@ -60,6 +62,7 @@ bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expect
     bool sampled = false;
     const auto initialNativeFrames = nativeFrames.load();
     const auto initialPublicFrames = publicFrames.load();
+    std::cerr << "SDK_DLL_STAGE=SAMPLE" << std::endl;
     if (viewer.connectAndHandshake()) {
         for (int i = 0; i < 6 && viewer.requestFramebuffer(1500); ++i) {
             const auto &image = viewer.image();
@@ -71,11 +74,15 @@ bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expect
         }
     }
     frames.stop();
+    std::cerr << "SDK_DLL_STAGE=STOP sampled=" << sampled << std::endl;
     const bool stopped = stop(instance);
+    std::cerr << "SDK_DLL_STAGE=STOPPED result=" << stopped << std::endl;
     const bool drained = d3d11 || resources() == 2;
     // Deliberately unload before spinning the GUI queue. If Runtime queued
     // work survived stop, dispatch and another real render must expose it.
+    std::cerr << "SDK_DLL_STAGE=UNLOAD drained=" << drained << std::endl;
     const bool unloaded = FreeLibrary(runtime) && !GetModuleHandleW(L"HyRemoteRemoteAccess.dll");
+    std::cerr << "SDK_DLL_STAGE=POST_UNLOAD_RENDER unmapped=" << unloaded << std::endl;
     window.update();
     pumpEvents(250);
     std::cerr << "SDK_DLL sampled=" << sampled << " stopped=" << stopped
