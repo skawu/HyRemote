@@ -725,7 +725,8 @@ std::unique_ptr<hyremote::Transport> startTransport(
     HyRemote::detail::RfbFrameDecorator frameDecorator = {},
     std::function<void(bool)> frameChangeObserver = {},
     std::function<void(bool, bool)> frameBackpressureObserver = {},
-    std::function<void()> frameFullRefreshObserver = {})
+    std::function<void()> frameFullRefreshObserver = {},
+    HyRemote::detail::RfbUpdateWrittenObserver frameUpdateWrittenObserver = {})
 {
     HyRemote::detail::RfbSecurityConfig security;
     security.cursorProvider = std::move(cursorProvider);
@@ -733,6 +734,7 @@ std::unique_ptr<hyremote::Transport> startTransport(
     security.frameChangeObserver = std::move(frameChangeObserver);
     security.frameBackpressureObserver = std::move(frameBackpressureObserver);
     security.frameFullRefreshObserver = std::move(frameFullRefreshObserver);
+    security.frameUpdateWrittenObserver = std::move(frameUpdateWrittenObserver);
     auto transport = HyRemote::detail::createRfbTransport(QHostAddress::LocalHost, port,
                                                           std::move(security));
     if (!transport)
@@ -4734,6 +4736,9 @@ void testLargeDamageSettleDeadlineIsPerViewer()
         }
     } restoreSettle{settleEnv, previousSettle, hadSettle};
     qputenv(settleEnv.constData(), "200");
+    // The synthetic continuous request must hold at the actual send boundary;
+    // explicit requests and expired deadlines stay immediate.
+    CHECK(HyRemote::detail::runRfbSettleBoundaryRegression());
 
     const quint16 port = freePort();
     CHECK(port != 0);
@@ -4742,11 +4747,24 @@ void testLargeDamageSettleDeadlineIsPerViewer()
 
     Recorder recorder;
     std::atomic<int> changedFrames{0};
+    struct WriteRecord {
+        std::uint64_t viewer = 0;
+        std::uint64_t seq = 0;
+        std::chrono::steady_clock::time_point at{};
+    };
+    std::mutex writeMutex;
+    std::vector<WriteRecord> writes;
     auto transport = startTransport(
         port, recorder, makeFrame(width, height, 0x101010U), {}, {},
         [&](bool changed) {
             if (changed)
                 ++changedFrames;
+        },
+        {}, {},
+        [&](std::uint64_t viewer, std::uint64_t, std::uint64_t seq,
+            std::chrono::steady_clock::time_point at) {
+            std::lock_guard<std::mutex> lock(writeMutex);
+            writes.push_back(WriteRecord{viewer, seq, at});
         });
     CHECK(transport != nullptr);
     if (!transport)
@@ -4804,28 +4822,65 @@ void testLargeDamageSettleDeadlineIsPerViewer()
     CHECK(readFramebufferUpdate(lateViewer, lateFrame, lateRects));
     CHECK(sendContinuousUpdates(lateViewer, true, 0, 0, width, height));
 
+    // Measure the real server write identities: a client-side baseline after
+    // parsing the first FBU is a different clock origin and can be 15ms late.
+    std::uint64_t lateBaselineSeq = 0;
+    std::chrono::steady_clock::time_point lateBaselineWrite{};
+    {
+        std::lock_guard<std::mutex> lock(writeMutex);
+        for (const WriteRecord &record : writes) {
+            if (record.viewer == 2 && record.seq > lateBaselineSeq) {
+                lateBaselineSeq = record.seq;
+                lateBaselineWrite = record.at;
+            }
+        }
+    }
+    CHECK(lateBaselineSeq != 0);
+    if (lateBaselineSeq == 0) {
+        lateViewer.disconnectFromHost();
+        waitForDisconnected(lateViewer);
+        earlyViewer.disconnectFromHost();
+        waitForDisconnected(earlyViewer);
+        transport->stop();
+        return;
+    }
+
     // The late Viewer has a newer lastUpdateSentAt than the early Viewer's
     // already-active timer. Its own 200ms settle deadline must still be honored.
-    const auto lateBaseline = std::chrono::steady_clock::now();
     const int beforeLateDamage = changedFrames.load();
     transport->enqueueFrame(makeFrame(width, height, 0x303030U));
     CHECK(waitForChanged(beforeLateDamage + 1));
 
     QElapsedTimer arrivalWait;
     arrivalWait.start();
+    std::chrono::steady_clock::time_point lateSettledWrite{};
     bool lateUpdateReady = false;
-    while (!lateUpdateReady && arrivalWait.elapsed() < 500) {
+    while (arrivalWait.elapsed() < 600) {
+        {
+            std::lock_guard<std::mutex> lock(writeMutex);
+            for (const WriteRecord &record : writes) {
+                if (record.viewer == 2 && record.seq > lateBaselineSeq) {
+                    lateSettledWrite = record.at;
+                    break;
+                }
+            }
+        }
+        if (!lateSettledWrite.time_since_epoch().count())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (lateViewer.bytesAvailable() > 0)
             lateUpdateReady = true;
-        else
-            lateViewer.waitForReadyRead(10);
+        if (lateUpdateReady && lateSettledWrite.time_since_epoch().count())
+            break;
+        lateViewer.waitForReadyRead(5);
     }
-    const auto lateArrival = std::chrono::steady_clock::now();
-    const auto lateLatencyMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        lateArrival - lateBaseline).count();
+    const auto serverWriteGapMs =
+        lateSettledWrite.time_since_epoch().count() == 0
+            ? -1
+            : std::chrono::duration_cast<std::chrono::milliseconds>(
+                  lateSettledWrite - lateBaselineWrite).count();
     CHECK(lateUpdateReady);
-    CHECK(lateLatencyMs >= 185);
-    CHECK(lateLatencyMs < 500);
+    CHECK(serverWriteGapMs >= 185);
+    CHECK(serverWriteGapMs < 500);
     if (lateUpdateReady)
         CHECK(readFramebufferUpdate(lateViewer, lateFrame, lateRects));
 

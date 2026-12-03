@@ -443,11 +443,14 @@ struct SharedFrameState
 // the SAME critical section. A producer that enqueues afterwards owns a new
 // notification; one that enqueued before is already represented by `latest`.
 std::optional<hyremote::RemoteFrame> takeNotifiedFrame(
-    SharedFrameState &frames) noexcept
+    SharedFrameState &frames)
 {
     std::lock_guard<std::mutex> lock(frames.mutex);
+    // Copy the immutable snapshot first: damage.regions is a vector, so a
+    // failed copy must leave the one-shot notification token untouched.
+    auto frame = frames.latest;
     frames.notificationPending = false;
-    return frames.latest;
+    return frame;
 }
 
 // The producer has already set notificationPending=true. Returning false
@@ -539,6 +542,20 @@ struct ClientState
     qint64 tracePendingBytes = 0;
     qint64 traceBytesWritten = 0;
     bool tracePendingDrain = false;
+
+    // A synthetic ContinuousUpdates request may not bypass this Viewer's
+    // large-damage settle deadline through bytesWritten/Enable wakeups.
+    // Explicit full/incremental requests have continuousRequestArmed=false
+    // and stay immediate; the shared timer owns the deferred wakeup.
+    bool shouldHoldSettledContinuous() const noexcept
+    {
+        return settleDeferred
+            && settleDeadline.time_since_epoch().count() != 0
+            && std::chrono::steady_clock::now() < settleDeadline
+            && continuousRequestArmed
+            && delivery.hasOutstandingIncrementalRequest();
+    }
+
     ClientPhase phase = ClientPhase::AwaitVersion;
     QByteArray input;
     // The fresh random challenge this connection was given, kept only until its response is verified.
@@ -1478,6 +1495,10 @@ private:
                 }
                 client.continuousRequestArmed = false;
                 client.continuousEnabled = enable;
+                // Enable/disable replaces the old region and its settle window.
+                client.settleDeferred = false;
+                client.settleDeadline = {};
+                armSettledUpdateTimer();
                 if (enable) {
                     // The latest enable message replaces the active area.
                     client.continuousRegion = region;
@@ -1537,6 +1558,13 @@ private:
                 }
                 client.awaitingResizeRefresh = false;
                 client.continuousRequestArmed = false;
+                if (!incremental) {
+                    // An explicit full refresh is user-visible and never
+                    // inherits a stale continuous-damage deferral.
+                    client.settleDeferred = false;
+                    client.settleDeadline = {};
+                    armSettledUpdateTimer();
+                }
                 client.delivery.request(
                     incremental,
                     {static_cast<std::int32_t>(readU16(client.input, 2)),
@@ -2124,6 +2152,7 @@ private:
     {
         if (m_largeDamageSettleMs <= 0 || geometryChanged
             || client.awaitingResizeRefresh || !client.continuousEnabled
+            || !client.continuousRequestArmed
             || client.lastUpdateSentAt.time_since_epoch().count() == 0)
             return false;
 
@@ -2203,6 +2232,12 @@ private:
             return;
         armContinuousRequest(client);
         if (!client.delivery.hasOutstandingRequest())
+            return;
+        // A synthetic ContinuousUpdates request may not bypass this Viewer's
+        // large-damage settle deadline through bytesWritten/Enable wakeups.
+        // An explicit full/incremental request has continuousRequestArmed=false
+        // and stays immediate; the shared timer owns the deferred wakeup.
+        if (client.shouldHoldSettledContinuous())
             return;
         if (client.socket->bytesToWrite() != 0)
             return;
@@ -2346,7 +2381,16 @@ private:
             protocolFailure(client, "RFB socket write failed");
             return;
         }
-        client.lastUpdateSentAt = std::chrono::steady_clock::now();
+        const auto writeComplete = std::chrono::steady_clock::now();
+        client.lastUpdateSentAt = writeComplete;
+        if (m_security.frameUpdateWrittenObserver) {
+            try {
+                m_security.frameUpdateWrittenObserver(
+                    client.traceViewerId, frame->id, traceUpdateId, writeComplete);
+            } catch (...) {
+                // Diagnostic-only observer must never alter wire delivery.
+            }
+        }
         const bool cancelledSettledUpdate = client.settleDeferred;
         client.settleDeferred = false;
         client.settleDeadline = {};
@@ -2687,6 +2731,26 @@ bool runRfbNotificationPostFailureRegression()
     return rejectsFalse && rejectsThrow && postsOnce
         && actualQtRejectsDeadTarget && realQtQueuedSuccess && invoked
         && atomicMailbox;
+}
+
+bool runRfbSettleBoundaryRegression()
+{
+    ClientState client;
+    client.continuousEnabled = true;
+    client.continuousRequestArmed = true;
+    client.settleDeferred = true;
+    client.settleDeadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(200);
+    client.delivery.request(true, RfbRect{0, 0, 64, 64});
+
+    const bool syntheticHeld = client.shouldHoldSettledContinuous();
+    client.continuousRequestArmed = false; // explicit request
+    const bool explicitImmediate = !client.shouldHoldSettledContinuous();
+    client.continuousRequestArmed = true;
+    client.settleDeadline = std::chrono::steady_clock::now()
+        - std::chrono::milliseconds(1);
+    const bool expiredImmediate = !client.shouldHoldSettledContinuous();
+    return syntheticHeld && explicitImmediate && expiredImmediate;
 }
 
 std::unique_ptr<hyremote::Transport> createRfbTransport(const QHostAddress &listenAddress,
