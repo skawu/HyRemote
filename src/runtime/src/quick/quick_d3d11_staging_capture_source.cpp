@@ -706,6 +706,10 @@ private:
         state.reusableStaging.Reset();
         state.reusableDevice.Reset();
         state.reusableDesc = {};
+        // A stopped or invalidated source may outlive this session; do not
+        // retain a full-frame CPU destination. Published FrameStorage keeps
+        // its own shared_ptr ownership.
+        state.cpuReadback.reset();
     }
 
     static bool canReuseStaging(const State &state, ID3D11Device *device,
@@ -859,6 +863,7 @@ private:
                           int width, int height, float dpr, DXGI_FORMAT format,
                           hyremote::TimePoint pts)
     {
+        const auto *readbackBytes = raw.get();
         const auto storage = adoptReadbackFrameStorage(
             std::move(raw), bytes, pitch, rowBytes, static_cast<std::size_t>(height),
             ReadbackRowOrder::TopDown,
@@ -868,8 +873,9 @@ private:
         {
             std::lock_guard<std::mutex> lock(s->mutex);
             // The CPU worker has finished with the acquired destination;
-            // whether adoption succeeded or not, the slot may consider it.
-            s->cpuReadback.complete();
+            // whether adoption succeeded or not, only this exact generation's
+            // buffer may release the in-flight guard.
+            s->cpuReadback.complete(readbackBytes);
             if (!s->active || s->generation != generation)
                 return;
             s->cpuConversionPending = false;

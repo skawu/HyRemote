@@ -722,8 +722,8 @@ void testAdoptReadbackStorageNoSecondFullFrame()
     if (!first)
         return;
     const auto *firstBytes = first.get();
+    slot.complete(firstBytes);
     first.reset(); // only the slot owns it after the readback is terminal
-    slot.complete();
     auto reused = slot.acquire(24);
     CHECK(reused != nullptr);
     CHECK(reused.get() == firstBytes);
@@ -733,13 +733,13 @@ void testAdoptReadbackStorageNoSecondFullFrame()
         reused, 24, 12, 8, 2, ReadbackRowOrder::TopDown,
         ReadbackPixelOrder::Bgra8888);
     CHECK(published != nullptr);
+    slot.complete(reused.get());
     reused.reset();
-    slot.complete();
     auto whilePublished = slot.acquire(24);
     CHECK(whilePublished != nullptr);
     CHECK(whilePublished.get() != firstBytes);
+    slot.complete(whilePublished.get());
     whilePublished.reset();
-    slot.complete();
     published.reset();
     slot.reset();
     CHECK(slot.acquire(8) != nullptr);
@@ -750,6 +750,16 @@ void testAdoptReadbackStorageNoSecondFullFrame()
     CHECK(pending != nullptr);
     CHECK(another != nullptr);
     CHECK(another.get() != pending.get()); // in-flight bytes are never reused
+
+    // A late completion from a released generation must not unlock a new one.
+    const auto *staleBytes = pending.get();
+    active.reset(); // full source release path
+    auto fresh = active.acquire(8);
+    CHECK(fresh != nullptr);
+    active.complete(staleBytes);
+    auto stillInFlight = active.acquire(8);
+    CHECK(stillInFlight != nullptr);
+    CHECK(stillInFlight.get() != fresh.get());
 }
 
 void testReadbackFrameStorageRowOrderAndPitch()

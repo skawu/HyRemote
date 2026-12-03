@@ -138,7 +138,13 @@ public:
         return m_buffer;
     }
 
-    void complete() noexcept { m_inFlight = false; }
+    // A late worker from an earlier generation must not clear the in-flight
+    // guard of a newer acquisition; match the exact buffer identity.
+    void complete(const std::byte *buffer) noexcept
+    {
+        if (m_inFlight && m_buffer.get() == buffer)
+            m_inFlight = false;
+    }
 
     void reset() noexcept
     {
