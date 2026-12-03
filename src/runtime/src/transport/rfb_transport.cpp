@@ -2148,14 +2148,16 @@ private:
                              std::uint16_t x,
                              std::uint16_t y,
                              std::uint16_t width,
-                             std::uint16_t height)
+                             std::uint16_t height,
+                             RfbCpixelOrder order)
     {
         appendU16(message, x);
         appendU16(message, y);
         appendU16(message, width);
         appendU16(message, height);
         appendS32(message, kRfbEncodingTrle);
-        return appendNativeTrlePayload(message, frame, x, y, width, height);
+        return appendNativeTrlePayload(message, frame, x, y, width, height,
+                                       order);
     }
 
     // One decision for the wire encoder and its trace. A viewer may advertise
@@ -2164,7 +2166,8 @@ private:
     bool usesTrleEncoding(const ClientState &client) noexcept
     {
         return client.preferredEncoding == ClientEncoding::Trle
-            && nativeTrlePixelSpec(client.pixels);
+            && (nativeTrlePixelSpec(client.pixels)
+                || bgrxRawPixelSpec(client.pixels));
     }
 
     bool appendFramebufferRectangle(QByteArray &message,
@@ -2182,8 +2185,13 @@ private:
         const auto y = static_cast<std::uint16_t>(rect.y);
         const auto width = static_cast<std::uint16_t>(rect.width);
         const auto height = static_cast<std::uint16_t>(rect.height);
-        if (usesTrleEncoding(client))
-            return appendTrleRectangle(message, frame, x, y, width, height);
+        if (usesTrleEncoding(client)) {
+            const auto order = bgrxRawPixelSpec(client.pixels)
+                ? RfbCpixelOrder::Bgr
+                : RfbCpixelOrder::Rgb;
+            return appendTrleRectangle(message, frame, x, y, width, height,
+                                       order);
+        }
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 

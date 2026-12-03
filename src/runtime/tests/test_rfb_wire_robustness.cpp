@@ -1984,12 +1984,12 @@ void testRawFallbackBulkPackingPreservesWireBytes()
         bool offersTrle;
     };
     const std::array<Case, 3> cases{{
-        {8, 6, 3, 3, 3, 4, 2, 0, {0x10, 0, 0, 0}, 1, false},
+        // Unsupported TRLE format must still fall back to exact Raw bytes.
+        {8, 6, 3, 3, 3, 4, 2, 0, {0x10, 0, 0, 0}, 1, true},
         {16, 16, 31, 63, 31, 11, 5, 0, {0x02, 0x41, 0, 0}, 2, false},
-        // LE BGRX advertises TRLE but fails nativeTrlePixelSpec: wire must
-        // remain Raw with exact fallback bytes.
+        // LE BGRX without TRLE offer must use the direct Raw packing bytes.
         {32, 24, char(255), char(255), char(255), 16, 8, 0,
-         {0x10, 0x20, 0x40, 0x00}, 4, true},
+         {0x10, 0x20, 0x40, 0x00}, 4, false},
     }};
 
     for (const Case &spec : cases) {
@@ -2117,7 +2117,7 @@ void testRawFallbackBulkPackingPreservesWireBytes()
             CHECK(width == frameWidth && height == frameHeight);
             CHECK(sendPixelFormat(socket, 32, 24, char(255), char(255),
                                   char(255), 16, 8, 0));
-            CHECK(sendSetEncodings(socket, {15, 0}));
+            CHECK(sendSetEncodings(socket, {0}));
             CHECK(sendUpdateRequest(socket, false, originX, originY,
                                     requestWidth, requestHeight));
             const QByteArray header = readExact(socket, 4);
@@ -2183,27 +2183,34 @@ void testHighEntropyTrleRawTileBytesAndAlpha()
         }
         frame.storage = std::move(storage);
         frame.geometry.alphaMode = mode;
-        for (const std::uint32_t left : {0U, 16U}) {
-            const std::uint32_t tileWidth = left == 0U ? 16U : 4U;
-            QByteArray actual;
-            CHECK(HyRemote::detail::appendNativeTrlePayload(
-                actual, frame, left, 0U, tileWidth, 16U));
-            CHECK(actual.size() == static_cast<qsizetype>(1U + tileWidth * 16U * 3U));
-            if (actual.isEmpty())
-                continue;
-            CHECK(static_cast<std::uint8_t>(actual.at(0)) == 0U);
-            for (std::uint32_t row = 0; row < 16U; ++row) {
-                for (std::uint32_t col = 0; col < tileWidth; ++col) {
-                    const auto *rgba =
-                        base + static_cast<std::size_t>(row) * stride
-                             + static_cast<std::size_t>(left + col) * 4U;
-                    const auto offset = static_cast<qsizetype>(
-                        1U + (row * tileWidth + col) * 3U);
-                    for (std::uint32_t channel = 0; channel < 3U; ++channel) {
-                        const auto wanted = HyRemote::detail::rfbOpaqueChannel(
-                            rgba[channel], rgba[3], mode);
-                        CHECK(static_cast<std::uint8_t>(actual.at(
-                                  offset + static_cast<qsizetype>(channel))) == wanted);
+        for (const auto order : {HyRemote::detail::RfbCpixelOrder::Rgb,
+                                 HyRemote::detail::RfbCpixelOrder::Bgr}) {
+            for (const std::uint32_t left : {0U, 16U}) {
+                const std::uint32_t tileWidth = left == 0U ? 16U : 4U;
+                QByteArray actual;
+                CHECK(HyRemote::detail::appendNativeTrlePayload(
+                    actual, frame, left, 0U, tileWidth, 16U, order));
+                CHECK(actual.size() == static_cast<qsizetype>(1U + tileWidth * 16U * 3U));
+                if (actual.isEmpty())
+                    continue;
+                CHECK(static_cast<std::uint8_t>(actual.at(0)) == 0U);
+                for (std::uint32_t row = 0; row < 16U; ++row) {
+                    for (std::uint32_t col = 0; col < tileWidth; ++col) {
+                        const auto *rgba =
+                            base + static_cast<std::size_t>(row) * stride
+                                 + static_cast<std::size_t>(left + col) * 4U;
+                        const auto offset = static_cast<qsizetype>(
+                            1U + (row * tileWidth + col) * 3U);
+                        for (std::uint32_t channel = 0; channel < 3U; ++channel) {
+                            const std::uint32_t sourceChannel =
+                                order == HyRemote::detail::RfbCpixelOrder::Bgr
+                                    ? 2U - channel
+                                    : channel;
+                            const auto wanted = HyRemote::detail::rfbOpaqueChannel(
+                                rgba[sourceChannel], rgba[3], mode);
+                            CHECK(static_cast<std::uint8_t>(actual.at(
+                                      offset + static_cast<qsizetype>(channel))) == wanted);
+                        }
                     }
                 }
             }
@@ -2334,6 +2341,92 @@ void testTrlePreferredOverRawOrder()
     socket.disconnectFromHost();
     waitForDisconnected(socket);
     transport->stop();
+
+    // BGRX must use the same strict TRLE eligibility but emit B,G,R CPIXEL in
+    // all three tile modes. The test decoder only understands RGB, so this
+    // block reads the raw wire bytes instead of adding a second decoder.
+    const quint16 bgrxPort = freePort();
+    CHECK(bgrxPort != 0);
+    if (!bgrxPort)
+        return;
+    Recorder bgrxRecorder;
+    auto bgrxFrame = makeFrame(48, 16, 0U);
+    auto bgrxStorage = hyremote::CpuFrameStorage::createSinglePlane(48U * 4U, 16);
+    CHECK(bgrxStorage != nullptr);
+    if (!bgrxStorage)
+        return;
+    auto *bgrxBytes = reinterpret_cast<std::uint8_t *>(bgrxStorage->mutablePlane(0));
+    CHECK(bgrxBytes != nullptr);
+    if (!bgrxBytes)
+        return;
+    for (std::size_t row = 0; row < 16; ++row) {
+        for (std::size_t col = 0; col < 48; ++col) {
+            std::uint8_t *pixel = bgrxBytes + row * 48U * 4U + col * 4U;
+            if (col < 16U) {
+                pixel[0] = 128U; pixel[1] = 64U; pixel[2] = 32U;
+            } else if (col < 32U) {
+                const bool second = (row + col) % 2U != 0;
+                pixel[0] = second ? 64U : 128U;
+                pixel[1] = second ? 32U : 64U;
+                pixel[2] = second ? 16U : 32U;
+            } else {
+                pixel[0] = static_cast<std::uint8_t>(row * 16U + col - 32U);
+                pixel[1] = 64U;
+                pixel[2] = 32U;
+            }
+            pixel[3] = 255U;
+        }
+    }
+    bgrxFrame.storage = std::move(bgrxStorage);
+    bgrxFrame.geometry.alphaMode = hyremote::AlphaMode::Opaque;
+    auto bgrxTransport = startTransport(bgrxPort, bgrxRecorder,
+                                        std::move(bgrxFrame));
+    CHECK(bgrxTransport != nullptr);
+    if (!bgrxTransport)
+        return;
+    QTcpSocket bgrxSocket;
+    std::uint16_t bgrxWidth = 0, bgrxHeight = 0;
+    CHECK(connectRawRfb(bgrxSocket, bgrxPort, false, &bgrxWidth, &bgrxHeight));
+    CHECK(sendPixelFormat(bgrxSocket, 32, 24, char(255), char(255),
+                          char(255), 16, 8, 0));
+    CHECK(sendSetEncodings(bgrxSocket, {15, 0}));
+    CHECK(sendUpdateRequest(bgrxSocket, false, 0, 0, bgrxWidth, bgrxHeight));
+    const QByteArray bgrxHeader = readExact(bgrxSocket, 4);
+    CHECK(bgrxHeader.size() == 4
+          && static_cast<std::uint8_t>(bgrxHeader.at(0)) == 0U
+          && readU16(bgrxHeader, 2) == 1U);
+    const QByteArray bgrxRect = readExact(bgrxSocket, 12);
+    CHECK(bgrxRect.size() == 12
+          && readU16(bgrxRect, 4) == bgrxWidth
+          && readU16(bgrxRect, 6) == bgrxHeight
+          && readS32(bgrxRect, 8) == 15);
+
+    std::vector<std::uint8_t> bgrxExpected;
+    bgrxExpected.insert(bgrxExpected.end(), {1, 0x20, 0x40, 0x80});
+    bgrxExpected.insert(bgrxExpected.end(),
+                        {2, 0x20, 0x40, 0x80, 0x10, 0x20, 0x40});
+    for (std::size_t row = 0; row < 16; ++row) {
+        const std::uint8_t bits = row % 2U == 0U ? 0x55U : 0xAAU;
+        bgrxExpected.push_back(bits);
+        bgrxExpected.push_back(bits);
+    }
+    bgrxExpected.push_back(0);
+    for (std::size_t index = 0; index < 256; ++index) {
+        bgrxExpected.push_back(0x20);
+        bgrxExpected.push_back(0x40);
+        bgrxExpected.push_back(static_cast<std::uint8_t>(index));
+    }
+    const QByteArray bgrxPayload = readExact(
+        bgrxSocket, static_cast<qsizetype>(bgrxExpected.size()));
+    CHECK(bgrxPayload.size() == static_cast<qsizetype>(bgrxExpected.size()));
+    if (bgrxPayload.size() == static_cast<qsizetype>(bgrxExpected.size())) {
+        for (std::size_t index = 0; index < bgrxExpected.size(); ++index)
+            CHECK(static_cast<std::uint8_t>(bgrxPayload.at(index))
+                  == bgrxExpected[index]);
+    }
+    bgrxSocket.disconnectFromHost();
+    waitForDisconnected(bgrxSocket);
+    bgrxTransport->stop();
 }
 
 void testCursorPseudoEncoding()
