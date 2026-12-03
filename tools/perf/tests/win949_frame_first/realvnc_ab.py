@@ -270,6 +270,12 @@ def match_observations(marks, samples, palette=MARK_PALETTE):
     palette cannot distinguish multiple unresolved marks of the same colour.
     """
     pending = sorted(marks, key=lambda m: m["seq"])
+    if any(b["seq"] <= a["seq"] or b["t_ms"] < a["t_ms"]
+           for a, b in zip(pending, pending[1:])):
+        raise ValueError("duplicate or nonmonotonic source mark")
+    if any(s["end_ms"] < s["start_ms"] for s in samples) or any(
+            b["start_ms"] < a["end_ms"] for a, b in zip(samples, samples[1:])):
+        raise ValueError("nonmonotonic window observation clock")
     detected, ambiguous = [], []
     previous = None
     for sample in samples:
@@ -287,6 +293,10 @@ def match_observations(marks, samples, palette=MARK_PALETTE):
                 reason = "no-valid-transition-baseline"
             elif near(color, previous["color"]):
                 reason = "target-already-on-screen"
+            elif matches[0]["t_ms"] > sample["start_ms"]:
+                # A sample spanning the source mark has uncertain pixel time.
+                # Preserve that uncertainty instead of inventing a match.
+                reason = "source-mark-inside-sample"
             else:
                 reason = None
             for mark in matches:
@@ -321,10 +331,11 @@ def observation_self_test():
     d, a, p = match_observations([mark], [
         sample(-15, -5, black), sample(15, 30, white)])
     assert len(d) == 1 and d[0]["detect_ms"] == 30 and not a and not p
-    # Source mark during the sample is a bounded interval, not a lost fast mark.
+    # Do not confuse delayed stdout delivery with a source event occurring
+    # inside the capture itself. The latter has no unique pixel timestamp.
     d, a, p = match_observations([mark], [
         sample(-15, -5, black), sample(-2, 30, white)])
-    assert len(d) == 1 and d[0]["lower_ms"] == 0 and not a and not p
+    assert not d and a == [{"seq": 1, "note": "source-mark-inside-sample"}] and not p
     duplicate = {"seq": 9, "state": 1, "t_ms": 2000}
     d, a, p = match_observations([mark, duplicate], [
         sample(-15, -5, black), sample(2010, 2030, white)])
@@ -337,6 +348,18 @@ def observation_self_test():
     d, a, p = match_observations([mark], [sample(-15, -5, white),
                                           sample(10, 30, white)])
     assert not d and len(a) == 1 and not p
+    try:
+        match_observations([mark, mark], [])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("duplicate mark was accepted")
+    try:
+        match_observations([mark], [sample(10, 5, black)])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative sample interval was accepted")
     assert observation_percentile(list(range(19)), .95, 20) is None
     assert observation_percentile(list(range(20)), .95, 20) == 18
     assert observation_percentile(list(range(100)), .99, 100) == 98
@@ -659,7 +682,8 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
         baseline = [s for s in watcher.observations if s["end_ms"] <= start_ms]
         observations = baseline[-1:] + [s for s in watcher.observations
                                        if start_ms < s["end_ms"] <= end_ms]
-        detected, ambiguous, pending = match_observations(seg_marks, observations)
+        detected, ambiguous, pending = match_observations(seg_marks, observations,
+                                                          watcher.palette)
         det = [d["detect_ms"] for d in detected]
         valid = [s for s in observations if s["color"] is not None]
         durations = [s["end_ms"] - s["start_ms"] for s in observations]
@@ -680,6 +704,8 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
         res["viewer_observation"] = {
             "observed_viewers": 1 if watcher.point is not None else 0,
             "window_observed_not_physical_present": True,
+            "clock": "same_host_epoch_ms",
+            "percentile_method": "nearest_rank_p95_p99_of_observation_end",
             "start_ms": start_ms, "end_ms": end_ms,
             "valid_samples": len(valid), "invalid_samples": len(observations) - len(valid),
             "capture_duration_p95_ms": observation_percentile(durations, .95, 20),
