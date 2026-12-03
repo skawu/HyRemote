@@ -833,10 +833,12 @@ public:
         if (hasNormalClient)
             HYREMOTE_P1_TRACE_FRAME(RfbCompared, *served, 0);
 
-        // Exact served-pixel equality is already computed for damage; feed it back to the
-        // producer's bounded idle gate without introducing a second full-frame comparison.
-        if (hasNormalClient && m_security.frameChangeObserver)
-            m_security.frameChangeObserver(geometryChanged || !damage || !damage->empty());
+        // Exact served-pixel equality is already computed for damage. Keep the
+        // verdict until m_observedFrame is actually committed below: a
+        // producer must not observe "changed" before the served identity it
+        // refers to is the current mailbox baseline.
+        const bool servedChanged =
+            geometryChanged || !damage || !damage->empty();
 
         for (auto &entry : m_clients) {
             ClientState &client = *entry.second;
@@ -868,6 +870,8 @@ public:
         }
         armSettledUpdateTimer();
         m_observedFrame = *served;
+        if (hasNormalClient && m_security.frameChangeObserver)
+            m_security.frameChangeObserver(servedChanged);
     }
 
     // #589: a frame that cannot be decorated must never be replaced by the undecorated capture. Publish a fatal
