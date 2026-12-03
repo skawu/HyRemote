@@ -124,6 +124,10 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         ComPtr<ID3D11Texture2D> reusableStaging;
         ComPtr<ID3D11Device> reusableDevice;
         D3D11_TEXTURE2D_DESC reusableDesc{};
+        // CPU destination for Map's full-frame copy. Reused only when no
+        // published FrameStorage still owns the previous bytes; released on
+        // the zero-viewer idle edge together with the staging slot.
+        ReadbackBufferSlot cpuReadback;
         hyremote::TimePoint capturedPts{};
         hyremote::TimePoint submittedPts{};
         int pixelWidth = 0, pixelHeight = 0;
@@ -735,6 +739,7 @@ private:
         state.reusableStaging.Reset();
         state.reusableDevice.Reset();
         state.reusableDesc = {};
+        state.cpuReadback.reset();
     }
 
     static void onInvalidated(const std::shared_ptr<State> &s)
@@ -862,6 +867,9 @@ private:
         std::vector<hyremote::CaptureRequest> requests;
         {
             std::lock_guard<std::mutex> lock(s->mutex);
+            // The CPU worker has finished with the acquired destination;
+            // whether adoption succeeded or not, the slot may consider it.
+            s->cpuReadback.complete();
             if (!s->active || s->generation != generation)
                 return;
             s->cpuConversionPending = false;
@@ -970,9 +978,11 @@ private:
                             && pitch <= std::numeric_limits<std::size_t>::max()
                                     / static_cast<std::size_t>(height)) {
                             bytes = pitch * static_cast<std::size_t>(height);
-                            raw = std::shared_ptr<std::byte>(
-                                new (std::nothrow) std::byte[bytes],
-                                std::default_delete<std::byte[]>());
+                            // Map/Unmap and the copy stay on Qt's render
+                            // thread because the staging resource is owned by
+                            // that device context. Only the destination
+                            // allocation is moved out of the per-frame path.
+                            raw = s->cpuReadback.acquire(bytes);
                             if (raw)
                                 std::memcpy(raw.get(), mapped.pData, bytes);
                         }
