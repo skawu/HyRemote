@@ -1420,6 +1420,8 @@ bool writeWorkbenchFixture(const QString &root)
         };
     };
     const auto writeSdk = [&writer](const QString &base, bool omitQmlPlugin,
+                                    bool omitQmlBacking = false,
+                                    bool omitDeploy = false,
                                     const QString &qpaFlag = QStringLiteral("TRUE")) {
         const auto write = writer(base);
         return write(QStringLiteral("HYREMOTE-MANIFEST.txt"),
@@ -1428,29 +1430,46 @@ bool writeWorkbenchFixture(const QString &root)
             && write(QStringLiteral("include/HyRemote/RemoteAccess.h"), QStringLiteral("// fixture\n"))
             && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"), QStringLiteral("# fixture\n"))
             && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteTargets.cmake"), QStringLiteral("# fixture\n"))
+            && (omitDeploy
+                || write(QStringLiteral("lib/cmake/HyRemote/HyRemoteDeploy.cmake"), QStringLiteral("# fixture\n")))
             && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteConfigVersion.cmake"),
                      QStringLiteral("set(PACKAGE_VERSION \"0.0.0\")\n"))
             && write(QStringLiteral("bin/HyRemoteRemoteAccess.dll"), QStringLiteral("fixture\n"))
             && write(QStringLiteral("lib/qml/HyRemote/qmldir"), QStringLiteral("module HyRemote\n"))
+            && (omitQmlBacking
+                || write(QStringLiteral("bin/hyremote-qml.dll"), QStringLiteral("fixture\n")))
             && (omitQmlPlugin
                 || write(QStringLiteral("lib/qml/HyRemote/hyremote-qmlplugin.dll"), QStringLiteral("fixture\n")))
             && write(QStringLiteral("lib/HyRemote/plugins/generic/qhyremote.dll"), QStringLiteral("fixture\n"))
             && write(QStringLiteral("lib/HyRemote/plugins/platforms/qhyremote.dll"), QStringLiteral("fixture\n"));
     };
-    const auto writeKit = [&writer](const QString &base, const QString &version, const QString &core) {
+    const auto writeKit = [&writer](const QString &base, const QString &version,
+                                    const QString &core,
+                                    const QString &arch = QStringLiteral("x86_64")) {
         const auto write = writer(base);
-        return write(QStringLiteral("mkspecs/qconfig.pri"),
-                     QStringLiteral("QT_VERSION = %1\nQT_ARCH = x86_64\n").arg(version))
+        QString metadata = QStringLiteral("QT_VERSION = %1\n").arg(version);
+        if (!arch.isEmpty())
+            metadata += QStringLiteral("QT_ARCH = %1\n").arg(arch);
+        return write(QStringLiteral("mkspecs/qconfig.pri"), metadata)
             && write(QStringLiteral("bin/qmake.exe"), QStringLiteral("fixture\n"))
             && write(QStringLiteral("lib/%1").arg(core), QStringLiteral("fixture\n"));
     };
     return writeSdk(root, false)
         && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-qml-payload")), true)
-        && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("qpa-off")), false, QStringLiteral("OFF"))
+        && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-qml-backing")),
+                    false, true, false)
+        && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-deploy")),
+                    false, false, true)
+        && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("qpa-off")),
+                    false, false, false, QStringLiteral("OFF"))
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit")),
                     QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"))
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-mismatch")),
-                    QStringLiteral("5.15.2"), QStringLiteral("Qt5Core.lib"));
+                    QStringLiteral("5.15.2"), QStringLiteral("Qt5Core.lib"))
+        && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-below-minimum")),
+                    QStringLiteral("6.5.3"), QStringLiteral("Qt6Core.lib"))
+        && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-no-arch")),
+                    QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"), {});
 }
 
 bool runDeveloperWorkbench(QApplication &app, QSettings &settings,
