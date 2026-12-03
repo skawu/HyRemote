@@ -334,6 +334,16 @@ def observation_percentile(values, fraction, minimum):
     return round(sorted(values)[-(-len(values) * int(fraction * 100) // 100) - 1], 1)
 
 
+def right_censored_marks(pending, valid, start_ms, end_ms, phase_ms):
+    if not valid or valid[-1]["end_ms"] <= start_ms:
+        return []
+    last_end = valid[-1]["end_ms"]
+    if last_end < end_ms - phase_ms:
+        return []
+    return [m["seq"] for m in pending if m["t_ms"] + phase_ms > last_end
+            and m["t_ms"] + phase_ms > end_ms]
+
+
 def observation_self_test():
     def sample(start, end, color):
         return {"start_ms": start, "end_ms": end, "color": color}
@@ -375,6 +385,14 @@ def observation_self_test():
     assert observation_percentile(list(range(19)), .95, 20) is None
     assert observation_percentile(list(range(20)), .95, 20) == 18
     assert observation_percentile(list(range(100)), .99, 100) == 98
+    tail = [{"seq": 1, "t_ms": 100}, {"seq": 2, "t_ms": 850},
+            {"seq": 3, "t_ms": 980}]
+    assert right_censored_marks(tail, [], 0, 1000, 250) == []
+    assert right_censored_marks(tail, [{"end_ms": -5}], 0, 1000, 250) == []
+    assert right_censored_marks(tail, [{"end_ms": 500}], 0, 1000, 250) == []
+    assert right_censored_marks(tail, [{"end_ms": 990}], 0, 1000, 250) == [2, 3]
+    assert right_censored_marks([{"seq": 4, "t_ms": 750}],
+                               [{"end_ms": 990}], 0, 1000, 250) == []
     print("VIEWER_OBSERVATION_SELF_TEST=PASS")
 
 
@@ -707,13 +725,12 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
         detected, ambiguous, pending = match_observations(seg_marks, observations,
                                                           watcher.palette)
         det = [d["detect_ms"] for d in detected]
-        valid = [s for s in observations if s["color"] is not None]
-        durations = [s["end_ms"] - s["start_ms"] for s in observations]
+        measured = [s for s in observations if s["end_ms"] > start_ms]
+        valid = [s for s in measured if s["color"] is not None]
+        durations = [s["end_ms"] - s["start_ms"] for s in measured]
         intervals = [b["start_ms"] - a["start_ms"]
-                     for a, b in zip(observations, observations[1:])]
-        last_end = valid[-1]["end_ms"] if valid else start_ms
-        censored = [m["seq"] for m in pending
-                    if m["t_ms"] + args.phase_ms > last_end]
+                     for a, b in zip(measured, measured[1:])]
+        censored = right_censored_marks(pending, valid, start_ms, end_ms, args.phase_ms)
         res["viewer_detect_ms"] = {
             "n": len(det),
             "p50": round(statistics.median(det), 1) if det else None,
@@ -722,6 +739,7 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
             "ambiguous": len(ambiguous),
             "pending_unclosed": len(pending),
             "right_censored": len(censored),
+            "unclosed_not_censored": len(pending) - len(censored),
         }
         res["viewer_observation"] = {
             "observed_viewers": 1 if valid else 0,
@@ -729,7 +747,12 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
             "clock": "same_host_epoch_ms",
             "percentile_method": "nearest_rank_p95_p99_of_observation_end",
             "start_ms": start_ms, "end_ms": end_ms,
-            "valid_samples": len(valid), "invalid_samples": len(observations) - len(valid),
+            "valid_samples": len(valid), "invalid_samples": len(measured) - len(valid),
+            "observation_status": ("NO_VALID_SAMPLE" if not valid else
+                                   "EARLY_OBSERVATION_END" if valid[-1]["end_ms"] < end_ms - args.phase_ms
+                                   else "OBSERVED"),
+            "capture_duration_p50_ms": round(statistics.median(durations), 1) if durations else None,
+            "sample_interval_p50_ms": round(statistics.median(intervals), 1) if intervals else None,
             "capture_duration_p95_ms": observation_percentile(durations, .95, 20),
             "capture_duration_max_ms": max(durations, default=None),
             "sample_interval_p95_ms": observation_percentile(intervals, .95, 20),
