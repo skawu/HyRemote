@@ -507,6 +507,9 @@ public:
         QPointer<QOpenGLContext> workerRenderContext;
         QObject *dispatcher = nullptr;
         QMetaObject::Connection workerFinished;
+        // One-shot identity for the GL fallback QTimer. A late callback from
+        // an earlier arm may not clear or act on a newer arm in the same run.
+        std::uint64_t fallbackArmTicket = 0;
         std::uint64_t contextEpoch = 0;
         bool workerStopRequested = false;
         bool workerFailed = false;
@@ -538,9 +541,9 @@ public:
                 ++state.renderCallbacksInFlight;
                 // A natural or fallback Qt frame has arrived; the single
                 // fallback update armed for this generation is now consumed.
-                // Do not release it in the timer callback, or every request
-                // arriving before the frame would force another update().
-                state.fallbackRenderTimerArmed = false;
+                // Advancing the ticket also invalidates any late timer that
+                // was armed before this render.
+                invalidateFallbackArm(state);
             }
         }
         ~RenderCallbackGuard()
@@ -967,6 +970,31 @@ public:
     }
 
 private:
+    // Caller holds s.mutex. A natural Qt render with no capture demand and no
+    // worker lifecycle work has no reason to touch GL or create a worker.
+    static bool hasGlRenderWork(const State &s) noexcept
+    {
+        return !s.queued.empty() || !s.inFlight.empty() || !s.converting.empty()
+            || s.gpuPending || s.cpuConversionPending
+            || s.retireWorker != nullptr || s.workerStopRequested
+            || s.workerFailed || s.idleRelease.pending();
+    }
+
+    // Caller holds s.mutex. Every arm/render/abandon advances the ticket, so
+    // a queued QTimer can only consume the exact arm that created it.
+    static std::uint64_t armFallbackRender(State &s) noexcept
+    {
+        ++s.fallbackArmTicket;
+        s.fallbackRenderTimerArmed = true;
+        return s.fallbackArmTicket;
+    }
+
+    static void invalidateFallbackArm(State &s) noexcept
+    {
+        ++s.fallbackArmTicket;
+        s.fallbackRenderTimerArmed = false;
+    }
+
     static bool shouldArmFallbackRender(const State &s) noexcept
     {
         return s.active && s.dispatcher && !s.fallbackRenderTimerArmed
@@ -991,9 +1019,13 @@ private:
     // Caller holds s.mutex. #967 P95 tail: share the fallback timer decision
     // with the GPU-free state-machine regression so the timer path and its
     // regression cannot drift apart.
+    // Caller holds s.mutex. A stale ticket is ignored without touching the
+    // newer arm; only the owning timer may release its own arm.
     static bool evaluateFallbackRender(
-        State &s, FallbackWindowState windowState) noexcept
+        State &s, FallbackWindowState windowState, std::uint64_t ticket) noexcept
     {
+        if (ticket != s.fallbackArmTicket)
+            return false;
         // #967 review: an invalid or hidden window cannot produce a Qt frame,
         // so it must not keep the arm alive. windowState is a GUI-thread
         // snapshot taken before s->mutex; no QWindow call happens under lock.
@@ -1002,14 +1034,20 @@ private:
             && !s.gpuPending
             && !s.cpuConversionPending
             && !s.queued.empty();
-        // #967 P95 tail: an arm whose timer requested no Qt frame must not
-        // outlive that timer. RenderCallbackGuard still owns the release when
-        // a real update is issued, so one render generation keeps at most one
-        // forced update. Releasing here lets the next Core request arm again
-        // instead of waiting for a natural Qt frame on a static surface.
         if (!needsFallbackRender)
-            s.fallbackRenderTimerArmed = false;
+            invalidateFallbackArm(s);
         return needsFallbackRender;
+    }
+
+    static bool fireFallbackRender(State &s, FallbackWindowState windowState,
+                                   std::uint64_t generation,
+                                   std::uint64_t ticket) noexcept
+    {
+        std::lock_guard<std::mutex> guard(s.mutex);
+        if (!s.active || s.generation != generation
+            || !s.fallbackRenderTimerArmed || ticket != s.fallbackArmTicket)
+            return false;
+        return evaluateFallbackRender(s, windowState, ticket);
     }
 
     static void requestFallbackRenderIfNoNormalFrame(
@@ -1023,34 +1061,32 @@ private:
         // A quiet source still uses a bounded explicit update as fallback.
         if (!window)
             return;
-        std::lock_guard<std::mutex> guard(s->mutex);
-        if (s->generation != generation || !shouldArmFallbackRender(*s))
-            return;
-        s->fallbackRenderTimerArmed = true;
-        QTimer::singleShot(kNormalFrameOpportunityMs, s->dispatcher,
-            [s, window, generation] {
-                const FallbackWindowState windowState =
-                    fallbackWindowState(window);
-                bool needsFallbackRender = false;
-                {
-                    std::lock_guard<std::mutex> guard(s->mutex);
-                    if (!s->active || s->generation != generation)
-                        return;
-                    // #967 P95 tail: an arm whose timer produced no Qt frame
-                    // must not survive its own callback. evaluateFallbackRender
-                    // releases it only when no forced update is requested; a
-                    // real update keeps it until RenderCallbackGuard.
-                    needsFallbackRender =
-                        evaluateFallbackRender(*s, windowState);
-                }
-                // needsFallbackRender already implies the Usable snapshot, so
-                // update() is the only post-unlock GUI action. No second
-                // lifetime check can strand a live arm here.
-                if (needsFallbackRender) {
-                    HYREMOTE_P1_COUNT(QuickGlExplicitRender);
-                    window->update();
-                }
-            });
+        std::uint64_t ticket = 0;
+        {
+            std::lock_guard<std::mutex> guard(s->mutex);
+            if (s->generation != generation || !shouldArmFallbackRender(*s))
+                return;
+            ticket = armFallbackRender(*s);
+        }
+        try {
+            QTimer::singleShot(kNormalFrameOpportunityMs, s->dispatcher,
+                [s, window, generation, ticket] {
+                    const FallbackWindowState windowState =
+                        fallbackWindowState(window);
+                    // A stale timer is a no-op: it neither updates nor
+                    // clears the arm owned by a later request.
+                    if (fireFallbackRender(*s, windowState, generation, ticket)) {
+                        HYREMOTE_P1_COUNT(QuickGlExplicitRender);
+                        window->update();
+                    }
+                });
+        } catch (...) {
+            // Qt timer allocation failed; clear only this arm when no newer
+            // arm has already replaced it.
+            std::lock_guard<std::mutex> guard(s->mutex);
+            if (s->fallbackArmTicket == ticket)
+                invalidateFallbackArm(*s);
+        }
     }
 
     static void resetReadbackState(State &s)
@@ -1487,6 +1523,15 @@ private:
         RenderCallbackGuard callback(*s);
         if (!callback.entered)
             return;
+        bool needsRenderWork = false;
+        {
+            std::lock_guard<std::mutex> guard(s->mutex);
+            needsRenderWork = hasGlRenderWork(*s);
+        }
+        // A natural Qt frame with no capture demand and no worker lifecycle
+        // work must not create a GL context/worker or issue GL queries.
+        if (!needsRenderWork)
+            return;
         auto *ctx = QOpenGLContext::currentContext();
         // The provider was qualified by Qt's declared graphics API, but
         // actual GL/ES context capabilities are only authoritative here on
@@ -1841,7 +1886,7 @@ public:
         s->queued.push_back({101, now});
 
         const bool armsOnce = shouldArmFallbackRender(*s);
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool suppressesSecondArm = !shouldArmFallbackRender(*s);
         // The real RenderCallbackGuard releases the arm when Qt renders;
         // releasing it in the QTimer callback would force one update per
@@ -1858,13 +1903,13 @@ public:
 
         // #967 P95 tail. Negative control: an arm left set after a timer that
         // requested no Qt frame blocks the next Core request from arming.
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         s->queued.push_back({102, now});
         out.negativeControlBlocksNextArm = !shouldArmFallbackRender(*s);
 
         // A timer producing no forced update must release its own arm.
         s->queued.clear();
-        const bool noUpdate = !evaluateFallbackRender(*s, FallbackWindowState::Usable);
+        const bool noUpdate = !evaluateFallbackRender(*s, FallbackWindowState::Usable, s->fallbackArmTicket);
         const bool released = !s->fallbackRenderTimerArmed;
         s->queued.push_back({103, now});
         out.noUpdateReleasesArm = noUpdate && released
@@ -1873,9 +1918,9 @@ public:
         // A real forced update keeps the arm until RenderCallbackGuard, so one
         // render generation still schedules at most one update. This is the
         // negative example against one update per Core request.
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool needsUpdate =
-            evaluateFallbackRender(*s, FallbackWindowState::Usable);
+            evaluateFallbackRender(*s, FallbackWindowState::Usable, s->fallbackArmTicket);
         out.updateKeepsArm = needsUpdate && s->fallbackRenderTimerArmed
             && !shouldArmFallbackRender(*s);
 
@@ -1884,25 +1929,25 @@ public:
         // requested, and the arm is released so the next request can arm.
         s->queued.clear();
         s->queued.push_back({104, now});
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool noUpdateOnInvalid =
-            !evaluateFallbackRender(*s, FallbackWindowState::Invalid);
+            !evaluateFallbackRender(*s, FallbackWindowState::Invalid, s->fallbackArmTicket);
         out.invalidWindowReleasesArm = noUpdateOnInvalid
             && !s->fallbackRenderTimerArmed
             && shouldArmFallbackRender(*s);
 
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool noUpdateOnHidden =
-            !evaluateFallbackRender(*s, FallbackWindowState::Hidden);
+            !evaluateFallbackRender(*s, FallbackWindowState::Hidden, s->fallbackArmTicket);
         out.hiddenWindowReleasesArm = noUpdateOnHidden
             && !s->fallbackRenderTimerArmed
             && shouldArmFallbackRender(*s);
 
         // A usable window restores one arm; the render callback releases it
         // and the following Core request can arm again.
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool restoredNeedsUpdate =
-            evaluateFallbackRender(*s, FallbackWindowState::Usable);
+            evaluateFallbackRender(*s, FallbackWindowState::Usable, s->fallbackArmTicket);
         out.windowRestoredRearms = restoredNeedsUpdate
             && s->fallbackRenderTimerArmed
             && !shouldArmFallbackRender(*s);
@@ -1913,11 +1958,37 @@ public:
                 && shouldArmFallbackRender(*s);
         }
 
+        // T1 armed, a render consumed it, then T2 armed. A late T1 fire must
+        // neither clear T2 nor issue a second update.
+        s->queued.push_back({105, now});
+        const auto staleTicket = armFallbackRender(*s);
+        {
+            RenderCallbackGuard callback(*s);
+        }
+        s->queued.push_back({106, now});
+        const auto currentTicket = armFallbackRender(*s);
+        const bool staleIgnored =
+            !fireFallbackRender(*s, FallbackWindowState::Usable,
+                                s->generation, staleTicket)
+            && s->fallbackRenderTimerArmed
+            && s->fallbackArmTicket == currentTicket;
+        const bool ownerFires = fireFallbackRender(
+            *s, FallbackWindowState::Usable, s->generation, currentTicket);
+        out.staleTimerIsNoOp = staleIgnored && ownerFires;
+
+        State idle;
+        idle.active = true;
+        idle.dispatcher = &dispatcher;
+        const bool skipsIdle = !hasGlRenderWork(idle);
+        idle.queued.push_back({107, now});
+        out.noDemandSkipsGl = skipsIdle && hasGlRenderWork(idle);
+
         out.ok = out.oneArmPerRender && out.armReleasedByRender
             && out.negativeControlBlocksNextArm
             && out.noUpdateReleasesArm && out.updateKeepsArm
             && out.invalidWindowReleasesArm && out.hiddenWindowReleasesArm
-            && out.windowRestoredRearms
+            && out.windowRestoredRearms && out.staleTimerIsNoOp
+            && out.noDemandSkipsGl
             && out.glFallbackDelayMs == 0 && out.d3dFallbackDelayMs == 17;
         if (!out.ok)
             out.detail = "gl-fallback-window-arm-lifecycle-regressed";

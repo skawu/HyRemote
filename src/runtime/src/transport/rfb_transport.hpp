@@ -3,6 +3,8 @@
 #include <QByteArray>
 #include <QHostAddress>
 
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -44,6 +46,12 @@ using RfbCursorProvider =
 // must refuse to publish pixels rather than stream a frame missing the watermark.
 using RfbFrameDecorator =
     std::function<bool(const hyremote::RemoteFrame &source, hyremote::RemoteFrame &decorated, QString &error)>;
+
+// Private test observer for the actual server-side FBU write identity/time.
+// It is not a presentation timestamp and not installed as public API.
+using RfbUpdateWrittenObserver = std::function<void(
+    std::uint64_t viewerId, std::uint64_t frameId, std::uint64_t seq,
+    std::chrono::steady_clock::time_point)>;
 
 struct RfbSecurityConfig
 {
@@ -88,6 +96,7 @@ struct RfbSecurityConfig
     // fresh source capture even if its previous network output is still queued.
     // This remains Runtime-private; standalone transports need no callback.
     std::function<void()> frameFullRefreshObserver;
+    RfbUpdateWrittenObserver frameUpdateWrittenObserver;
 };
 
 // Creates the product's bounded, dependency-light RFB correctness transport. The concrete type is
@@ -97,6 +106,7 @@ struct RfbSecurityConfig
 // Private repository test: queued-notification rejection and exception must
 // release the single-flight token; not installed as product API.
 HYREMOTE_REMOTEACCESS_EXPORT bool runRfbNotificationPostFailureRegression();
+HYREMOTE_REMOTEACCESS_EXPORT bool runRfbSettleBoundaryRegression();
 
 HYREMOTE_REMOTEACCESS_EXPORT std::unique_ptr<hyremote::Transport> createRfbTransport(
     const QHostAddress &listenAddress,
