@@ -24,11 +24,13 @@
 #include <vector>
 
 #include "detail/perf_probe.hpp"
+#include "detail/viewer_capture_demand.hpp"
 #include "hyremote/core/capture_source.hpp"
 
 namespace HyRemote::detail {
 
-class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
+class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource,
+                                         public CaptureStillnessProof
 {
     enum class Route : unsigned char { Native, Public };
     struct Pending {
@@ -54,6 +56,13 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
         std::uint64_t nativeUnavailableSerial = 0;
         std::string lastNativeUnavailableReason;
         hyremote::TimePoint newestContentPts{};
+        // Render epochs are observations only: a render is NOT proof of pixel
+        // change. Only the absence of any render since a valid published
+        // snapshot, with an unchanged Surface epoch, can prove no new content.
+        std::uint64_t renderEpoch = 0;
+        std::uint64_t publishedRenderEpoch = 0;
+        std::uint64_t publishedSurfaceEpoch = 0;
+        bool publishedSnapshot = false;
         std::unordered_map<hyremote::CaptureRequestId, Pending> pending;
         // Per-run immutable callbacks: admission must never copy std::function.
         std::shared_ptr<const hyremote::FrameReadyHandler> onFrame;
@@ -103,6 +112,7 @@ public:
                     std::lock_guard<std::mutex> lock(state->mutex);
                     ++state->surfaceEpoch;
                     state->newestContentPts = {};
+                    state->publishedSnapshot = false;
                     if (nativeResourceInvalidated && state->nativeEnabled) {
                         state->nativeEnabled = false;
                         HYREMOTE_P1_COUNT(QuickNativeFallback);
@@ -125,6 +135,15 @@ public:
             m_connections.push_back(QObject::connect(
                 window, &QQuickWindow::sceneGraphInvalidated, window,
                 [bump] { bump(true, "scene_graph_invalidated"); }, Qt::DirectConnection));
+            // Any render (natural OR induced by a previous probe) makes the
+            // stillness proof unknown until a new frame is actually published.
+            // This is deliberately NOT treated as a positive change signal.
+            m_connections.push_back(QObject::connect(
+                window, &QQuickWindow::afterRendering, window,
+                [state = m_state] {
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    ++state->renderEpoch;
+                }, Qt::DirectConnection));
         }
     }
 
@@ -138,6 +157,14 @@ public:
     hyremote::CaptureCapabilities capabilities() const override
     {
         return m_public->capabilities(); // stable across GPU fallback
+    }
+
+    bool canProveUnchanged() const noexcept override
+    {
+        std::lock_guard<std::mutex> lock(m_state->mutex);
+        return m_state->active && m_state->publishedSnapshot
+            && m_state->renderEpoch == m_state->publishedRenderEpoch
+            && m_state->surfaceEpoch == m_state->publishedSurfaceEpoch;
     }
 
     bool start(hyremote::FrameReadyHandler onFrame,
@@ -160,6 +187,10 @@ public:
             state->nativeUnavailableSerial = 0;
             state->lastNativeUnavailableReason.clear();
             state->newestContentPts = {};
+            state->renderEpoch = 0;
+            state->publishedRenderEpoch = 0;
+            state->publishedSurfaceEpoch = 0;
+            state->publishedSnapshot = false;
             state->pending.clear();
             state->onFrame = std::move(frameHandler);
             state->onEvent = std::move(eventHandler);
@@ -471,6 +502,16 @@ private:
             if (!dropPixels && frame.storage && hasContentPts
                 && contentPts > state->newestContentPts)
                 state->newestContentPts = contentPts;
+            // A snapshot is eligible for Source stillness proof only after a
+            // real storage anchor reached the consumer. Empty/stale completions
+            // revoke the proof; any later render revokes it again.
+            if (!dropPixels && frame.storage) {
+                state->publishedRenderEpoch = state->renderEpoch;
+                state->publishedSurfaceEpoch = state->surfaceEpoch;
+                state->publishedSnapshot = true;
+            } else {
+                state->publishedSnapshot = false;
+            }
             callback = state->onFrame;
             state->pending.erase(it);
             if (!callback || !*callback)

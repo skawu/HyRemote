@@ -60,6 +60,7 @@ enum class Stage : std::size_t {
     RfbEncode,
     RfbWrite,
     HeapTrim, // #790: synchronous Linux/glibc allocator return at the zero-Viewer edge
+    QuickStaticProofDeferral, // count: bounded static probe deferred by Source no-change proof
     Count
 };
 
@@ -73,7 +74,8 @@ inline constexpr std::array<const char *, static_cast<std::size_t>(Stage::Count)
     "quick_native_fallback", "quick_stale_drop",
     "quick_d3d11_staging_reuse", "quick_d3d11_staging_allocation",
     "generic_compose", "watermark_compose",
-    "watermark_reuse", "rfb_compare", "rfb_encode", "rfb_write", "heap_trim"
+    "watermark_reuse", "rfb_compare", "rfb_encode", "rfb_write", "heap_trim",
+    "quick_static_proof_deferral"
 };
 
 // Unlike snapshots of a thread enumeration, these bookend the CURRENT thread's

@@ -3,6 +3,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
@@ -13,6 +14,17 @@
 // Private Shared Runtime demand gate. Never changes Core Session scheduling or exposes a public
 // integration knob: it suppresses unnecessary Qt captures after RFB has compared *served* pixels.
 namespace HyRemote::detail {
+
+// Private Source-side input to the EXISTING static gate. This never proves that
+// pixels changed: absence of any Qt render since the last published snapshot,
+// with no Surface invalidation, only proves there is no new content to read.
+// Sources that cannot prove this leave the bounded 250ms probe untouched.
+class CaptureStillnessProof
+{
+public:
+    virtual ~CaptureStillnessProof() = default;
+    virtual bool canProveUnchanged() const noexcept = 0;
+};
 
 class ViewerCaptureDemand final
 {
@@ -94,6 +106,7 @@ public:
         m_backpressureEscape = false;
         m_idleReleasePending = false;
         m_idleTrimPending = false;
+        m_staticProofDeferrals = 0;
         resetIdleLocked();
     }
 
@@ -179,6 +192,41 @@ public:
             }
         }
         m_changed.notify_all();
+    }
+
+    // True only when this wake came from the already-established stillness
+    // probe, never from a new Viewer, input, refresh request or backpressure
+    // escape. A Source proof must not suppress those real demand edges.
+    bool staticProbeDue() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return !m_stopped && m_viewers != 0 && m_staticProbeWake
+            && m_identicalFrames >= kConsecutiveUnchangedFrames;
+    }
+
+    // Re-arm the SAME bounded probe after a Source proved no new content since
+    // its last published snapshot. No new cache, timer family or longer period.
+    // Returns false if a real demand edge overtook the proof, in which case the
+    // caller must capture normally.
+    bool deferStaticProbe()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (m_stopped || m_viewers == 0
+                || m_identicalFrames < kConsecutiveUnchangedFrames)
+                return false;
+            m_nextStaticProbe = Clock::now() + kStaticProbeInterval;
+            m_staticProbeWake = false;
+            ++m_staticProofDeferrals;
+        }
+        m_changed.notify_all();
+        return true;
+    }
+
+    std::uint64_t staticProofDeferrals() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_staticProofDeferrals;
     }
 
     // Backpressure reflects Qt's *queued socket bytes*, not a measured kernel ACK
@@ -285,6 +333,7 @@ public:
     WaitResult waitForCapture()
     {
         std::unique_lock<std::mutex> lock(m_mutex);
+        m_staticProbeWake = false;
         // Never block while holding a GUI/rendering/transport lock. Core calls this only from
         // its capture scheduler, and stop() always wakes it before joining Core workers.
         for (;;) {
@@ -343,6 +392,7 @@ public:
             const auto now = Clock::now();
             if (now >= m_nextStaticProbe) {
                 m_nextStaticProbe = now + kStaticProbeInterval;
+                m_staticProbeWake = true; // consumed once by the Source proof check
                 return WaitResult::Capture; // local-only changes have bounded detection delay
             }
 #if defined(HYREMOTE_VIEWER_DEMAND_TEST_HOOK)
@@ -407,9 +457,10 @@ private:
     {
         m_identicalFrames = 0;
         m_nextStaticProbe = Clock::time_point{};
+        m_staticProbeWake = false;
     }
 
-    std::mutex m_mutex;
+    mutable std::mutex m_mutex;
     std::condition_variable m_changed;
     std::size_t m_viewers = 0;
     std::size_t m_capturesInFlight = 0;
@@ -419,6 +470,8 @@ private:
     bool m_deliveryBackpressured = false;
     bool m_noViewerUpdateDemand = false;
     Clock::time_point m_nextNoDemandProbe{};
+    std::uint64_t m_staticProofDeferrals = 0;
+    bool m_staticProbeWake = false;
     bool m_backpressureEscape = false;
     bool m_idleReleasePending = false;
     bool m_idleTrimPending = false;

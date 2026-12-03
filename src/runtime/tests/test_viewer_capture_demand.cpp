@@ -379,6 +379,36 @@ int main()
     // stopped by the preceding independent activity-gating test.
     enterStaticGate(gate);
 
+    // A Source-side no-change proof may defer ONLY the established static
+    // probe. The wake marker is still produced by the real gate, and a real
+    // demand edge afterwards must retain the bounded 250ms capture path.
+    {
+        Gate proofGate;
+        enterStaticGate(proofGate);
+        std::promise<bool> woken;
+        auto wake = woken.get_future();
+        std::thread waiter([&] { woken.set_value(proofGate.waitForViewer()); });
+        const bool probeFired = wake.wait_for(800ms) == std::future_status::ready
+            && wake.get();
+        waiter.join();
+        if (!check(probeFired, "bounded static probe did not wake the scheduler"))
+            return 23;
+        if (!check(proofGate.staticProbeDue(),
+                   "static probe wake was not distinguishable from a real demand edge"))
+            return 24;
+        if (!check(proofGate.deferStaticProbe(),
+                   "Source no-change proof could not re-arm the same bounded probe"))
+            return 25;
+        if (!check(proofGate.staticProofDeferrals() == 1 && !proofGate.staticProbeDue(),
+                   "static proof deferral was not counted exactly once or was reusable"))
+            return 26;
+        proofGate.noteFrameChange(true);
+        if (!check(proofGate.waitForCapture() == Gate::WaitResult::Capture,
+                   "real change after a proof deferral did not wake capture"))
+            return 27;
+        proofGate.stop();
+    }
+
     // Removing the last viewer must NOT make capture run. It remains sleeping
     // until a subsequent real connection; reconnect then requires full init.
     gate.setViewerCount(0);
