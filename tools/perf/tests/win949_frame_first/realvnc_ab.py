@@ -693,6 +693,9 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     time.sleep(1.0)
     if reader.is_alive():
         raise RuntimeError(f"{label}: stdout reader did not finish")
+    # Keep the complete collected arm log outside the compact result summary.
+    host_log_file = (outdir / f"{label}-host.log").resolve()
+    host_log_file.write_text("\n".join(reader.lines) + "\n", encoding="utf-8")
     seg_marks = [m for m in reader.marks if start_ms <= m["t_ms"] < end_ms]
     if sampler_stuck:
         raise RuntimeError(f"{label}: CPU/screen sampler survived segment cleanup")
@@ -728,6 +731,8 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
            "rss_mb_max": round(max((s["rss_mb"] for s in samples), default=0.0), 1),
            "marks_total": len(seg_marks),
            "probe_file": str(probe_file),
+           "host_log_file": str(host_log_file),
+           "host_log_sha256": file_sha256(host_log_file),
            "host_log": reader.lines[-25:]}
     if watcher is not None:
         baseline = [s for s in watcher.observations if s["end_ms"] <= start_ms]
