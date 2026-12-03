@@ -314,7 +314,7 @@ class ScreenWatcher(threading.Thread):
         # One pixel of the real Viewer window, never the shared desktop: an
         # invalid capture is an unobserved sample, not a desktop substitute.
         while not self.stop_flag.is_set():
-            now_ms = time.time() * 1000.0
+            sample_start = time.time() * 1000.0
             try:
                 if self.point is None or self.hwnd is None:
                     time.sleep(self.interval)
@@ -331,6 +331,7 @@ class ScreenWatcher(threading.Thread):
                     time.sleep(self.interval)
                     continue
                 color = tuple(int(v) for v in window.getpixel((x, y))[:3])
+                observation_end = time.time() * 1000.0
             except Exception:
                 self.last_color = None
                 time.sleep(self.interval)
@@ -354,9 +355,18 @@ class ScreenWatcher(threading.Thread):
                         self.pending.remove(m)
                 elif matches:
                     m = matches[0]
-                    self.detected.append({"seq": m["seq"],
-                                          "detect_ms": round(now_ms - m["t_ms"], 1),
-                                          "first_color": color})
+                    if m["t_ms"] > sample_start:
+                        # The source mark arrived while this window capture
+                        # was in flight; the colour may already describe it.
+                        # Do not create a negative or back-filled latency.
+                        self.ambiguous.append({
+                            "seq": m["seq"],
+                            "note": "source-mark-after-sample-start"})
+                    else:
+                        self.detected.append({
+                            "seq": m["seq"],
+                            "detect_ms": round(observation_end - m["t_ms"], 1),
+                            "first_color": color})
                     self.pending.remove(m)
             self.last_color = color
             time.sleep(self.interval)
