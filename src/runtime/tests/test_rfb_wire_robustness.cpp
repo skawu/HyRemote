@@ -1979,12 +1979,15 @@ void testRawFallbackBulkPackingPreservesWireBytes()
         char blueShift;
         std::array<std::uint8_t, 4> wire;
         int bytes;
+        bool offersTrle;
     };
     const std::array<Case, 3> cases{{
-        {8, 6, 3, 3, 3, 4, 2, 0, {0x10, 0, 0, 0}, 1},
-        {16, 16, 31, 63, 31, 11, 5, 0, {0x02, 0x41, 0, 0}, 2},
+        {8, 6, 3, 3, 3, 4, 2, 0, {0x10, 0, 0, 0}, 1, false},
+        {16, 16, 31, 63, 31, 11, 5, 0, {0x02, 0x41, 0, 0}, 2, false},
+        // LE BGRX advertises TRLE but fails nativeTrlePixelSpec: wire must
+        // remain Raw with exact fallback bytes.
         {32, 24, char(255), char(255), char(255), 16, 8, 0,
-         {0x10, 0x20, 0x40, 0x00}, 4},
+         {0x10, 0x20, 0x40, 0x00}, 4, true},
     }};
 
     for (const Case &spec : cases) {
@@ -2024,7 +2027,10 @@ void testRawFallbackBulkPackingPreservesWireBytes()
             CHECK(sendPixelFormat(socket, spec.bits, spec.depth,
                                   spec.redMax, spec.greenMax, spec.blueMax,
                                   spec.redShift, spec.greenShift, spec.blueShift));
-            CHECK(sendSetEncodings(socket, {0}));
+            CHECK(sendSetEncodings(
+                socket, spec.offersTrle
+                    ? std::vector<std::int32_t>{15, 0}
+                    : std::vector<std::int32_t>{0}));
             CHECK(sendUpdateRequest(socket, false, 0, 0, width, height));
             const QByteArray header = readExact(socket, 4);
             CHECK(header.size() == 4);

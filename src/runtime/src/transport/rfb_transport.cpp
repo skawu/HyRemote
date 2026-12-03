@@ -439,6 +439,17 @@ struct SharedFrameState
     bool notificationPending = false;
 };
 
+// Consume the one-shot notification and take the latest immutable snapshot in
+// the SAME critical section. A producer that enqueues afterwards owns a new
+// notification; one that enqueued before is already represented by `latest`.
+std::optional<hyremote::RemoteFrame> takeNotifiedFrame(
+    SharedFrameState &frames) noexcept
+{
+    std::lock_guard<std::mutex> lock(frames.mutex);
+    frames.notificationPending = false;
+    return frames.latest;
+}
+
 // The producer has already set notificationPending=true. Returning false
 // from the Qt queued invoke without rolling it back leaves all subsequent
 // frames unnotified, because only frameAvailable() normally clears the flag.
@@ -720,12 +731,7 @@ public:
         // A new served frame invalidates the shared encoded bytes. The cache
         // never outlives one frame, one disconnect or one stop.
         m_sharedUpdate.reset();
-        {
-            std::lock_guard<std::mutex> lock(m_frames->mutex);
-            m_frames->notificationPending = false;
-        }
-
-        auto frame = latestFrame();
+        auto frame = takeNotifiedFrame(*m_frames);
         if (!frame)
             return;
         HYREMOTE_P1_TRACE_FRAME(RfbObserved, *frame, 0);
@@ -2365,10 +2371,14 @@ private:
             const char *tracedEncoding = resized
                 ? "desktop_size"
                 : (usesTrleEncoding(client) ? "trle" : "raw");
+            const char *preferred = client.preferredEncoding == ClientEncoding::Trle
+                ? "trle" : "raw";
+            const PixelSpec &pixel = client.pixels;
             std::fprintf(
                 stderr,
                 "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
-                "area=%llu bytes=%lld encoding=%s since_last_us=%lld "
+                "area=%llu bytes=%lld encoding=%s preferred=%s native_trle=%d "
+                "pixel=%u/%u/%d/%u/%u/%u/%u/%u since_last_us=%lld "
                 "write_accepted=%lld pending_after_write=%lld\n",
                 static_cast<unsigned long long>(frame->id),
                 static_cast<unsigned long long>(traceUpdateId),
@@ -2377,6 +2387,17 @@ private:
                 static_cast<unsigned long long>(tracedArea),
                 static_cast<long long>(update.size()),
                 tracedEncoding,
+                preferred,
+                nativeTrlePixelSpec(pixel) ? 1 : 0,
+                static_cast<unsigned>(pixel.bitsPerPixel),
+                static_cast<unsigned>(pixel.depth),
+                pixel.bigEndian ? 1 : 0,
+                static_cast<unsigned>(pixel.redMax),
+                static_cast<unsigned>(pixel.greenMax),
+                static_cast<unsigned>(pixel.blueMax),
+                static_cast<unsigned>(pixel.redShift),
+                static_cast<unsigned>(pixel.greenShift),
+                static_cast<unsigned>(pixel.blueShift),
                 static_cast<long long>(sinceLastUs),
                 static_cast<long long>(writeAccepted),
                 static_cast<long long>(pendingAfterWrite));
@@ -2634,8 +2655,38 @@ bool runRfbNotificationPostFailureRegression()
             &live, [&] { invoked = true; }, Qt::QueuedConnection);
     }) && frames.notificationPending && !invoked;
     QCoreApplication::processEvents();
+
+    // A consumed A notification must not observe a later B notification's
+    // identity, and a write that happened before consumption merges into B.
+    SharedFrameState ordered;
+    hyremote::RemoteFrame first;
+    first.id = 11;
+    hyremote::RemoteFrame second;
+    second.id = 22;
+    ordered.latest = first;
+    ordered.notificationPending = true;
+    auto seenFirst = takeNotifiedFrame(ordered);
+    const bool firstConsumedOnce = seenFirst && seenFirst->id == 11
+        && !ordered.notificationPending;
+    ordered.latest = second;
+    ordered.notificationPending = true;
+    auto seenSecond = takeNotifiedFrame(ordered);
+    const bool secondConsumedOnce = seenFirst && seenSecond
+        && seenSecond->id == 22 && !ordered.notificationPending
+        && seenFirst->id != seenSecond->id;
+
+    SharedFrameState merged;
+    merged.latest = first;
+    merged.notificationPending = true;
+    merged.latest = second; // producer overwrote before A consumed its token
+    auto seenMerged = takeNotifiedFrame(merged);
+    const bool mergedOnce = seenMerged && seenMerged->id == 22
+        && !merged.notificationPending;
+    const bool atomicMailbox = firstConsumedOnce && secondConsumedOnce && mergedOnce;
+
     return rejectsFalse && rejectsThrow && postsOnce
-        && actualQtRejectsDeadTarget && realQtQueuedSuccess && invoked;
+        && actualQtRejectsDeadTarget && realQtQueuedSuccess && invoked
+        && atomicMailbox;
 }
 
 std::unique_ptr<hyremote::Transport> createRfbTransport(const QHostAddress &listenAddress,
