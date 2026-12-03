@@ -743,6 +743,10 @@ public:
     {
         m_state->target = target;
         m_receiver = new QObject();
+        // start() may be invoked from a non-GUI lifecycle thread. All input
+        // delivery and held-state release must run on the window's GUI thread.
+        if (target && m_receiver->thread() != target->thread())
+            m_receiver->moveToThread(target->thread());
     }
 
     ~QuickInputSink() override { shutdown(); }

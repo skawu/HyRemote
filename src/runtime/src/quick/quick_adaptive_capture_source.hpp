@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -42,6 +43,7 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
         std::mutex mutex;
         std::condition_variable callbacksDrained;
         std::size_t callbacksInFlight = 0;
+        std::unordered_map<std::thread::id, std::size_t> callbacksByThread;
         std::uint64_t generation = 0;
         std::uint64_t surfaceEpoch = 1;
         bool active = false;
@@ -73,8 +75,13 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
                 return;
             std::lock_guard<std::mutex> lock(state->mutex);
             --state->callbacksInFlight;
-            if (state->callbacksInFlight == 0)
-                state->callbacksDrained.notify_all();
+            const auto self = std::this_thread::get_id();
+            const auto it = state->callbacksByThread.find(self);
+            if (it != state->callbacksByThread.end()) {
+                if (--it->second == 0)
+                    state->callbacksByThread.erase(it);
+            }
+            state->callbacksDrained.notify_all();
         }
     };
 
@@ -248,8 +255,16 @@ public:
         // to Core by this wrapper. Once inactive, no new wrapper callback
         // can enter; wait for every already-admitted callback to exit.
         std::unique_lock<std::mutex> lock(state->mutex);
+        std::size_t sameStackCallbacks = 0;
+        const auto self = std::this_thread::get_id();
+        const auto selfCallbacks = state->callbacksByThread.find(self);
+        if (selfCallbacks != state->callbacksByThread.end())
+            sameStackCallbacks = selfCallbacks->second;
+        // A notification handler may synchronously call stop() on the same
+        // GUI stack. That callback cannot finish before stop() returns, so
+        // wait for every OTHER admitted callback and exempt only our stack.
         state->callbacksDrained.wait(lock, [&] {
-            return state->callbacksInFlight == 0;
+            return state->callbacksInFlight <= sameStackCallbacks;
         });
     }
 
@@ -389,6 +404,7 @@ private:
             callback = state->onEvent; // shared_ptr copy is noexcept
             if (callback && *callback) {
                 ++state->callbacksInFlight;
+                ++state->callbacksByThread[std::this_thread::get_id()];
                 drain.admitted = true;
             }
         }

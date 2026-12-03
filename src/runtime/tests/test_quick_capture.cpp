@@ -279,6 +279,27 @@ void testNativeReadbackBatchTimeoutIsOneFailure()
     CHECK(expired.size() == 3 && queued.empty());
 }
 
+void testAdaptiveSameStackStopInsideEvent()
+{
+    auto native = std::make_unique<ControlledQuickSource>();
+    auto publicQt = std::make_unique<ControlledQuickSource>();
+    auto *primary = native.get();
+    HyRemote::detail::AdaptiveQuickCaptureSource source(
+        nullptr, std::move(native), std::move(publicQt));
+    bool stoppedFromCallback = false;
+    CHECK(source.start([](hyremote::RemoteFrame) {},
+                       [&](const hyremote::CaptureEvent &) {
+                           stoppedFromCallback = true;
+                           // Must not wait for this same callback.
+                           source.stop();
+                       }));
+    primary->emitEvent({hyremote::CaptureEventCode::TemporarilyUnavailable,
+                        "same-stack stop", true});
+    CHECK(stoppedFromCallback);
+    // Stop is idempotent and all admitted callbacks have now drained.
+    source.stop();
+}
+
 void testAdaptiveNativeFailureEventCountsOncePerGpuBatch()
 {
     auto native = std::make_unique<ControlledQuickSource>();
@@ -2575,6 +2596,7 @@ int main(int argc, char **argv)
     testD3d11RetirementGateSingleFlightAcrossEpochs();
     testUpstreamQtGrabTargetDprVersionContract();
     testAdaptiveQuickSceneGraphInvalidationFailClosed();
+    testAdaptiveSameStackStopInsideEvent();
     testNativeReadbackBatchTimeoutIsOneFailure();
     testAdaptiveNativeFailureEventCountsOncePerGpuBatch();
     testAdaptiveQuickMalformedNativeFramesTriggerFallback();
