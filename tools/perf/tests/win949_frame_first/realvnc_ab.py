@@ -9,12 +9,12 @@ Viewer — NOT the probe's internal RFB client.
 
 Per segment the script measures:
 - Host process CPU (single-core %) and private memory at 0/1/2 Viewers,
-- Viewer-visible marker delivery latency (WIN949_MARK epoch timestamp ->
-  first on-screen colour *transition* to the marker palette entry; an
+- Viewer window-observed marker latency (WIN949_MARK epoch timestamp ->
+  first Viewer-window colour *transition* to the marker palette entry; an
   observation that already shows the target colour is discarded as
-  ambiguous, per the #1000 review lesson),
+  ambiguous, per the #1000 review lesson). This is not physical present P95,
 - the product's diagnostic CPU-probe JSONL (stage counters, socket queue)
-  which is archived per segment and never mixed with screen-visible timings.
+  which is archived per segment and never mixed with window-observed timings.
 
 Install shape: the candidate is "installed" by materializing one dist tree
 under an `active/` directory (PATH + QT_PLUGIN_PATH point there), then
@@ -52,9 +52,8 @@ import threading
 import time
 from pathlib import Path
 
-import numpy as np
 import psutil
-from PIL import Image, ImageGrab
+from PIL import Image
 
 SPAWNED_PROCESSES = []
 
@@ -81,32 +80,80 @@ class _BitmapInfoHeader(ctypes.Structure):
 
 
 def capture_viewer_window(hwnd):
-    """Sample the Viewer window itself, not the shared desktop: this machine
-    runs concurrent browser/automation windows that cover the desktop between
-    screen grabs, which produced all-white marker samples and 0 detections."""
+    """Sample the Viewer window itself, never the shared desktop.
+
+    Concurrent browser/automation windows cover the desktop between grabs,
+    which previously produced all-white marker samples and 0 detections.
+    Handles are restored and released in finally; GetDIBits is called only
+    after the bitmap is deselected from the memory DC (Win32 contract).
+    """
     user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    ptr = ctypes.c_void_p
+    user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    user32.GetWindowRect.restype = wt.BOOL
+    user32.GetWindowDC.argtypes = [wt.HWND]
+    user32.GetWindowDC.restype = ptr
+    user32.ReleaseDC.argtypes = [wt.HWND, ptr]
+    user32.ReleaseDC.restype = ctypes.c_int
+    user32.PrintWindow.argtypes = [wt.HWND, ptr, wt.UINT]
+    user32.PrintWindow.restype = wt.BOOL
+    gdi32.CreateCompatibleDC.argtypes = [ptr]
+    gdi32.CreateCompatibleDC.restype = ptr
+    gdi32.CreateCompatibleBitmap.argtypes = [ptr, ctypes.c_int, ctypes.c_int]
+    gdi32.CreateCompatibleBitmap.restype = ptr
+    gdi32.SelectObject.argtypes = [ptr, ptr]
+    gdi32.SelectObject.restype = ptr
+    gdi32.GetDIBits.argtypes = [ptr, ptr, wt.UINT, wt.UINT, ptr,
+                                ctypes.POINTER(_BitmapInfoHeader), wt.UINT]
+    gdi32.GetDIBits.restype = ctypes.c_int
+    gdi32.DeleteObject.argtypes = [ptr]
+    gdi32.DeleteObject.restype = wt.BOOL
+    gdi32.DeleteDC.argtypes = [ptr]
+    gdi32.DeleteDC.restype = wt.BOOL
+
     rect = wt.RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return None, None
     w, h = rect.right - rect.left, rect.bottom - rect.top
     if w <= 0 or h <= 0:
         return None, None
-    hdc = user32.GetWindowDC(hwnd)
-    memdc = gdi32.CreateCompatibleDC(hdc)
-    bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
-    gdi32.SelectObject(memdc, bmp)
-    ok = user32.PrintWindow(hwnd, memdc, 2)
-    bi = _BitmapInfoHeader()
-    bi.biSize = ctypes.sizeof(bi)
-    bi.biWidth, bi.biHeight, bi.biPlanes, bi.biBitCount = w, -h, 1, 32
-    buf = ctypes.create_string_buffer(w * h * 4)
-    got = gdi32.GetDIBits(memdc, bmp, 0, h, buf, ctypes.byref(bi), 0)
-    gdi32.DeleteObject(bmp)
-    gdi32.DeleteDC(memdc)
-    user32.ReleaseDC(hwnd, hdc)
-    if not ok or not got:
-        return None, None
-    return Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1), (rect.left, rect.top)
+
+    hdc = memdc = bmp = old = None
+    invalid = ptr(-1).value
+    try:
+        hdc = user32.GetWindowDC(hwnd)
+        if not hdc:
+            return None, None
+        memdc = gdi32.CreateCompatibleDC(hdc)
+        if not memdc:
+            return None, None
+        bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+        if not bmp:
+            return None, None
+        old = gdi32.SelectObject(memdc, bmp)
+        if not old or old == invalid:
+            return None, None
+        if not user32.PrintWindow(hwnd, memdc, 2):
+            return None, None
+        gdi32.SelectObject(memdc, old)
+        old = None
+        bi = _BitmapInfoHeader()
+        bi.biSize = ctypes.sizeof(bi)
+        bi.biWidth, bi.biHeight, bi.biPlanes, bi.biBitCount = w, -h, 1, 32
+        buf = ctypes.create_string_buffer(w * h * 4)
+        got = gdi32.GetDIBits(memdc, bmp, 0, h, buf, ctypes.byref(bi), 0)
+        if got != h:
+            return None, None
+        return Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1), (rect.left, rect.top)
+    finally:
+        if old:
+            gdi32.SelectObject(memdc, old)
+        if bmp:
+            gdi32.DeleteObject(bmp)
+        if memdc:
+            gdi32.DeleteDC(memdc)
+        if hdc:
+            user32.ReleaseDC(hwnd, hdc)
 
 
 def viewer_window_rect(viewer_pids, port):
@@ -264,30 +311,28 @@ class ScreenWatcher(threading.Thread):
         self.pending.append({"seq": seq, "target": target, "t_ms": t_ms})
 
     def run(self):
-        # Sample only the marker neighbourhood (80x80 around the sampling
-        # point). A full-window grab runs at ~10 fps on this desktop, which is
-        # slower than the 5.5 Hz mark rate and back-logs the pending queue so
-        # detect_ms inflates into seconds; an 80x80 grab sustains 30+ fps.
-        half = 40
+        # One pixel of the real Viewer window, never the shared desktop: an
+        # invalid capture is an unobserved sample, not a desktop substitute.
         while not self.stop_flag.is_set():
             now_ms = time.time() * 1000.0
             try:
-                if self.point is None:
+                if self.point is None or self.hwnd is None:
                     time.sleep(self.interval)
                     continue
                 px, py = self.point
-                color = None
-                if self.hwnd is not None:
-                    window, origin = capture_viewer_window(self.hwnd)
-                    if window is not None:
-                        x, y = px - origin[0], py - origin[1]
-                        if 0 <= x < window.width and 0 <= y < window.height:
-                            color = tuple(int(v) for v in window.getpixel((x, y))[:3])
-                if color is None:
-                    bbox = (px - half, py - half, px + half, py + half)
-                    img = np.asarray(ImageGrab.grab(bbox=bbox).convert("RGB"))
-                    color = tuple(int(v) for v in img[half, half])
+                window, origin = capture_viewer_window(self.hwnd)
+                if window is None:
+                    self.last_color = None
+                    time.sleep(self.interval)
+                    continue
+                x, y = px - origin[0], py - origin[1]
+                if not (0 <= x < window.width and 0 <= y < window.height):
+                    self.last_color = None
+                    time.sleep(self.interval)
+                    continue
+                color = tuple(int(v) for v in window.getpixel((x, y))[:3])
             except Exception:
+                self.last_color = None
                 time.sleep(self.interval)
                 continue
             if self.last_color is None:
