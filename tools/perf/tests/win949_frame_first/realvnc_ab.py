@@ -289,6 +289,7 @@ def match_observations(marks, samples, palette=MARK_PALETTE):
             b["start_ms"] < a["end_ms"] for a, b in zip(samples, samples[1:])):
         raise ValueError("nonmonotonic window observation clock")
     detected, ambiguous = [], []
+    uncertain_states = set()
     previous = None
     for sample in samples:
         color = sample["color"]
@@ -309,11 +310,15 @@ def match_observations(marks, samples, palette=MARK_PALETTE):
                 # A sample spanning the source mark has uncertain pixel time.
                 # Preserve that uncertainty instead of inventing a match.
                 reason = "source-mark-inside-sample"
+            elif matches[0]["state"] % len(palette) in uncertain_states:
+                # An earlier ambiguous mark can still explain this colour.
+                reason = "prior-ambiguous-palette-cycle"
             else:
                 reason = None
             for mark in matches:
                 pending.remove(mark)
                 if reason:
+                    uncertain_states.add(mark["state"] % len(palette))
                     ambiguous.append({"seq": mark["seq"], "note": reason})
                 else:
                     detected.append({
@@ -362,6 +367,12 @@ def observation_self_test():
     d, a, p = match_observations([mark, duplicate], [
         sample(-15, -5, black), sample(2010, 2030, white)])
     assert not d and len(a) == 2 and not p
+    d, a, p = match_observations([mark, duplicate], [
+        sample(-15, -5, black), sample(-2, 30, white),
+        sample(100, 110, black), sample(2010, 2030, white)])
+    assert not d and not p and a == [
+        {"seq": 1, "note": "source-mark-inside-sample"},
+        {"seq": 9, "note": "prior-ambiguous-palette-cycle"}]
     d, a, p = match_observations([mark], [
         sample(-15, -5, black), sample(10, 15, None), sample(20, 30, white)])
     assert not d and len(a) == 1 and not p
@@ -744,6 +755,8 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
         res["viewer_observation"] = {
             "observed_viewers": 1 if valid else 0,
             "window_observed_not_physical_present": True,
+            "identity_assumption": "conditional_repeating_palette",
+            "product_latency_qualification_eligible": False,
             "clock": "same_host_epoch_ms",
             "percentile_method": "nearest_rank_p95_p99_of_observation_end",
             "start_ms": start_ms, "end_ms": end_ms,
