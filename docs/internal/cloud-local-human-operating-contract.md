@@ -52,6 +52,32 @@ The Local Owner cannot change the product roadmap, release authorization or publ
 support/crypto claims. Cloud Owner cannot assert local physical evidence from hosted CI.
 Human should never become the fallback worker merely because an Agent stopped asking.
 
+### Rolling improvement through actual product work
+
+The Cloud Owner owns the test contract and reusable measurement method as well
+as root-cause disposition, using the existing execution manual and catalog.
+Do not consume the qualified local machine to design or repeatedly repair
+measurement tooling that Cloud can implement and verify independently. Local
+confirms the real environment, implements approved product changes and runs the
+necessary machine-dependent checks. Keep the original evidence until its
+consumer accepts the result; if a failure invalidates the plan, Cloud revises
+only the affected scope before another expensive run. Both Owners continue
+independent ready work and claim the next eligible task after each actual
+completion, without Human relaying routine instructions.
+
+On each real task result, review avoidable handoff, test, rework and idle cost
+using the existing Issue/PR evidence (time only if actually measured).
+Apply the smallest useful correction to the existing method, driver or task
+boundary, and verify its effect on the next real applicable task. No extra
+report, recurring timer, new worker capability or governance workstream is
+required. A recorded task or revised rule is not proof of delivery or
+improvement; actual receipt, implementation and accepted evidence are.
+After recording a claim, re-read all applicable claims since the selected
+baseline before writing code, not just the newest comment. The first valid
+claim for the same work wins. Comments provide no atomic mutual exclusion;
+stop overlapping writes on discovery, reconcile actual results without
+repeating tests, and use the expected branch head for integration updates.
+
 ## 3. Approved handoff routes
 
 ### Human-started interactive Agent
