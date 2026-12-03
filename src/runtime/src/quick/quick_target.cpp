@@ -18,7 +18,6 @@
 #include <QtQuick/QSGRendererInterface>
 
 #include <algorithm>
-#include <atomic>
 #include <condition_variable>
 #include <cmath>
 #include <cstddef>
@@ -1009,21 +1008,19 @@ TargetComponents createQuickTargetComponents(
         // Compatibility token for existing qualification evidence; the effective
         // HYREMOTE_QUICK_CAPTURE token is emitted by AdaptiveQuickCaptureSource::start().
         qInfo() << "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=GL_RHI_PBO_SOURCE";
-        auto induced = std::make_shared<std::atomic<std::uint64_t>>(0);
         result.capture = std::make_unique<AdaptiveQuickCaptureSource>(
-            window, createExperimentalQuickGlPboCaptureSource(window, induced),
+            window, createExperimentalQuickGlPboCaptureSource(window),
             std::make_unique<QuickCaptureSource>(
-                window, logicalPixelsForComposite), "GL_PBO", induced);
+                window, logicalPixelsForComposite), "GL_PBO");
     }
 #endif
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
     if (selection.route == QuickCaptureRoute::ExperimentalD3d11Staging) {
         qInfo() << "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=D3D11_STAGING_SOURCE";
-        auto induced = std::make_shared<std::atomic<std::uint64_t>>(0);
         result.capture = std::make_unique<AdaptiveQuickCaptureSource>(
-            window, createExperimentalQuickD3d11StagingCaptureSource(window, induced),
+            window, createExperimentalQuickD3d11StagingCaptureSource(window),
             std::make_unique<QuickCaptureSource>(
-                window, logicalPixelsForComposite), "D3D11_STAGING", induced);
+                window, logicalPixelsForComposite), "D3D11_STAGING");
     }
 #endif
     if (!result.capture) {

@@ -20,7 +20,6 @@
 
 #include "detail/composition_support.hpp"
 #include "detail/perf_probe.hpp"
-#include "detail/viewer_capture_demand.hpp"
 #include "hyremote/core/capture_source.hpp"
 #include "hyremote/core/frame.hpp"
 #include "hyremote/core/storage.hpp"
@@ -34,9 +33,7 @@ struct SurfacePlacement
     QRect globalGeometry;
 };
 
-class CompositeCaptureSource final
-    : public hyremote::CaptureSource,
-      public ::HyRemote::detail::CaptureStillnessProof
+class CompositeCaptureSource final : public hyremote::CaptureSource
 {
 public:
     CompositeCaptureSource(CompositeTarget *target,
@@ -55,23 +52,6 @@ public:
         result.cpuReadable = true;
         result.cpuFormats = {hyremote::PixelFormat::Rgba8888};
         return result;
-    }
-
-    bool canProveUnchanged() const noexcept override
-    {
-        std::lock_guard<std::mutex> lock(m_state->mutex);
-        if (!m_state->active || m_state->children.empty())
-            return false;
-        // Unknown-capability children keep the bounded probe; only a unanimous
-        // set of provably unchanged leaf snapshots may defer it.
-        for (const auto &entry : m_state->children) {
-            const auto *child = entry.second ? entry.second->capture.get() : nullptr;
-            const auto *proof = dynamic_cast<
-                const ::HyRemote::detail::CaptureStillnessProof *>(child);
-            if (!proof || !proof->canProveUnchanged())
-                return false;
-        }
-        return true;
     }
 
     bool start(hyremote::FrameReadyHandler onFrame,

@@ -87,8 +87,6 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         std::condition_variable drained;
         QPointer<QQuickWindow> target;
         QObject *dispatcher = nullptr;
-        // Shared with AdaptiveQuickCaptureSource for stillness classification.
-        std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter;
         QThreadPool workers;
         std::uint64_t generation = 0;
         bool active = false;
@@ -172,13 +170,10 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
     };
 
 public:
-    explicit D3d11StagingCaptureSource(
-        QQuickWindow *window,
-        std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter = {})
+    explicit D3d11StagingCaptureSource(QQuickWindow *window)
         : m_state(std::make_shared<State>())
     {
         m_state->target = window;
-        m_state->inducedRenderCounter = std::move(inducedRenderCounter);
     }
     ~D3d11StagingCaptureSource() override { stop(); }
 
@@ -650,8 +645,6 @@ private:
                 }
                 if (shouldUpdate && window && window->isVisible()) {
                     HYREMOTE_P1_COUNT(QuickGlExplicitRender);
-                    if (s->inducedRenderCounter)
-                        s->inducedRenderCounter->fetch_add(1, std::memory_order_relaxed);
                     window->update();
                 }
             });
@@ -685,8 +678,6 @@ private:
                     }
                     if (shouldRender && window && window->isVisible()) {
                         HYREMOTE_P1_COUNT(QuickGlRetirementRender);
-                        if (s->inducedRenderCounter)
-                            s->inducedRenderCounter->fetch_add(1, std::memory_order_relaxed);
                         window->update();
                     }
                 });
@@ -1270,12 +1261,9 @@ QuickNativeStopPostEvidence quickD3d11StopPostEvidence() noexcept
 }
 
 std::unique_ptr<hyremote::CaptureSource>
-createExperimentalQuickD3d11StagingCaptureSource(
-    QQuickWindow *window,
-    std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter)
+createExperimentalQuickD3d11StagingCaptureSource(QQuickWindow *window)
 {
-    return std::make_unique<D3d11StagingCaptureSource>(
-        window, std::move(inducedRenderCounter));
+    return std::make_unique<D3d11StagingCaptureSource>(window);
 }
 
 } // namespace HyRemote::detail

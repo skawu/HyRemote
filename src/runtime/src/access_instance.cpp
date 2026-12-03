@@ -293,7 +293,6 @@ void decrementConnectedClients(const std::shared_ptr<std::atomic<std::size_t>> &
 
 // One Shared Runtime demand gate for both no-viewer sleep and exact-RFB idle feedback.
 using ViewerCaptureDemand = HyRemote::detail::ViewerCaptureDemand;
-using CaptureStillnessProof = HyRemote::detail::CaptureStillnessProof;
 
 // Drains QObject::destroyed notifications independently of Core's callback
 // gate. The Core gate stops callbacks into Session; this gate also protects
@@ -496,7 +495,6 @@ public:
         , m_demand(std::move(demand))
         , m_onRuntimeObservation(std::move(onRuntimeObservation))
     {
-        m_stillnessProof = dynamic_cast<const CaptureStillnessProof *>(m_source.get());
     }
 
     hyremote::CaptureCapabilities capabilities() const override
@@ -662,18 +660,8 @@ public:
             const auto wait = m_demand->waitForCapture();
             if (wait == ViewerCaptureDemand::WaitResult::Stopped)
                 return false;
-            if (wait == ViewerCaptureDemand::WaitResult::Capture) {
-                // Only a static probe wake may be deferred. A Source that can
-                // prove no new content keeps its already published snapshot
-                // served by RFB; no readback and no artificial Qt update.
-                if (m_stillnessProof && m_demand->staticProbeDue()
-                    && m_stillnessProof->canProveUnchanged()
-                    && m_demand->deferStaticProbe()) {
-                    HYREMOTE_P1_COUNT(QuickStaticProofDeferral);
-                    continue;
-                }
+            if (wait == ViewerCaptureDemand::WaitResult::Capture)
                 break;
-            }
             if (wait == ViewerCaptureDemand::WaitResult::IdleTrim) {
                 releaseFreeProcessHeapToOs();
                 continue;
@@ -718,7 +706,6 @@ private:
     std::size_t m_idleReleasesInFlight = 0;
     bool m_idleReleaseStopping = false;
     std::unique_ptr<hyremote::CaptureSource> m_source;
-    const CaptureStillnessProof *m_stillnessProof = nullptr;
     QPointer<QObject> m_target;
     // Owned by the capture wrapper, created on the AccessInstance lifecycle
     // thread and never moved to the source/transport worker threads.

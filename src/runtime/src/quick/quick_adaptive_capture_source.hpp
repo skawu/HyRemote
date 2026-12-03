@@ -12,7 +12,6 @@
 #include <QWindow>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -25,13 +24,11 @@
 #include <vector>
 
 #include "detail/perf_probe.hpp"
-#include "detail/viewer_capture_demand.hpp"
 #include "hyremote/core/capture_source.hpp"
 
 namespace HyRemote::detail {
 
-class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource,
-                                         public CaptureStillnessProof
+class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
 {
     enum class Route : unsigned char { Native, Public };
     struct Pending {
@@ -57,14 +54,6 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource,
         std::uint64_t nativeUnavailableSerial = 0;
         std::string lastNativeUnavailableReason;
         hyremote::TimePoint newestContentPts{};
-        // Render epochs are observations only: a render is NOT proof of pixel
-        // change. Only the absence of any render since a valid published
-        // snapshot, with an unchanged Surface epoch, can prove no new content.
-        std::uint64_t renderEpoch = 0;
-        std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter;
-        std::uint64_t publishedNaturalRenderEpoch = 0;
-        std::uint64_t publishedSurfaceEpoch = 0;
-        bool publishedSnapshot = false;
         std::unordered_map<hyremote::CaptureRequestId, Pending> pending;
         // Per-run immutable callbacks: admission must never copy std::function.
         std::shared_ptr<const hyremote::FrameReadyHandler> onFrame;
@@ -97,17 +86,12 @@ public:
         QQuickWindow *window,
         std::unique_ptr<hyremote::CaptureSource> native,
         std::unique_ptr<hyremote::CaptureSource> publicQt,
-        const char *nativeRouteToken = "NATIVE",
-        std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter = {})
+        const char *nativeRouteToken = "NATIVE")
         : m_native(std::move(native))
         , m_public(std::move(publicQt))
         , m_state(std::make_shared<State>())
         , m_nativeRouteToken(nativeRouteToken ? nativeRouteToken : "NATIVE")
-        , m_inducedRenderCounter(std::move(inducedRenderCounter))
     {
-        if (!m_inducedRenderCounter)
-            m_inducedRenderCounter = std::make_shared<std::atomic<std::uint64_t>>(0);
-        m_state->inducedRenderCounter = m_inducedRenderCounter;
         if (window) {
             // These signals describe Qt's actual Surface, not a GPU model.
             // A callback can be queued on the GUI or render thread; only the
@@ -119,7 +103,6 @@ public:
                     std::lock_guard<std::mutex> lock(state->mutex);
                     ++state->surfaceEpoch;
                     state->newestContentPts = {};
-                    state->publishedSnapshot = false;
                     if (nativeResourceInvalidated && state->nativeEnabled) {
                         state->nativeEnabled = false;
                         HYREMOTE_P1_COUNT(QuickNativeFallback);
@@ -142,15 +125,6 @@ public:
             m_connections.push_back(QObject::connect(
                 window, &QQuickWindow::sceneGraphInvalidated, window,
                 [bump] { bump(true, "scene_graph_invalidated"); }, Qt::DirectConnection));
-            // Any render (natural OR induced by a previous probe) makes the
-            // stillness proof unknown until a new frame is actually published.
-            // This is deliberately NOT treated as a positive change signal.
-            m_connections.push_back(QObject::connect(
-                window, &QQuickWindow::afterRendering, window,
-                [state = m_state] {
-                    std::lock_guard<std::mutex> lock(state->mutex);
-                    ++state->renderEpoch;
-                }, Qt::DirectConnection));
         }
     }
 
@@ -164,17 +138,6 @@ public:
     hyremote::CaptureCapabilities capabilities() const override
     {
         return m_public->capabilities(); // stable across GPU fallback
-    }
-
-    bool canProveUnchanged() const noexcept override
-    {
-        std::lock_guard<std::mutex> lock(m_state->mutex);
-        const auto induced = m_state->inducedRenderCounter->load(std::memory_order_acquire);
-        const auto natural = m_state->renderEpoch > induced
-            ? m_state->renderEpoch - induced : 0;
-        return m_state->active && m_state->publishedSnapshot
-            && natural == m_state->publishedNaturalRenderEpoch
-            && m_state->surfaceEpoch == m_state->publishedSurfaceEpoch;
     }
 
     bool start(hyremote::FrameReadyHandler onFrame,
@@ -197,11 +160,6 @@ public:
             state->nativeUnavailableSerial = 0;
             state->lastNativeUnavailableReason.clear();
             state->newestContentPts = {};
-            state->renderEpoch = 0;
-            state->inducedRenderCounter->store(0, std::memory_order_release);
-            state->publishedNaturalRenderEpoch = 0;
-            state->publishedSurfaceEpoch = 0;
-            state->publishedSnapshot = false;
             state->pending.clear();
             state->onFrame = std::move(frameHandler);
             state->onEvent = std::move(eventHandler);
@@ -513,18 +471,6 @@ private:
             if (!dropPixels && frame.storage && hasContentPts
                 && contentPts > state->newestContentPts)
                 state->newestContentPts = contentPts;
-            // A snapshot is eligible for Source stillness proof only after a
-            // real storage anchor reached the consumer. Empty/stale completions
-            // revoke the proof; any later render revokes it again.
-            if (!dropPixels && frame.storage) {
-                const auto induced = state->inducedRenderCounter->load(std::memory_order_acquire);
-                state->publishedNaturalRenderEpoch =
-                    state->renderEpoch > induced ? state->renderEpoch - induced : 0;
-                state->publishedSurfaceEpoch = state->surfaceEpoch;
-                state->publishedSnapshot = true;
-            } else {
-                state->publishedSnapshot = false;
-            }
             callback = state->onFrame;
             state->pending.erase(it);
             if (!callback || !*callback)
@@ -558,7 +504,6 @@ private:
 
     std::unique_ptr<hyremote::CaptureSource> m_native;
     std::unique_ptr<hyremote::CaptureSource> m_public;
-    std::shared_ptr<std::atomic<std::uint64_t>> m_inducedRenderCounter;
     std::shared_ptr<State> m_state;
     const char *m_nativeRouteToken = "NATIVE";
     std::vector<QMetaObject::Connection> m_connections;
