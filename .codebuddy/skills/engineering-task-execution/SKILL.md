@@ -11,6 +11,7 @@ Root `AGENTS.md` is the single CodeBuddy entry and outranks this Skill.
 
 - Read root `AGENTS.md` and `CONTRIBUTING.md`; for unspecified continuation follow the #768 current dispatch and claim the task. Read the target Issue and latest authoritative comments before editing. Apply the existing lean-engineering rule; reuse a suitable mature skill before writing a new one.
 - Refresh current `develop`, inspect relevant code/tests/docs, and search for overlapping open Issue/PR ownership. Confirm the task has not been superseded or reclassified.
+- 开工读取现行 `docs/internal/naming-conventions.md`，按新增与既有文件分别处理：新增自研源码/头文件/测试源码/技术文档使用小写 `hy` 前缀（固定路径、Qt 模块类型及已发布兼容面按实际约束说明例外）；自有 C++ 类型、函数、成员和宏遵守现行约定，新增实现沿用所在模块 Qt/C++ 风格，不将 #969 未批准的旧类型迁移当作现行规则。新普通 feature/hotfix 分支使用语义化主题，不带 Issue/PR 编号；旧编号分支和受保护 release-preparation 例外不作为新普通分支的先例。
 - For non-trivial work, state a compact contract in the working plan/PR: **user outcome, non-goals, affected routes/layers, API/Qt/platform implications, acceptance criteria, risks, and required evidence**. Separate confirmed facts from hypotheses.
 - When a task is sufficiently bounded, resolve ordinary implementation details from current code and contracts and proceed. Ask Human only when an unresolved choice changes product scope/semantics, public API, architecture, security promises, release scope, or requires an irreversible action.
 
@@ -42,4 +43,5 @@ Root `AGENTS.md` is the single CodeBuddy entry and outranks this Skill.
 - Use the configured incremental build and the existing focused `build.cmd test --test-filter=REGEX` selector (POSIX `sh ./build.cmd test --test-filter=REGEX`) or affected single binary during G0/G1. Reserve unfiltered canonical full runs for risk-authorized G2/G6 under the execution manual; do not create a parallel acceptance command or repeat an unchanged full matrix.
 - Preserve the four peer integration routes (C++, QML, Generic, QPA), the single Shared Runtime, public/private Qt API boundaries, and exact per-cell compatibility claims.
 - A build/CTest pass does not prove physical/native/viewer/installed-consumer behavior unless the relevant evidence exists. Zero discovered/executed tests is invalid evidence.
+- 提交前及 Cloud 独立审查时，直接核对本次新增路径、修改行、Qt/C++ 命名与格式、分支创建时间和主题、中文逻辑 commit/PR 摘要、唯一 `Issue: #N`；检查现有 advisory 报告覆盖不到的内部 `.h`、QML、技术文档与实际兼容例外。发现本次违规就在正常工作单/PR 内修正；已合并历史不重写，不因样式单独触发产品全矩阵，不新增 CI 或门禁。
 - Review the exact diff and base/head identity. Report commands actually run, results, discovered/executed test counts, exact SHA where available, platform/Qt cells tested, unverified claims, known risks, and follow-up ownership. Label unavailable evidence `NOT_RUN` or `NOT VERIFIED`, never PASS.
