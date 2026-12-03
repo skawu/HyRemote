@@ -2422,7 +2422,7 @@ private:
                 stderr,
                 "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
                 "area=%llu bytes=%lld encoding=%s preferred=%s native_trle=%d "
-                "pixel=%u/%u/%d/%u/%u/%u/%u/%u since_last_us=%lld "
+                "pixel=%u/%u/%d/%u/%u/%u/%u/%u/%u since_last_us=%lld "
                 "write_accepted=%lld pending_after_write=%lld\n",
                 static_cast<unsigned long long>(frame->id),
                 static_cast<unsigned long long>(traceUpdateId),
