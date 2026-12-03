@@ -711,6 +711,55 @@ void testAdoptReadbackStorageNoSecondFullFrame()
     auto invalid = adoptReadbackFrameStorage(
         std::shared_ptr<std::byte>{}, 24, 12, 8, 2, ReadbackRowOrder::TopDown);
     CHECK(!invalid);
+
+    // The D3D11 render callback reuses a slot only while no published frame
+    // still owns its pixels; otherwise it must allocate instead of mutating
+    // bytes already delivered to Core/transport.
+    using HyRemote::detail::ReadbackBufferSlot;
+    ReadbackBufferSlot slot;
+    auto first = slot.acquire(24);
+    CHECK(first != nullptr);
+    if (!first)
+        return;
+    const auto *firstBytes = first.get();
+    slot.complete(firstBytes);
+    first.reset(); // only the slot owns it after the readback is terminal
+    auto reused = slot.acquire(24);
+    CHECK(reused != nullptr);
+    CHECK(reused.get() == firstBytes);
+    if (!reused)
+        return;
+    auto published = adoptReadbackFrameStorage(
+        reused, 24, 12, 8, 2, ReadbackRowOrder::TopDown,
+        ReadbackPixelOrder::Bgra8888);
+    CHECK(published != nullptr);
+    slot.complete(reused.get());
+    reused.reset();
+    auto whilePublished = slot.acquire(24);
+    CHECK(whilePublished != nullptr);
+    CHECK(whilePublished.get() != firstBytes);
+    slot.complete(whilePublished.get());
+    whilePublished.reset();
+    published.reset();
+    slot.reset();
+    CHECK(slot.acquire(8) != nullptr);
+
+    ReadbackBufferSlot active;
+    auto pending = active.acquire(8);
+    auto another = active.acquire(8);
+    CHECK(pending != nullptr);
+    CHECK(another != nullptr);
+    CHECK(another.get() != pending.get()); // in-flight bytes are never reused
+
+    // A late completion from a released generation must not unlock a new one.
+    const auto *staleBytes = pending.get();
+    active.reset(); // full source release path
+    auto fresh = active.acquire(8);
+    CHECK(fresh != nullptr);
+    active.complete(staleBytes);
+    auto stillInFlight = active.acquire(8);
+    CHECK(stillInFlight != nullptr);
+    CHECK(stillInFlight.get() != fresh.get());
 }
 
 void testReadbackFrameStorageRowOrderAndPitch()
