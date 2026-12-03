@@ -2357,6 +2357,9 @@ private:
                 resized, width, height, frame->geometry.pixelFormat,
                 frame->geometry.alphaMode, selected.rects());
 
+        const auto encodeStarted = m_traceUpdates
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         QByteArray update;
         if (reused) {
             update = m_sharedUpdate->bytes; // Qt implicit sharing: no re-encode
@@ -2471,7 +2474,7 @@ private:
                 "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
                 "area=%llu bytes=%lld encoding=%s preferred=%s native_trle=%d "
                 "pixel=%u/%u/%d/%u/%u/%u/%u/%u/%u since_last_us=%lld "
-                "write_accepted=%lld pending_after_write=%lld\n",
+                "write_accepted=%lld pending_after_write=%lld encode_us=%lld reused=%d\n",
                 static_cast<unsigned long long>(frame->id),
                 static_cast<unsigned long long>(traceUpdateId),
                 static_cast<unsigned long long>(client.traceViewerId),
@@ -2492,7 +2495,10 @@ private:
                 static_cast<unsigned>(pixel.blueShift),
                 static_cast<long long>(sinceLastUs),
                 static_cast<long long>(writeAccepted),
-                static_cast<long long>(pendingAfterWrite));
+                static_cast<long long>(pendingAfterWrite),
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                    writeStarted - encodeStarted).count()),
+                reused ? 1 : 0);
             if (pendingAfterWrite == 0) {
                 client.tracePendingDrain = false;
                 client.tracePendingBytes = 0;
