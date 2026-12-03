@@ -29,6 +29,66 @@ events. This conservative whole-trace check rejects reconnects and extra
 viewers, including those outside the steady sample window. It does not prove
 that no additional connection existed without receiving a frame.
 
+## Current native-capture comparison profile (#609 / #1016)
+
+This is the existing G5 targeted diagnosis / G6 qualification path, not an
+additional gate. The Cloud Owner owns the profile, measurement method and
+interpretation; the Local Owner owns the authorized Windows build and real
+Viewer execution. Reuse the existing tools and evidence before scheduling a
+new run. The historical #967 offline audit above has its own metadata contract
+(public/GL, separate clock domains); do not mark it passed by translating
+missing fields from this window-observation profile.
+
+| Stage | Fixed existing entry | Required evidence |
+| --- | --- | --- |
+| G0 measurement correction | `python tools/perf/tests/win949_frame_first/realvnc_ab.py --self-test` | Late mark, ambiguous alias/interval, missing baseline, invalid clock and insufficient sample oracle; no Qt/Viewer build |
+| G5 root-cause diagnosis | Existing `realvnc_ab.py` with `--gate-scope one-viewer --backend d3d11 --scenario motion --size 880x540 --phase-ms 250`; A1/B/A2 each 20s | Same build and verified hashes, actual public/native route, identical Viewer/Kit/GPU/loop/scale/refresh/network; 16ms mover; per-arm stage traces and visible samples |
+| G1 implementation | `tools/test/plan_tests.py` advisory + canonical affected `build.cmd test --test-filter=REGEX` for the actual changed contract | Existing case identity, expected oracle, actual build/profile and result; no performance run on an unfinished slice |
+| G2/G6 | Existing mandatory protected checks and original #1016 candidate profile | Complete product acceptance, actual pixels, 0/1/2V and applicable local UI/latency/resources/lifecycle; per-viewer evidence, not a CPU-only or CI-only result |
+
+G5 may use OpenGL instead of D3D11 only for a separately justified unresolved
+stage; no repeated seven-segment test for localization. The seven-segment
+`full` path is a 0/1/2V resource/rollback exercise, not a matched-load A/B/A.
+Its current single observed window is not per-viewer 2V latency qualification.
+A single 20s arm with a 250ms marker period cannot establish P99 with 100
+samples. Do not extend it just to print P99; use the original candidate
+qualification plan when that claim is required.
+
+Keep the actual run evidence under its existing output directory until the
+Cloud Owner has accepted the analysis. Record full source SHA and actual
+fixture/Runtime/plugin/Viewer hashes (same source manifest is not a binary
+identity), executed command/profile, actual route/encoding, environment and
+arm labels. Preserve `result.json` (per-mark source timestamps, observation
+start/end and RGB, matched interval bounds, ambiguous/unclosed/right-censored
+counts, observed Viewer count), per-arm existing frame-trace/CPU JSONL and
+the small relevant host log. Keep full SHA-256 and the minimal sufficient
+redacted excerpts/summary in the owning Issue; clean the temporary outputs
+only after the evidence consumer has accepted them or a replacement durable
+evidence location is verified. A hash alone cannot recover the diagnosis.
+
+`viewer_detect_ms` is a same-host epoch-based window-observation proxy, not
+Viewer decode or physical present. Match in source-time order after the
+measurement interval, not stdout arrival order. A valid transition has a
+known preceding sample and one eligible unresolved mark; a mark occurring
+inside the current sample, duplicate palette candidates and invalid/missing
+baseline are ambiguous. Record sample duration/gap and sample count; do not
+replace missing samples with desktop pixels or silently count ambiguities as
+success. P95/P99 use nearest rank with at least 20/100 valid observations;
+otherwise null. Right-censored is a subset of unclosed marks with less than
+one marker phase of remaining valid observation; it is not a PASS or proof
+of loss. Colour identity is a proxy, not a globally unique frame identity.
+Do not decide a 20–40ms regression if sampling uncertainty/drift overlaps it.
+
+Use the existing `attribute_frame_stages.py` and `analyze_frame_trace.py` on
+each retained host trace, pairing actual request/frame/viewer/update identities.
+Never subtract epoch marker times from steady-clock events without a verified
+bridge, or subtract independent percentiles as if they were paired samples.
+For a current stage regression, the Cloud Owner identifies the affected
+source mechanism and the smallest correction before authorizing implementation;
+if evidence is inadequate, record the exact missing segment. No parameter
+sweep, new runner, arbitrary alternate commands or rerun to obtain a favourable
+number. Original product acceptance conditions and protected gates are unchanged.
+
 ## Tagged Qt source and what to observe
 
 * Qt 5.15.2 (104eae5b17b0ec700391e9539ee3a4f638588194) and Qt 6.8.3
