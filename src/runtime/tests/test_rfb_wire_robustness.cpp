@@ -2065,6 +2065,95 @@ void testRawFallbackBulkPackingPreservesWireBytes()
         waitForDisconnected(socket);
         transport->stop();
     }
+
+    // BGRX + Opaque/Premultiplied: exact Raw bytes are B,G,R,0. Use a
+    // non-zero rectangle origin and padded source stride so the row copy is
+    // exercised rather than the full-frame zero-offset path.
+    constexpr std::uint16_t frameWidth = 24;
+    constexpr std::uint16_t frameHeight = 12;
+    constexpr std::uint16_t originX = 3;
+    constexpr std::uint16_t originY = 2;
+    constexpr std::uint16_t requestWidth = 17;
+    constexpr std::uint16_t requestHeight = 9;
+    constexpr std::size_t paddedStride = frameWidth * 4U + 16U;
+    for (const auto alphaMode : {hyremote::AlphaMode::Opaque,
+                                 hyremote::AlphaMode::Premultiplied}) {
+        const quint16 port = freePort();
+        CHECK(port != 0);
+        if (!port)
+            return;
+        Recorder recorder;
+        auto frame = makeFrame(frameWidth, frameHeight, 0U);
+        auto storage = hyremote::CpuFrameStorage::createSinglePlane(
+            paddedStride, frameHeight);
+        CHECK(storage != nullptr);
+        if (!storage)
+            return;
+        auto *bytes = reinterpret_cast<std::uint8_t *>(storage->mutablePlane(0));
+        CHECK(bytes != nullptr);
+        if (!bytes)
+            return;
+        for (std::size_t row = 0; row < frameHeight; ++row) {
+            for (std::size_t col = 0; col < frameWidth; ++col) {
+                std::uint8_t *pixel = bytes + row * paddedStride + col * 4U;
+                pixel[0] = 128U;
+                pixel[1] = 64U;
+                pixel[2] = 32U;
+                pixel[3] = 128U;
+            }
+        }
+        frame.storage = std::move(storage);
+        frame.geometry.alphaMode = alphaMode;
+        auto transport = startTransport(port, recorder, std::move(frame));
+        CHECK(transport != nullptr);
+        if (!transport)
+            return;
+
+        QTcpSocket socket;
+        std::uint16_t width = 0, height = 0;
+        const bool connected = connectRawRfb(socket, port, false, &width, &height);
+        CHECK(connected);
+        if (connected) {
+            CHECK(width == frameWidth && height == frameHeight);
+            CHECK(sendPixelFormat(socket, 32, 24, char(255), char(255),
+                                  char(255), 16, 8, 0));
+            CHECK(sendSetEncodings(socket, {15, 0}));
+            CHECK(sendUpdateRequest(socket, false, originX, originY,
+                                    requestWidth, requestHeight));
+            const QByteArray header = readExact(socket, 4);
+            CHECK(header.size() == 4);
+            if (header.size() == 4) {
+                CHECK(static_cast<std::uint8_t>(header.at(0)) == 0U);
+                CHECK(readU16(header, 2) == 1U);
+            }
+            const QByteArray rect = readExact(socket, 12);
+            CHECK(rect.size() == 12);
+            if (rect.size() == 12) {
+                CHECK(readU16(rect, 0) == originX
+                      && readU16(rect, 2) == originY);
+                CHECK(readU16(rect, 4) == requestWidth
+                      && readU16(rect, 6) == requestHeight);
+                CHECK(readS32(rect, 8) == 0);
+            }
+            const qsizetype payloadSize =
+                static_cast<qsizetype>(requestWidth) * requestHeight * 4;
+            const QByteArray payload = readExact(socket, payloadSize);
+            CHECK(payload.size() == payloadSize);
+            if (payload.size() == payloadSize) {
+                const std::array<std::uint8_t, 4> expected{
+                    0x20, 0x40, 0x80, 0x00};
+                for (qsizetype pixel = 0; pixel < static_cast<qsizetype>(
+                         requestWidth) * requestHeight; ++pixel) {
+                    for (int byte = 0; byte < 4; ++byte)
+                        CHECK(static_cast<std::uint8_t>(
+                                  payload.at(pixel * 4 + byte)) == expected[byte]);
+                }
+            }
+        }
+        socket.disconnectFromHost();
+        waitForDisconnected(socket);
+        transport->stop();
+    }
 }
 
 // #789: high-entropy TRLE blocks use mode-0 raw CPIXEL, not packed
