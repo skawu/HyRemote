@@ -2565,6 +2565,8 @@ int main(int argc, char **argv)
     testQuickGlPboIdleSubmissionRejectionKeepsEdge();
 #endif
     if (qEnvironmentVariableIsSet("HYREMOTE_QUICK_PUBLIC_PROFILE")) {
+        // 公共采集基准必须明确选择公共路径，不能随产品默认值改变。
+        qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", "public");
         runPublicQuickProfile();
         HyRemote::detail::resetFactories();
         return failures == 0 ? 0 : 1;
@@ -2588,10 +2590,19 @@ int main(int argc, char **argv)
     testQuickRendererCapabilityRouting();
     testCaptureCapabilityContract();
     testD3d11TargetAdmission();
+    // 这两个用例验证 grabToImage 特定契约：resize 后一次请求
+    // 即重试成功、不同 GUI 批次使用独立 grab storage。
+    // 原生按 surface epoch 撤销旧请求、同次 GPU 读回可以共享 storage。
+    const QByteArray previousBackend = qgetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", "public");
     testQuickFactoryAndOwnedFrame();
+    testQuickDeferredRequestsKeepOrderAndFreshPixels();
+    if (previousBackend.isNull())
+        qunsetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    else
+        qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", previousBackend);
     testQuickQueuedRequestsCoalesceWithoutReplayingStalePixels();
     testQuickSingleFlightDispatchPolicy();
-    testQuickDeferredRequestsKeepOrderAndFreshPixels();
     testQuickSingleFlightHiddenRetryQueuesAndDrains();
     testQuickQueuedRequestsDoNotCrossStopRestart();
     testCompletedQuickGrabsCancelTimeouts();

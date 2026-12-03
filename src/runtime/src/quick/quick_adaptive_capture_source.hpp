@@ -45,6 +45,7 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
         std::uint64_t generation = 0;
         std::uint64_t surfaceEpoch = 1;
         bool active = false;
+        bool targetLost = false;
         bool nativeEnabled = false;
         const bool traceAcceptedFrames =
             qEnvironmentVariableIntValue("HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF") == 1;
@@ -125,6 +126,15 @@ public:
             m_connections.push_back(QObject::connect(
                 window, &QQuickWindow::sceneGraphInvalidated, window,
                 [bump] { bump(true, "scene_graph_invalidated"); }, Qt::DirectConnection));
+            // 两个原生 provider 销毁窗口时同步停止并撤销请求；
+            // 由统一适配层通知 Core，避免会话永远停在 Running。
+            m_connections.push_back(QObject::connect(
+                window, &QObject::destroyed, window,
+                [state = m_state] {
+                    deliverEvent(state, currentGeneration(state), Route::Native,
+                        {hyremote::CaptureEventCode::TargetLost,
+                         "the QQuickWindow target was destroyed", false});
+                }, Qt::DirectConnection));
         }
     }
 
@@ -155,6 +165,7 @@ public:
                 return false;
             ++state->generation;
             state->active = true;
+            state->targetLost = false;
             state->nativeEnabled = false;
             state->consecutiveNativeFailures = 0;
             state->nativeUnavailableSerial = 0;
@@ -249,7 +260,8 @@ public:
         std::uint64_t generation;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
-            if (!state->active || state->pending.size() >= kMaxOutstandingRequests)
+            if (!state->active || state->targetLost
+                || state->pending.size() >= kMaxOutstandingRequests)
                 return false;
             generation = state->generation;
             route = state->nativeEnabled ? Route::Native : Route::Public;
@@ -346,8 +358,13 @@ private:
         const char *fallbackCause = nullptr;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
-            if (!state->active || state->generation != generation)
+            if (!state->active || state->generation != generation || state->targetLost)
                 return;
+            if (event.code == hyremote::CaptureEventCode::TargetLost && !event.recoverable) {
+                state->targetLost = true;
+                state->nativeEnabled = false;
+                state->pending.clear(); // Core 收到不可恢复事件后结束本次会话。
+            }
             if (route == Route::Native && event.recoverable
                 && event.code == hyremote::CaptureEventCode::TemporarilyUnavailable) {
                 ++state->nativeUnavailableSerial;
