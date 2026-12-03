@@ -22,10 +22,23 @@ inline std::uint32_t rfbRgb(std::uint8_t r, std::uint8_t g, std::uint8_t b) noex
            | static_cast<std::uint32_t>(b);
 }
 
-inline void appendNativeCpixel(QByteArray &out, std::uint32_t rgb)
+enum class RfbCpixelOrder
 {
-    // Native HyRemote RFB pixels are 32bpp/depth-24, little-endian, shifts 0/8/16. RFC 6143
-    // CPIXEL therefore omits the unused most-significant byte; the wire bytes are R,G,B.
+    Rgb,
+    Bgr,
+};
+
+inline void appendNativeCpixel(QByteArray &out, std::uint32_t rgb,
+                               RfbCpixelOrder order = RfbCpixelOrder::Rgb)
+{
+    // RFC 6143 CPIXEL omits the unused most-significant byte. RGBX wire is
+    // R,G,B; BGRX wire is B,G,R. The source colour stays packed as RGB.
+    if (order == RfbCpixelOrder::Bgr) {
+        out.append(static_cast<char>(rgb & 0xffU));
+        out.append(static_cast<char>((rgb >> 8U) & 0xffU));
+        out.append(static_cast<char>((rgb >> 16U) & 0xffU));
+        return;
+    }
     out.append(static_cast<char>((rgb >> 16U) & 0xffU));
     out.append(static_cast<char>((rgb >> 8U) & 0xffU));
     out.append(static_cast<char>(rgb & 0xffU));
@@ -45,7 +58,8 @@ inline bool appendNativeTrlePayload(QByteArray &out,
                                     std::uint32_t x,
                                     std::uint32_t y,
                                     std::uint32_t width,
-                                    std::uint32_t height)
+                                    std::uint32_t height,
+                                    RfbCpixelOrder order = RfbCpixelOrder::Rgb)
 {
     if (frame.geometry.pixelFormat != hyremote::PixelFormat::Rgba8888 || !frame.storage
         || frame.geometry.planeCount != 1 || width == 0 || height == 0
@@ -155,12 +169,21 @@ inline bool appendNativeTrlePayload(QByteArray &out,
                         const auto *rgba = source + static_cast<std::size_t>(col) * 4U;
                         const std::size_t i =
                             (static_cast<std::size_t>(row) * tileWidth + col) * 3U;
-                        packed[i] = rfbOpaqueChannel(
-                            rgba[0], rgba[3], frame.geometry.alphaMode);
-                        packed[i + 1U] = rfbOpaqueChannel(
-                            rgba[1], rgba[3], frame.geometry.alphaMode);
-                        packed[i + 2U] = rfbOpaqueChannel(
-                            rgba[2], rgba[3], frame.geometry.alphaMode);
+                        if (order == RfbCpixelOrder::Bgr) {
+                            packed[i] = rfbOpaqueChannel(
+                                rgba[2], rgba[3], frame.geometry.alphaMode);
+                            packed[i + 1U] = rfbOpaqueChannel(
+                                rgba[1], rgba[3], frame.geometry.alphaMode);
+                            packed[i + 2U] = rfbOpaqueChannel(
+                                rgba[0], rgba[3], frame.geometry.alphaMode);
+                        } else {
+                            packed[i] = rfbOpaqueChannel(
+                                rgba[0], rgba[3], frame.geometry.alphaMode);
+                            packed[i + 1U] = rfbOpaqueChannel(
+                                rgba[1], rgba[3], frame.geometry.alphaMode);
+                            packed[i + 2U] = rfbOpaqueChannel(
+                                rgba[2], rgba[3], frame.geometry.alphaMode);
+                        }
                     }
                 }
                 continue;
@@ -168,13 +191,13 @@ inline bool appendNativeTrlePayload(QByteArray &out,
 
             if (paletteSize == 1U) {
                 out.append(char(1));  // Solid tile.
-                appendNativeCpixel(out, palette[0]);
+                appendNativeCpixel(out, palette[0], order);
                 continue;
             }
 
             out.append(static_cast<char>(paletteSize));  // Packed palette 2..16.
             for (std::size_t index = 0; index < paletteSize; ++index)
-                appendNativeCpixel(out, palette[index]);
+                appendNativeCpixel(out, palette[index], order);
 
             const int bits = rfbPackedPaletteBits(paletteSize);
             for (std::uint32_t row = 0; row < tileHeight; ++row) {

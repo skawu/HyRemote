@@ -2148,14 +2148,16 @@ private:
                              std::uint16_t x,
                              std::uint16_t y,
                              std::uint16_t width,
-                             std::uint16_t height)
+                             std::uint16_t height,
+                             RfbCpixelOrder order)
     {
         appendU16(message, x);
         appendU16(message, y);
         appendU16(message, width);
         appendU16(message, height);
         appendS32(message, kRfbEncodingTrle);
-        return appendNativeTrlePayload(message, frame, x, y, width, height);
+        return appendNativeTrlePayload(message, frame, x, y, width, height,
+                                       order);
     }
 
     // One decision for the wire encoder and its trace. A viewer may advertise
@@ -2164,7 +2166,8 @@ private:
     bool usesTrleEncoding(const ClientState &client) noexcept
     {
         return client.preferredEncoding == ClientEncoding::Trle
-            && nativeTrlePixelSpec(client.pixels);
+            && (nativeTrlePixelSpec(client.pixels)
+                || bgrxRawPixelSpec(client.pixels));
     }
 
     bool appendFramebufferRectangle(QByteArray &message,
@@ -2182,8 +2185,13 @@ private:
         const auto y = static_cast<std::uint16_t>(rect.y);
         const auto width = static_cast<std::uint16_t>(rect.width);
         const auto height = static_cast<std::uint16_t>(rect.height);
-        if (usesTrleEncoding(client))
-            return appendTrleRectangle(message, frame, x, y, width, height);
+        if (usesTrleEncoding(client)) {
+            const auto order = bgrxRawPixelSpec(client.pixels)
+                ? RfbCpixelOrder::Bgr
+                : RfbCpixelOrder::Rgb;
+            return appendTrleRectangle(message, frame, x, y, width, height,
+                                       order);
+        }
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 
@@ -2349,6 +2357,9 @@ private:
                 resized, width, height, frame->geometry.pixelFormat,
                 frame->geometry.alphaMode, selected.rects());
 
+        const auto encodeStarted = m_traceUpdates
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         QByteArray update;
         if (reused) {
             update = m_sharedUpdate->bytes; // Qt implicit sharing: no re-encode
@@ -2463,7 +2474,7 @@ private:
                 "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
                 "area=%llu bytes=%lld encoding=%s preferred=%s native_trle=%d "
                 "pixel=%u/%u/%d/%u/%u/%u/%u/%u/%u since_last_us=%lld "
-                "write_accepted=%lld pending_after_write=%lld\n",
+                "write_accepted=%lld pending_after_write=%lld encode_us=%lld reused=%d\n",
                 static_cast<unsigned long long>(frame->id),
                 static_cast<unsigned long long>(traceUpdateId),
                 static_cast<unsigned long long>(client.traceViewerId),
@@ -2484,7 +2495,10 @@ private:
                 static_cast<unsigned>(pixel.blueShift),
                 static_cast<long long>(sinceLastUs),
                 static_cast<long long>(writeAccepted),
-                static_cast<long long>(pendingAfterWrite));
+                static_cast<long long>(pendingAfterWrite),
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                    writeStarted - encodeStarted).count()),
+                reused ? 1 : 0);
             if (pendingAfterWrite == 0) {
                 client.tracePendingDrain = false;
                 client.tracePendingBytes = 0;
