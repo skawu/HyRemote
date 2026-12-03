@@ -2084,6 +2084,15 @@ private:
         return appendNativeTrlePayload(message, frame, x, y, width, height);
     }
 
+    // One decision for the wire encoder and its trace. A viewer may advertise
+    // TRLE while its pixel format still forces the Raw fallback; diagnostics
+    // must report the bytes actually on the wire.
+    bool usesTrleEncoding(const ClientState &client) noexcept
+    {
+        return client.preferredEncoding == ClientEncoding::Trle
+            && nativeTrlePixelSpec(client.pixels);
+    }
+
     bool appendFramebufferRectangle(QByteArray &message,
                                     const hyremote::RemoteFrame &frame,
                                     const ClientState &client,
@@ -2099,7 +2108,7 @@ private:
         const auto y = static_cast<std::uint16_t>(rect.y);
         const auto width = static_cast<std::uint16_t>(rect.width);
         const auto height = static_cast<std::uint16_t>(rect.height);
-        if (client.preferredEncoding == ClientEncoding::Trle && nativeTrlePixelSpec(client.pixels))
+        if (usesTrleEncoding(client))
             return appendTrleRectangle(message, frame, x, y, width, height);
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
@@ -2355,7 +2364,7 @@ private:
             const std::uint64_t tracedArea = resized ? 0U : area;
             const char *tracedEncoding = resized
                 ? "desktop_size"
-                : (client.preferredEncoding == ClientEncoding::Trle ? "trle" : "raw");
+                : (usesTrleEncoding(client) ? "trle" : "raw");
             std::fprintf(
                 stderr,
                 "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
