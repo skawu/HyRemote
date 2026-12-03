@@ -766,10 +766,37 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         sdkRoot + QStringLiteral("/missing-qml-payload"), kitRoot);
     ok = ok && checkResult(missingPayload, QStringLiteral("qml"), HySdkInspector::Result::FailObserved);
 
+    const HySdkInspector::Report missingBacking = HySdkInspector::inspect(
+        sdkRoot + QStringLiteral("/missing-qml-backing"), kitRoot);
+    ok = ok && checkResult(missingBacking, QStringLiteral("qml"), HySdkInspector::Result::FailObserved);
+    setSdkRoot(sdkRoot + QStringLiteral("/missing-qml-backing"));
+    setKitRoot(kitRoot);
+    inspectSelectedPaths();
+    ok = ok && inspectionSummary().value(QStringLiteral("status")).toString()
+                   != QStringLiteral("STATIC_PASS");
+
     const HySdkInspector::Report mismatch = HySdkInspector::inspect(
         sdkRoot, QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-mismatch"));
     ok = ok && checkResult(mismatch, QStringLiteral("version-match"), HySdkInspector::Result::FailObserved)
              && checkResult(mismatch, QStringLiteral("kit-binaries"), HySdkInspector::Result::PassObserved);
+
+    const HySdkInspector::Report belowMinimum = HySdkInspector::inspect(
+        sdkRoot, QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-below-minimum"));
+    ok = ok && checkResult(belowMinimum, QStringLiteral("version-match"), HySdkInspector::Result::FailObserved);
+
+    const HySdkInspector::Report noArch = HySdkInspector::inspect(
+        sdkRoot, QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-no-arch"));
+    ok = ok && checkResult(noArch, QStringLiteral("arch-match"), HySdkInspector::Result::UnknownSource);
+
+    const HySdkInspector::Report missingDeploy = HySdkInspector::inspect(
+        sdkRoot + QStringLiteral("/missing-deploy"), kitRoot);
+    ok = ok && checkResult(missingDeploy, QStringLiteral("cmake-package"),
+                           HySdkInspector::Result::FailObserved);
+    setSdkRoot(sdkRoot + QStringLiteral("/missing-deploy"));
+    setKitRoot(kitRoot);
+    inspectSelectedPaths();
+    ok = ok && inspectionSummary().value(QStringLiteral("status")).toString()
+                   != QStringLiteral("STATIC_PASS");
 
     const HySdkInspector::Report qpaOff = HySdkInspector::inspect(
         sdkRoot + QStringLiteral("/qpa-off"), kitRoot);

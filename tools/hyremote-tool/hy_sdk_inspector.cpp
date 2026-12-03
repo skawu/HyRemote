@@ -7,6 +7,7 @@
 #include <QJsonValue>
 #include <QLatin1StringView>
 #include <QRegularExpression>
+#include <QVersionNumber>
 
 namespace {
 
@@ -116,6 +117,33 @@ QString majorVersion(const QString &version)
     return dot <= 0 ? version : version.left(dot);
 }
 
+QVersionNumber parsedVersion(const QString &version)
+{
+    const QString trimmed = version.trimmed();
+    const QStringList parts = trimmed.split(QLatin1Char('.'));
+    if (parts.size() < 2 || parts.size() > 3)
+        return {};
+    QList<int> numbers;
+    for (const QString &part : parts) {
+        bool ok = false;
+        const int value = part.toInt(&ok);
+        if (!ok || value < 0)
+            return {};
+        numbers.push_back(value);
+    }
+    return QVersionNumber(numbers);
+}
+
+QVersionNumber minimumPackageQt(const QString &sdkVersion)
+{
+    const QString major = majorVersion(sdkVersion);
+    if (major == QStringLiteral("5"))
+        return QVersionNumber(5, 15);
+    if (major == QStringLiteral("6"))
+        return QVersionNumber(6, 8);
+    return {};
+}
+
 enum class FlagState { True, False, Unknown };
 
 FlagState flagState(const QString &raw)
@@ -173,7 +201,8 @@ void addRouteChecks(HySdkInspector::Report &report, const QString &sdkRoot,
           "public-header+cmake+runtime", "Open the C++ getting-started guide and verify the selected SDK with a real consumer." },
         { "qml", "QML",
           { QStringLiteral("lib/qml/HyRemote/qmldir"),
-            QStringLiteral("lib/qml/HyRemote/hyremote-qmlplugin.dll") },
+            QStringLiteral("lib/qml/HyRemote/hyremote-qmlplugin.dll"),
+            QStringLiteral("bin/hyremote-qml.dll") },
           "qml-payload", "Open the QML getting-started guide and verify imports from a real consumer." },
         { "generic", "GENERIC",
           { QStringLiteral("lib/HyRemote/plugins/generic/qhyremote.dll") },
@@ -275,6 +304,16 @@ QString localizedCheckText(const QString &text, bool chinese)
         return QStringLiteral("SDK 构建 Qt 与 Kit 的声明 major 匹配。");
     if (text == QStringLiteral("Declared Qt major versions differ."))
         return QStringLiteral("SDK 构建 Qt 与 Kit 的声明 major 不匹配。");
+    if (text == QStringLiteral("Kit Qt version is below the package minimum."))
+        return QStringLiteral("所选 Kit 的 Qt 版本低于 CMake 包最低版本。");
+    if (text == QStringLiteral("Declared Qt major and minimum versions match."))
+        return QStringLiteral("声明的 Qt major 与 CMake 包最低版本均匹配。");
+    if (text == QStringLiteral("At least one Qt version is unparseable."))
+        return QStringLiteral("至少一个 Qt 版本无法解析。");
+    if (text == QStringLiteral("Provide numeric Qt versions such as 6.8.3 or 5.15.2."))
+        return QStringLiteral("请提供 6.8.3 或 5.15.2 这类数字 Qt 版本。");
+    if (text.startsWith(QStringLiteral("Select a Kit matching the SDK manifest Qt major version and CMake package minimum.")))
+        return QStringLiteral("请选择同时满足 SDK manifest major 与 CMake 包最低版本的 Kit。");
     if (text == QStringLiteral("At least one version source is unavailable."))
         return QStringLiteral("至少一个版本来源不可用。");
     if (text == QStringLiteral("Select both an SDK manifest root and a Qt Kit root."))
@@ -293,6 +332,10 @@ QString localizedCheckText(const QString &text, bool chinese)
         return QStringLiteral("声明的架构兼容。");
     if (text == QStringLiteral("Declared architectures differ."))
         return QStringLiteral("声明的架构不匹配。");
+    if (text == QStringLiteral("Architecture metadata is unavailable."))
+        return QStringLiteral("架构元数据不可用。");
+    if (text == QStringLiteral("Provide QT_ARCH in qconfig.pri and ARCH in the SDK manifest."))
+        return QStringLiteral("请在 qconfig.pri 提供 QT_ARCH，并在 SDK manifest 提供 ARCH。");
     if (text == QStringLiteral("Select a Kit matching the SDK manifest architecture."))
         return QStringLiteral("请选择与 SDK manifest 架构匹配的 Kit。");
     if (text == QStringLiteral("Package version file is not readable."))
@@ -479,16 +522,28 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
         QStringLiteral("Select a complete Qt Kit for the declared major version.")));
 
     if (!report.sdkQtVersion.isEmpty() && !report.kitVersion.isEmpty()) {
-        const bool majorOk = majorVersion(report.sdkQtVersion) == majorVersion(report.kitVersion);
-        report.checks.push_back(makeCheck(QStringLiteral("version-match"), QStringLiteral("manifest+kit-metadata"),
-            QStringLiteral("SDK build Qt / Kit declared major version compare"),
-            majorOk ? Result::PassObserved : Result::FailObserved,
-            majorOk ? QStringLiteral("Declared Qt major versions match.")
-                    : QStringLiteral("Declared Qt major versions differ."),
-            QStringLiteral("Select a Kit matching the SDK manifest Qt major version.")));
+        const QVersionNumber sdkVersion = parsedVersion(report.sdkQtVersion);
+        const QVersionNumber kitVersion = parsedVersion(report.kitVersion);
+        const QVersionNumber minimum = minimumPackageQt(report.sdkQtVersion);
+        if (sdkVersion.isNull() || kitVersion.isNull() || minimum.isNull()) {
+            report.checks.push_back(makeCheck(QStringLiteral("version-match"), QStringLiteral("manifest+kit-metadata"),
+                QStringLiteral("SDK build Qt / Kit declared version compare"), Result::UnknownSource,
+                QStringLiteral("At least one Qt version is unparseable."),
+                QStringLiteral("Provide numeric Qt versions such as 6.8.3 or 5.15.2.")));
+        } else {
+            const bool majorOk = sdkVersion.majorVersion() == kitVersion.majorVersion();
+            const bool minimumOk = QVersionNumber::compare(kitVersion, minimum) >= 0;
+            report.checks.push_back(makeCheck(QStringLiteral("version-match"), QStringLiteral("manifest+kit-metadata"),
+                QStringLiteral("SDK build Qt / Kit major and package minimum compare"),
+                majorOk && minimumOk ? Result::PassObserved : Result::FailObserved,
+                !majorOk ? QStringLiteral("Declared Qt major versions differ.")
+                         : !minimumOk ? QStringLiteral("Kit Qt version is below the package minimum.")
+                                      : QStringLiteral("Declared Qt major and minimum versions match."),
+                QStringLiteral("Select a Kit matching the SDK manifest Qt major version and CMake package minimum.")));
+        }
     } else {
         report.checks.push_back(makeCheck(QStringLiteral("version-match"), QStringLiteral("manifest+kit-metadata"),
-            QStringLiteral("declared major version compare"), Result::UnknownSource,
+            QStringLiteral("declared major and minimum version compare"), Result::UnknownSource,
             QStringLiteral("At least one version source is unavailable."),
             QStringLiteral("Select both an SDK manifest root and a Qt Kit root.")));
     }
@@ -511,13 +566,18 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
         QStringLiteral("Do not claim QPA eligibility without exact Qt 6.8.3.")));
 
     if (!report.sdkArch.isEmpty() && !report.kitArch.isEmpty()) {
+        const bool compatible = archCompatible(report.sdkArch, report.kitArch);
         report.checks.push_back(makeCheck(QStringLiteral("arch-match"), QStringLiteral("manifest+kit-metadata"),
             QStringLiteral("declared architecture compare"),
-            archCompatible(report.sdkArch, report.kitArch) ? Result::PassObserved : Result::FailObserved,
-            archCompatible(report.sdkArch, report.kitArch)
-                ? QStringLiteral("Declared architectures are compatible.")
-                : QStringLiteral("Declared architectures differ."),
+            compatible ? Result::PassObserved : Result::FailObserved,
+            compatible ? QStringLiteral("Declared architectures are compatible.")
+                       : QStringLiteral("Declared architectures differ."),
             QStringLiteral("Select a Kit matching the SDK manifest architecture.")));
+    } else {
+        report.checks.push_back(makeCheck(QStringLiteral("arch-match"), QStringLiteral("manifest+kit-metadata"),
+            QStringLiteral("declared architecture compare"), Result::UnknownSource,
+            QStringLiteral("Architecture metadata is unavailable."),
+            QStringLiteral("Provide QT_ARCH in qconfig.pri and ARCH in the SDK manifest.")));
     }
 
     const QString configVersion = readBounded(sdkRoot,
@@ -535,9 +595,10 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
         QStringLiteral("Treat 0.0.0 as an explicit development sentinel; do not infer a release version.")));
 
     const bool cmakeFiles = fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"))
-        && fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteTargets.cmake"));
+        && fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteTargets.cmake"))
+        && fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteDeploy.cmake"));
     report.checks.push_back(makeCheck(QStringLiteral("cmake-package"), QStringLiteral("cmake-config"),
-        QStringLiteral("fixed HyRemoteConfig/Targets paths"),
+        QStringLiteral("fixed HyRemoteConfig/Targets/Deploy paths"),
         cmakeFiles ? Result::PassObserved : Result::FailObserved,
         cmakeFiles ? QStringLiteral("CMake package entry files are present.")
                    : QStringLiteral("CMake package entry file is missing."),
