@@ -39,8 +39,10 @@ bound to that exact SHA instead of historical task identities. Outputs
 from __future__ import annotations
 
 import argparse
+import collections
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
 import json
 import os
 import shutil
@@ -209,6 +211,17 @@ def log(msg: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
 
+def file_sha256(path: Path) -> str | None:
+    try:
+        digest = hashlib.sha256()
+        with Path(path).open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
 def wait_ready(proc, reader, timeout=20.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -274,7 +287,12 @@ class ScreenWatcher(threading.Thread):
         self.hwnd = None           # Viewer window for occlusion-free sampling
         self.pending = []          # marks awaiting an on-screen transition
         self.detected = []         # {"seq", "detect_ms", "first_color"}
-        self.ambiguous = []        # target colour already on screen at mark
+        self.ambiguous = []        # target already observed / no unique cause
+        self.censored = []         # pending when the segment observation stops
+        self.used_transitions = set()  # one source mark owns one transition
+        # Bounded [start,end,colour] history lets a mark delivered by the
+        # 50ms relay resolve against a transition that already happened.
+        self.samples = collections.deque(maxlen=512)
         self.stop_flag = threading.Event()
         self.start()
 
@@ -303,12 +321,71 @@ class ScreenWatcher(threading.Thread):
     def submit_mark(self, seq, state, t_ms):
         target = tuple(self.palette[state % len(self.palette)])
         if self.point is None:
-            self.detected.append({"seq": seq, "detect_ms": None, "note": "no-marker-point"})
-            return
-        if near(self.last_color, target):
-            self.ambiguous.append({"seq": seq, "note": "target-already-on-screen"})
+            self.detected.append({"seq": seq, "detect_ms": None,
+                                  "note": "no-marker-point"})
             return
         self.pending.append({"seq": seq, "target": target, "t_ms": t_ms})
+        self._resolve_pending()
+
+    def _resolve_pending(self):
+        samples = list(self.samples)
+        if not samples:
+            return
+        resolved = {}
+        for mark in list(self.pending):
+            t_ms = mark["t_ms"]
+            target = mark["target"]
+            # A target already visible at the mark timestamp cannot be
+            # attributed to this source event.
+            before = [s for s in samples if s[1] <= t_ms]
+            if before and near(before[-1][2], target):
+                self.ambiguous.append({"seq": mark["seq"],
+                                       "note": "target-already-on-screen"})
+                self.pending.remove(mark)
+                continue
+            hit = None
+            previous_is_target = False
+            for sample in samples:
+                if sample[1] <= t_ms:
+                    previous_is_target = near(sample[2], target)
+                    continue
+                is_target = near(sample[2], target)
+                if is_target and not previous_is_target:
+                    if sample[0] < t_ms:
+                        # The transition happened inside a sample that began
+                        # before the mark; direction is not unique.
+                        self.ambiguous.append({
+                            "seq": mark["seq"],
+                            "note": "transition-inside-sample"})
+                        self.pending.remove(mark)
+                        hit = "ambiguous"
+                        break
+                    hit = sample
+                    break
+                previous_is_target = is_target
+            if hit == "ambiguous":
+                continue
+            if hit is not None:
+                resolved.setdefault(id(hit), {"sample": hit, "marks": []})
+                resolved[id(hit)]["marks"].append(mark)
+        for entry in resolved.values():
+            group = entry["marks"]
+            sample = entry["sample"]
+            key = id(sample)
+            if len(group) > 1 or key in self.used_transitions:
+                self.used_transitions.add(key)
+                for mark in group:
+                    self.ambiguous.append({"seq": mark["seq"],
+                                           "note": "aliased-pending-cluster"})
+                    self.pending.remove(mark)
+                continue
+            mark = group[0]
+            self.used_transitions.add(key)
+            self.detected.append({
+                "seq": mark["seq"],
+                "detect_ms": round(sample[1] - mark["t_ms"], 1),
+                "first_color": sample[2]})
+            self.pending.remove(mark)
 
     def run(self):
         # One pixel of the real Viewer window, never the shared desktop: an
@@ -336,40 +413,15 @@ class ScreenWatcher(threading.Thread):
                 self.last_color = None
                 time.sleep(self.interval)
                 continue
-            if self.last_color is None:
-                # First sample after (re)locating: establish the baseline.
-                # Comparing against None would raise inside near() and kill
-                # this daemon thread, leaving every pending mark unclosed.
-                self.last_color = color
-                continue
-            if not near(color, self.last_color):
-                matches = [m for m in self.pending if near(color, m["target"])]
-                if len(matches) > 1:
-                    # P2 review: with pending marks spanning the palette's
-                    # 2 s repeat period, ONE observed transition cannot tell
-                    # which pending mark it belongs to — drop them all as
-                    # ambiguous instead of fabricating fast/slow samples.
-                    for m in matches:
-                        self.ambiguous.append({"seq": m["seq"],
-                                               "note": "aliased-pending-cluster"})
-                        self.pending.remove(m)
-                elif matches:
-                    m = matches[0]
-                    if m["t_ms"] > sample_start:
-                        # The source mark arrived while this window capture
-                        # was in flight; the colour may already describe it.
-                        # Do not create a negative or back-filled latency.
-                        self.ambiguous.append({
-                            "seq": m["seq"],
-                            "note": "source-mark-after-sample-start"})
-                    else:
-                        self.detected.append({
-                            "seq": m["seq"],
-                            "detect_ms": round(observation_end - m["t_ms"], 1),
-                            "first_color": color})
-                    self.pending.remove(m)
             self.last_color = color
-            time.sleep(self.interval)
+            self.samples.append((sample_start, observation_end, color))
+            self._resolve_pending()
+            elapsed_ms = (time.time() * 1000.0) - sample_start
+            time.sleep(max(0.0, self.interval - elapsed_ms / 1000.0))
+        for mark in self.pending:
+            self.censored.append({"seq": mark["seq"],
+                                  "note": "segment-end-censored"})
+        self.pending.clear()
 
 
 def click_at(x, y):
@@ -620,6 +672,9 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
            "backend": args.backend,
            "requested_capture_backend": ("public" if label.startswith("A") else "native"),
            "route_transition_lines": route_transition_lines,
+           "fixture_sha256": file_sha256(active / "bin" / "win949-frame-fixture.exe"),
+           "remoteaccess_sha256": file_sha256(active / "bin" / "HyRemoteRemoteAccess.dll"),
+           "manifest_sha256": file_sha256(active / "HYREMOTE-MANIFEST.txt"),
            "accepted_frame_counts": {
                "NATIVE": sum(line.endswith("=NATIVE") for line in accepted_frame_lines),
                "PUBLIC": sum(line.endswith("=PUBLIC") for line in accepted_frame_lines),
@@ -634,17 +689,33 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
            "host_log": reader.lines[-25:]}
     if watcher is not None:
         det = [d["detect_ms"] for d in watcher.detected if d.get("detect_ms") is not None]
+        samples_seen = list(watcher.samples)
+        durations = [s[1] - s[0] for s in samples_seen]
+        intervals = [samples_seen[i][0] - samples_seen[i - 1][0]
+                     for i in range(1, len(samples_seen))]
         res["viewer_detect_ms"] = {
             "n": len(det),
             "p50": round(statistics.median(det), 1) if det else None,
-            "p95": (round(sorted(det)[int(len(det) * 0.95) - 1], 1) if len(det) >= 20 else
-                    (max(det) if det else None)),
-            "p99": (round(sorted(det)[int(len(det) * 0.99) - 1], 1) if len(det) >= 100 else
-                    (max(det) if det else None)),
+            "p95": (round(sorted(det)[int(len(det) * 0.95) - 1], 1)
+                    if len(det) >= 20 else None),
+            "p95_insufficient_n": len(det) < 20,
+            "p99": (round(sorted(det)[int(len(det) * 0.99) - 1], 1)
+                    if len(det) >= 100 else None),
+            "p99_insufficient_n": len(det) < 100,
             "ambiguous": len(watcher.ambiguous),
+            "censored": len(watcher.censored),
             "pending_unclosed": len(watcher.pending),
         }
+        res["viewer_sample_stats"] = {
+            "samples": len(samples_seen),
+            "duration_ms_p50": round(statistics.median(durations), 1) if durations else None,
+            "duration_ms_max": round(max(durations), 1) if durations else None,
+            "interval_ms_p50": round(statistics.median(intervals), 1) if intervals else None,
+            "interval_ms_max": round(max(intervals), 1) if intervals else None,
+        }
         res["viewer_detect_samples"] = watcher.detected
+        res["viewer_ambiguous_samples"] = watcher.ambiguous
+        res["viewer_censored_samples"] = watcher.censored
     return res
 
 
