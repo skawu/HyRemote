@@ -107,6 +107,58 @@ private:
     const std::size_t m_stride;
 };
 
+// D3D11 Map/Unmap must stay on Qt's render thread, but the CPU destination
+// allocation can be reused once no published FrameStorage owns it. The slot is
+// owned by the capture state and accessed only under its mutex. An explicit
+// in-flight flag distinguishes the caller's own copy from a published frame;
+// the shared_ptr count then proves no FrameStorage still owns the bytes.
+class ReadbackBufferSlot final {
+public:
+    std::shared_ptr<std::byte> acquire(std::size_t bytes) noexcept
+    {
+        if (bytes == 0)
+            return {};
+        if (!m_inFlight && m_buffer && m_buffer.use_count() == 1
+            && m_bytes >= bytes) {
+            m_inFlight = true;
+            return m_buffer;
+        }
+        try {
+            std::shared_ptr<std::byte> next(
+                new (std::nothrow) std::byte[bytes],
+                std::default_delete<std::byte[]>());
+            if (!next)
+                return {};
+            m_buffer = next;
+            m_bytes = bytes;
+        } catch (...) {
+            return {};
+        }
+        m_inFlight = true;
+        return m_buffer;
+    }
+
+    // A late worker from an earlier generation must not clear the in-flight
+    // guard of a newer acquisition; match the exact buffer identity.
+    void complete(const std::byte *buffer) noexcept
+    {
+        if (m_inFlight && m_buffer.get() == buffer)
+            m_inFlight = false;
+    }
+
+    void reset() noexcept
+    {
+        m_buffer.reset();
+        m_bytes = 0;
+        m_inFlight = false;
+    }
+
+private:
+    std::shared_ptr<std::byte> m_buffer;
+    std::size_t m_bytes = 0;
+    bool m_inFlight = false;
+};
+
 inline std::shared_ptr<const hyremote::FrameStorage> adoptReadbackFrameStorage(
     std::shared_ptr<std::byte> source,
     std::size_t sourceBytes,
