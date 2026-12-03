@@ -11,8 +11,9 @@ Per segment the script measures:
 - Host process CPU (single-core %) and private memory at 0/1/2 Viewers,
 - Viewer window-observed marker latency (WIN949_MARK epoch timestamp ->
   first Viewer-window colour *transition* to the marker palette entry; an
-  observation that already shows the target colour is discarded as
-  ambiguous, per the #1000 review lesson). This is not physical present P95,
+  observation that already shows the target colour without a transition is
+  ambiguous). Match marks to completed observations by source time, not
+  stdout arrival order. This is not physical present P95,
 - the product's diagnostic CPU-probe JSONL (stage counters, socket queue)
   which is archived per segment and never mixed with window-observed timings.
 
@@ -39,7 +40,6 @@ bound to that exact SHA instead of historical task identities. Outputs
 from __future__ import annotations
 
 import argparse
-import collections
 import ctypes
 import ctypes.wintypes as wt
 import hashlib
@@ -274,25 +274,120 @@ class StdoutReader(threading.Thread):
                                        "recv_ms": time.time() * 1000.0})
 
 
+def match_observations(marks, samples, palette=MARK_PALETTE):
+    """Join completed observations to source marks by time, not delivery order.
+
+    detect_ms is the upper end of a window-observation interval, not present.
+    An invalid sample or first sample establishes no transition. A repeating
+    palette cannot distinguish multiple unresolved marks of the same colour.
+    """
+    pending = sorted(marks, key=lambda m: m["seq"])
+    if any(b["seq"] <= a["seq"] or b["t_ms"] < a["t_ms"]
+           for a, b in zip(pending, pending[1:])):
+        raise ValueError("duplicate or nonmonotonic source mark")
+    if any(s["end_ms"] < s["start_ms"] for s in samples) or any(
+            b["start_ms"] < a["end_ms"] for a, b in zip(samples, samples[1:])):
+        raise ValueError("nonmonotonic window observation clock")
+    detected, ambiguous = [], []
+    previous = None
+    for sample in samples:
+        color = sample["color"]
+        if color is None:
+            previous = None
+            continue
+        matches = [m for m in pending
+                   if m["t_ms"] <= sample["end_ms"]
+                   and near(color, palette[m["state"] % len(palette)])]
+        if matches:
+            if len(matches) > 1:
+                reason = "aliased-pending-cluster"
+            elif previous is None:
+                reason = "no-valid-transition-baseline"
+            elif near(color, previous["color"]):
+                reason = "target-already-on-screen"
+            elif matches[0]["t_ms"] > sample["start_ms"]:
+                # A sample spanning the source mark has uncertain pixel time.
+                # Preserve that uncertainty instead of inventing a match.
+                reason = "source-mark-inside-sample"
+            else:
+                reason = None
+            for mark in matches:
+                pending.remove(mark)
+                if reason:
+                    ambiguous.append({"seq": mark["seq"], "note": reason})
+                else:
+                    detected.append({
+                        "seq": mark["seq"],
+                        "detect_ms": round(sample["end_ms"] - mark["t_ms"], 1),
+                        "lower_ms": round(max(0, previous["start_ms"] - mark["t_ms"]), 1),
+                        "first_color": color,
+                        "sample_start_ms": sample["start_ms"],
+                        "sample_end_ms": sample["end_ms"]})
+        previous = sample
+    return detected, ambiguous, pending
+
+
+def observation_percentile(values, fraction, minimum):
+    if len(values) < minimum:
+        return None
+    # Nearest-rank empirical percentile; do not label max of <20/100 P95/P99.
+    return round(sorted(values)[-(-len(values) * int(fraction * 100) // 100) - 1], 1)
+
+
+def observation_self_test():
+    def sample(start, end, color):
+        return {"start_ms": start, "end_ms": end, "color": color}
+
+    mark = {"seq": 1, "state": 1, "t_ms": 0, "recv_ms": 50}
+    black, white = MARK_PALETTE[:2]
+    d, a, p = match_observations([mark], [
+        sample(-15, -5, black), sample(15, 30, white)])
+    assert len(d) == 1 and d[0]["detect_ms"] == 30 and not a and not p
+    # Do not confuse delayed stdout delivery with a source event occurring
+    # inside the capture itself. The latter has no unique pixel timestamp.
+    d, a, p = match_observations([mark], [
+        sample(-15, -5, black), sample(-2, 30, white)])
+    assert not d and a == [{"seq": 1, "note": "source-mark-inside-sample"}] and not p
+    duplicate = {"seq": 9, "state": 1, "t_ms": 2000}
+    d, a, p = match_observations([mark, duplicate], [
+        sample(-15, -5, black), sample(2010, 2030, white)])
+    assert not d and len(a) == 2 and not p
+    d, a, p = match_observations([mark], [
+        sample(-15, -5, black), sample(10, 15, None), sample(20, 30, white)])
+    assert not d and len(a) == 1 and not p
+    d, a, p = match_observations([mark], [sample(10, 30, black)])
+    assert not d and not a and len(p) == 1
+    d, a, p = match_observations([mark], [sample(-15, -5, white),
+                                          sample(10, 30, white)])
+    assert not d and len(a) == 1 and not p
+    try:
+        match_observations([mark, mark], [])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("duplicate mark was accepted")
+    try:
+        match_observations([mark], [sample(10, 5, black)])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("negative sample interval was accepted")
+    assert observation_percentile(list(range(19)), .95, 20) is None
+    assert observation_percentile(list(range(20)), .95, 20) == 18
+    assert observation_percentile(list(range(100)), .99, 100) == 98
+    print("VIEWER_OBSERVATION_SELF_TEST=PASS")
+
+
 class ScreenWatcher(threading.Thread):
-    """Polls the screen, tracks the marker point colour, closes pending marks
-    on the first colour *transition* to the expected palette entry."""
+    """Records window samples for a time-ordered join after the segment."""
 
     def __init__(self, palette=MARK_PALETTE, fps=30):
         super().__init__(daemon=True)
         self.palette = palette
         self.interval = 1.0 / fps
-        self.last_color = None
+        self.observations = []
         self.point = None          # (x, y) screen coords of the marker centre
         self.hwnd = None           # Viewer window for occlusion-free sampling
-        self.pending = []          # marks awaiting an on-screen transition
-        self.detected = []         # {"seq", "detect_ms", "first_color"}
-        self.ambiguous = []        # target already observed / no unique cause
-        self.censored = []         # pending when the segment observation stops
-        self.used_transitions = set()  # one source mark owns one transition
-        # Bounded [start,end,colour] history lets a mark delivered by the
-        # 50ms relay resolve against a transition that already happened.
-        self.samples = collections.deque(maxlen=512)
         self.stop_flag = threading.Event()
         self.start()
 
@@ -318,110 +413,29 @@ class ScreenWatcher(threading.Thread):
             f"(client origin {content[:2]}, client {cw}x{ch}, fb {fb_size[0]}x{fb_size[1]})")
         return True
 
-    def submit_mark(self, seq, state, t_ms):
-        target = tuple(self.palette[state % len(self.palette)])
-        if self.point is None:
-            self.detected.append({"seq": seq, "detect_ms": None,
-                                  "note": "no-marker-point"})
-            return
-        self.pending.append({"seq": seq, "target": target, "t_ms": t_ms})
-        self._resolve_pending()
-
-    def _resolve_pending(self):
-        samples = list(self.samples)
-        if not samples:
-            return
-        resolved = {}
-        for mark in list(self.pending):
-            t_ms = mark["t_ms"]
-            target = mark["target"]
-            # A target already visible at the mark timestamp cannot be
-            # attributed to this source event.
-            before = [s for s in samples if s[1] <= t_ms]
-            if before and near(before[-1][2], target):
-                self.ambiguous.append({"seq": mark["seq"],
-                                       "note": "target-already-on-screen"})
-                self.pending.remove(mark)
-                continue
-            hit = None
-            previous_is_target = False
-            for sample in samples:
-                if sample[1] <= t_ms:
-                    previous_is_target = near(sample[2], target)
-                    continue
-                is_target = near(sample[2], target)
-                if is_target and not previous_is_target:
-                    if sample[0] < t_ms:
-                        # The transition happened inside a sample that began
-                        # before the mark; direction is not unique.
-                        self.ambiguous.append({
-                            "seq": mark["seq"],
-                            "note": "transition-inside-sample"})
-                        self.pending.remove(mark)
-                        hit = "ambiguous"
-                        break
-                    hit = sample
-                    break
-                previous_is_target = is_target
-            if hit == "ambiguous":
-                continue
-            if hit is not None:
-                resolved.setdefault(id(hit), {"sample": hit, "marks": []})
-                resolved[id(hit)]["marks"].append(mark)
-        for entry in resolved.values():
-            group = entry["marks"]
-            sample = entry["sample"]
-            key = id(sample)
-            if len(group) > 1 or key in self.used_transitions:
-                self.used_transitions.add(key)
-                for mark in group:
-                    self.ambiguous.append({"seq": mark["seq"],
-                                           "note": "aliased-pending-cluster"})
-                    self.pending.remove(mark)
-                continue
-            mark = group[0]
-            self.used_transitions.add(key)
-            self.detected.append({
-                "seq": mark["seq"],
-                "detect_ms": round(sample[1] - mark["t_ms"], 1),
-                "first_color": sample[2]})
-            self.pending.remove(mark)
-
     def run(self):
-        # One pixel of the real Viewer window, never the shared desktop: an
-        # invalid capture is an unobserved sample, not a desktop substitute.
+        # No online mark matching: stdout transfer timing must not select
+        # which latency samples survive. Retain only one pixel and times.
         while not self.stop_flag.is_set():
+            if self.point is None or self.hwnd is None:
+                self.stop_flag.wait(self.interval)
+                continue
             sample_start = time.time() * 1000.0
+            color = None
             try:
-                if self.point is None or self.hwnd is None:
-                    time.sleep(self.interval)
-                    continue
                 px, py = self.point
                 window, origin = capture_viewer_window(self.hwnd)
-                if window is None:
-                    self.last_color = None
-                    time.sleep(self.interval)
-                    continue
-                x, y = px - origin[0], py - origin[1]
-                if not (0 <= x < window.width and 0 <= y < window.height):
-                    self.last_color = None
-                    time.sleep(self.interval)
-                    continue
-                color = tuple(int(v) for v in window.getpixel((x, y))[:3])
-                observation_end = time.time() * 1000.0
+                if window is not None:
+                    x, y = px - origin[0], py - origin[1]
+                    if 0 <= x < window.width and 0 <= y < window.height:
+                        color = tuple(int(v) for v in window.getpixel((x, y))[:3])
             except Exception:
-                self.last_color = None
-                time.sleep(self.interval)
-                continue
-            self.last_color = color
-            self.samples.append((sample_start, observation_end, color))
-            self._resolve_pending()
+                pass  # explicit invalid observation, never substitute desktop pixels
+            self.observations.append({"start_ms": sample_start,
+                                      "end_ms": time.time() * 1000.0,
+                                      "color": color})
             elapsed_ms = (time.time() * 1000.0) - sample_start
-            time.sleep(max(0.0, self.interval - elapsed_ms / 1000.0))
-        for mark in self.pending:
-            self.censored.append({"seq": mark["seq"],
-                                  "note": "segment-end-censored"})
-        self.pending.clear()
+            self.stop_flag.wait(max(0.0, self.interval - elapsed_ms / 1000.0))
 
 
 def click_at(x, y):
@@ -595,7 +609,7 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     # and connection setup in some arms biases their mean CPU percentages.
     samples, stop = [], threading.Event()
 
-    watcher = ScreenWatcher() if capture_marks else None
+    watcher = ScreenWatcher() if capture_marks and viewers else None
     vnc_procs = []
     vrect = None
     if viewers:
@@ -617,27 +631,15 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
             if match is None or not watcher.locate_marker(match[0], fb):
                 log(f"{label}: WARNING viewer window/marker not located; "
                     f"latency samples disabled")
-        if watcher is not None:
-            watcher.last_color = None
-
-    # Do not backfill marks generated while the Viewer was opening: those
-    # source timestamps predate the screen observation window and create
-    # fictitious long-lag/aliased delivery samples.
-    seg_marks = []
-    last_seq = reader.marks[-1]["seq"] if reader.marks else -1
+    # Define the measured interval by source time, not stdout delivery order.
+    start_ms = time.time() * 1000.0
+    end_ms = start_ms + seconds * 1000.0
     cpu_t = threading.Thread(target=cpu_percent_core,
                              args=(proc, samples, stop), daemon=True)
     cpu_t.start()
-    deadline = time.time() + seconds
-    while time.time() < deadline:
+    while time.time() * 1000.0 < end_ms:
         if proc.poll() is not None:
             raise RuntimeError(f"{label}: fixture exited during measurement")
-        for m in reader.marks:
-            if m["seq"] > last_seq:
-                last_seq = m["seq"]
-                seg_marks.append(m)
-                if watcher is not None and viewers:
-                    watcher.submit_mark(m["seq"], m["state"], m["t_ms"])
         time.sleep(0.05)
 
     stop.set()
@@ -657,7 +659,12 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
         proc.wait(timeout=8)
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait(timeout=5)
+    reader.join(timeout=2.0)
     time.sleep(1.0)
+    if reader.is_alive():
+        raise RuntimeError(f"{label}: stdout reader did not finish")
+    seg_marks = [m for m in reader.marks if start_ms <= m["t_ms"] < end_ms]
     if sampler_stuck:
         raise RuntimeError(f"{label}: CPU/screen sampler survived segment cleanup")
 
@@ -675,6 +682,12 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
            "fixture_sha256": file_sha256(active / "bin" / "win949-frame-fixture.exe"),
            "remoteaccess_sha256": file_sha256(active / "bin" / "HyRemoteRemoteAccess.dll"),
            "manifest_sha256": file_sha256(active / "HYREMOTE-MANIFEST.txt"),
+           "viewer_sha256": file_sha256(Path(args.vncviewer)),
+           "generic_plugin_sha256": {f.name: file_sha256(f) for f in
+                                      sorted((active / "plugins" / "generic").glob("*.dll"))},
+           "frame_trace_file": env["HYREMOTE_FRAME_TRACE_FILE"],
+           "frame_trace_sha256": file_sha256(Path(env["HYREMOTE_FRAME_TRACE_FILE"])),
+           "probe_sha256": file_sha256(probe_file),
            "accepted_frame_counts": {
                "NATIVE": sum(line.endswith("=NATIVE") for line in accepted_frame_lines),
                "PUBLIC": sum(line.endswith("=PUBLIC") for line in accepted_frame_lines),
@@ -688,38 +701,51 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
            "probe_file": str(probe_file),
            "host_log": reader.lines[-25:]}
     if watcher is not None:
-        det = [d["detect_ms"] for d in watcher.detected if d.get("detect_ms") is not None]
-        samples_seen = list(watcher.samples)
-        durations = [s[1] - s[0] for s in samples_seen]
-        intervals = [samples_seen[i][0] - samples_seen[i - 1][0]
-                     for i in range(1, len(samples_seen))]
+        baseline = [s for s in watcher.observations if s["end_ms"] <= start_ms]
+        observations = baseline[-1:] + [s for s in watcher.observations
+                                       if start_ms < s["end_ms"] <= end_ms]
+        detected, ambiguous, pending = match_observations(seg_marks, observations,
+                                                          watcher.palette)
+        det = [d["detect_ms"] for d in detected]
+        valid = [s for s in observations if s["color"] is not None]
+        durations = [s["end_ms"] - s["start_ms"] for s in observations]
+        intervals = [b["start_ms"] - a["start_ms"]
+                     for a, b in zip(observations, observations[1:])]
+        last_end = valid[-1]["end_ms"] if valid else start_ms
+        censored = [m["seq"] for m in pending
+                    if m["t_ms"] + args.phase_ms > last_end]
         res["viewer_detect_ms"] = {
             "n": len(det),
             "p50": round(statistics.median(det), 1) if det else None,
-            "p95": (round(sorted(det)[int(len(det) * 0.95) - 1], 1)
-                    if len(det) >= 20 else None),
-            "p95_insufficient_n": len(det) < 20,
-            "p99": (round(sorted(det)[int(len(det) * 0.99) - 1], 1)
-                    if len(det) >= 100 else None),
-            "p99_insufficient_n": len(det) < 100,
-            "ambiguous": len(watcher.ambiguous),
-            "censored": len(watcher.censored),
-            "pending_unclosed": len(watcher.pending),
+            "p95": observation_percentile(det, .95, 20),
+            "p99": observation_percentile(det, .99, 100),
+            "ambiguous": len(ambiguous),
+            "pending_unclosed": len(pending),
+            "right_censored": len(censored),
         }
-        res["viewer_sample_stats"] = {
-            "samples": len(samples_seen),
-            "duration_ms_p50": round(statistics.median(durations), 1) if durations else None,
-            "duration_ms_max": round(max(durations), 1) if durations else None,
-            "interval_ms_p50": round(statistics.median(intervals), 1) if intervals else None,
-            "interval_ms_max": round(max(intervals), 1) if intervals else None,
+        res["viewer_observation"] = {
+            "observed_viewers": 1 if valid else 0,
+            "window_observed_not_physical_present": True,
+            "clock": "same_host_epoch_ms",
+            "percentile_method": "nearest_rank_p95_p99_of_observation_end",
+            "start_ms": start_ms, "end_ms": end_ms,
+            "valid_samples": len(valid), "invalid_samples": len(observations) - len(valid),
+            "capture_duration_p95_ms": observation_percentile(durations, .95, 20),
+            "capture_duration_max_ms": max(durations, default=None),
+            "sample_interval_p95_ms": observation_percentile(intervals, .95, 20),
+            "sample_interval_max_ms": max(intervals, default=None),
+            "source_marks": seg_marks, "samples": observations,
+            "ambiguous": ambiguous, "unclosed": pending,
+            "right_censored_seq": censored,
         }
-        res["viewer_detect_samples"] = watcher.detected
-        res["viewer_ambiguous_samples"] = watcher.ambiguous
-        res["viewer_censored_samples"] = watcher.censored
+        res["viewer_detect_samples"] = detected
     return res
 
 
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        observation_self_test()
+        return 0
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dist-a", required=True)
     ap.add_argument("--dist-b", required=True)
@@ -740,7 +766,7 @@ def main():
     ap.add_argument("--size", default="880x540")
     ap.add_argument("--phase-ms", type=int, default=250)
     ap.add_argument("--gate-scope", choices=("full", "one-viewer"),
-                    default="full", help="one-viewer performs only the two 1V arms; "
+                    default="full", help="one-viewer performs the three 1V A/B/A arms; "
                                          "no seven-segment rerun")
     args = ap.parse_args()
     args.port = args.port or None
