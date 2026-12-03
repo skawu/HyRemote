@@ -2276,9 +2276,17 @@ QuickGlPboIdleReleaseProbe runQuickGlPboIdleReleaseProbe()
     // so only "it is a live buffer" is asserted.
     GLuint next = 0;
     gl->glGenBuffers(1, &next);
-    out.bufferRecreated = next != 0 && gl->glIsBuffer(next);
-    if (next)
+    if (next) {
+        // glGenBuffers 只保留名称，首次绑定后才创建缓冲对象。
+        gl->glBindBuffer(kPackTarget, next);
+        gl->glBufferData(kPackTarget, GLsizeiptr(bytes), nullptr, kStreamRead);
+        GLint allocated = 0;
+        gl->glGetBufferParameteriv(kPackTarget, GL_BUFFER_SIZE, &allocated);
+        out.bufferRecreated = gl->glIsBuffer(next)
+            && allocated == static_cast<GLint>(bytes);
+        gl->glBindBuffer(kPackTarget, 0);
         gl->glDeleteBuffers(1, &next);
+    }
 
     render->doneCurrent();
     delete render;
