@@ -196,6 +196,18 @@ bool nativeTrlePixelSpec(const PixelSpec &spec)
            && spec.greenShift == native.greenShift && spec.blueShift == native.blueShift;
 }
 
+// RealVNC commonly negotiates 32bpp LE BGRX (shifts 16/8/0). Since the source
+// is RGBA8888 and all channel maxima are 255, scaleChannel is the identity;
+// the Raw payload is exactly B,G,R,0. This is a byte-order property, not a
+// host-endian assumption. Straight-alpha still needs the black-matte blend.
+bool bgrxRawPixelSpec(const PixelSpec &spec)
+{
+    return spec.bitsPerPixel == 32 && spec.depth == 24 && !spec.bigEndian
+           && spec.trueColor && spec.redMax == 255 && spec.greenMax == 255
+           && spec.blueMax == 255 && spec.redShift == 16
+           && spec.greenShift == 8 && spec.blueShift == 0;
+}
+
 void appendPixelSpec(QByteArray &data, const PixelSpec &spec)
 {
     data.append(static_cast<char>(spec.bitsPerPixel));
@@ -2073,6 +2085,30 @@ private:
                 std::memcpy(target, source, rowBytes);
                 for (std::uint32_t col = 0; col < width; ++col)
                     target[static_cast<std::size_t>(col) * 4U + 3U] = 0U;
+            }
+            return true;
+        }
+
+        // RealVNC BGRX: source RGBA8888 bytes are exactly B,G,R,0 on the wire
+        // when channel maxima are 255. Opaque and premultiplied frames already
+        // carry the black-matte result; straight alpha keeps the generic path.
+        if (bgrxRawPixelSpec(pixels)
+            && frame.geometry.alphaMode != hyremote::AlphaMode::Straight) {
+            const qsizetype offset = message.size();
+            message.resize(offset + static_cast<qsizetype>(pixelBytes));
+            auto *destination = reinterpret_cast<std::uint8_t *>(message.data() + offset);
+            const std::size_t rowBytes = static_cast<std::size_t>(width) * 4U;
+            for (std::uint32_t row = 0; row < height; ++row) {
+                const std::uint8_t *source =
+                    base + (static_cast<std::size_t>(y) + row) * plane->stride
+                         + static_cast<std::size_t>(x) * 4U;
+                std::uint8_t *target = destination + static_cast<std::size_t>(row) * rowBytes;
+                for (std::uint32_t col = 0; col < width; ++col) {
+                    target[static_cast<std::size_t>(col) * 4U] = source[col * 4U + 2U];
+                    target[static_cast<std::size_t>(col) * 4U + 1U] = source[col * 4U + 1U];
+                    target[static_cast<std::size_t>(col) * 4U + 2U] = source[col * 4U];
+                    target[static_cast<std::size_t>(col) * 4U + 3U] = 0U;
+                }
             }
             return true;
         }
