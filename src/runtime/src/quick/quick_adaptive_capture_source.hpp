@@ -12,6 +12,7 @@
 #include <QWindow>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -60,7 +61,8 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource,
         // change. Only the absence of any render since a valid published
         // snapshot, with an unchanged Surface epoch, can prove no new content.
         std::uint64_t renderEpoch = 0;
-        std::uint64_t publishedRenderEpoch = 0;
+        std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter;
+        std::uint64_t publishedNaturalRenderEpoch = 0;
         std::uint64_t publishedSurfaceEpoch = 0;
         bool publishedSnapshot = false;
         std::unordered_map<hyremote::CaptureRequestId, Pending> pending;
@@ -95,12 +97,17 @@ public:
         QQuickWindow *window,
         std::unique_ptr<hyremote::CaptureSource> native,
         std::unique_ptr<hyremote::CaptureSource> publicQt,
-        const char *nativeRouteToken = "NATIVE")
+        const char *nativeRouteToken = "NATIVE",
+        std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter = {})
         : m_native(std::move(native))
         , m_public(std::move(publicQt))
         , m_state(std::make_shared<State>())
         , m_nativeRouteToken(nativeRouteToken ? nativeRouteToken : "NATIVE")
+        , m_inducedRenderCounter(std::move(inducedRenderCounter))
     {
+        if (!m_inducedRenderCounter)
+            m_inducedRenderCounter = std::make_shared<std::atomic<std::uint64_t>>(0);
+        m_state->inducedRenderCounter = m_inducedRenderCounter;
         if (window) {
             // These signals describe Qt's actual Surface, not a GPU model.
             // A callback can be queued on the GUI or render thread; only the
@@ -162,8 +169,11 @@ public:
     bool canProveUnchanged() const noexcept override
     {
         std::lock_guard<std::mutex> lock(m_state->mutex);
+        const auto induced = m_state->inducedRenderCounter->load(std::memory_order_acquire);
+        const auto natural = m_state->renderEpoch > induced
+            ? m_state->renderEpoch - induced : 0;
         return m_state->active && m_state->publishedSnapshot
-            && m_state->renderEpoch == m_state->publishedRenderEpoch
+            && natural == m_state->publishedNaturalRenderEpoch
             && m_state->surfaceEpoch == m_state->publishedSurfaceEpoch;
     }
 
@@ -188,7 +198,8 @@ public:
             state->lastNativeUnavailableReason.clear();
             state->newestContentPts = {};
             state->renderEpoch = 0;
-            state->publishedRenderEpoch = 0;
+            state->inducedRenderCounter->store(0, std::memory_order_release);
+            state->publishedNaturalRenderEpoch = 0;
             state->publishedSurfaceEpoch = 0;
             state->publishedSnapshot = false;
             state->pending.clear();
@@ -506,7 +517,9 @@ private:
             // real storage anchor reached the consumer. Empty/stale completions
             // revoke the proof; any later render revokes it again.
             if (!dropPixels && frame.storage) {
-                state->publishedRenderEpoch = state->renderEpoch;
+                const auto induced = state->inducedRenderCounter->load(std::memory_order_acquire);
+                state->publishedNaturalRenderEpoch =
+                    state->renderEpoch > induced ? state->renderEpoch - induced : 0;
                 state->publishedSurfaceEpoch = state->surfaceEpoch;
                 state->publishedSnapshot = true;
             } else {
@@ -545,6 +558,7 @@ private:
 
     std::unique_ptr<hyremote::CaptureSource> m_native;
     std::unique_ptr<hyremote::CaptureSource> m_public;
+    std::shared_ptr<std::atomic<std::uint64_t>> m_inducedRenderCounter;
     std::shared_ptr<State> m_state;
     const char *m_nativeRouteToken = "NATIVE";
     std::vector<QMetaObject::Connection> m_connections;

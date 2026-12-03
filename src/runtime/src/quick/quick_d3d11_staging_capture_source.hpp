@@ -1,6 +1,8 @@
 #pragma once
 // Internal Qt6 Quick D3D11 staging provider. Compiled only for WIN32 and an
 // exact explicitly qualified Qt Kit; never exported to the public SDK.
+#include <atomic>
+#include <cstdint>
 #include <memory>
 class QQuickWindow;
 #include "hyremote/core/capture_source.hpp"
@@ -15,5 +17,7 @@ void quickD3d11RejectNextStopPostForTest(unsigned count) noexcept;
 QuickNativeStopPostEvidence quickD3d11StopPostEvidence() noexcept;
 
 std::unique_ptr<hyremote::CaptureSource>
-createExperimentalQuickD3d11StagingCaptureSource(QQuickWindow *window);
+createExperimentalQuickD3d11StagingCaptureSource(
+    QQuickWindow *window,
+    std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter = {});
 } // namespace HyRemote::detail

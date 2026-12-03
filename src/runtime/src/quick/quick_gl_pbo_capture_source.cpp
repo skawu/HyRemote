@@ -507,6 +507,9 @@ public:
         QPointer<QOpenGLContext> workerRenderContext;
         QObject *dispatcher = nullptr;
         QMetaObject::Connection workerFinished;
+        // Shared with AdaptiveQuickCaptureSource so its stillness proof can
+        // separate source renders from reads we forced ourselves.
+        std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter;
         std::uint64_t contextEpoch = 0;
         bool workerStopRequested = false;
         bool workerFailed = false;
@@ -618,10 +621,13 @@ public:
     }
 
 public:
-    explicit GlPboCaptureSource(QQuickWindow *window)
+    explicit GlPboCaptureSource(
+        QQuickWindow *window,
+        std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter = {})
         : m_state(std::make_shared<State>())
     {
         m_state->window = window;
+        m_state->inducedRenderCounter = std::move(inducedRenderCounter);
     }
 
     ~GlPboCaptureSource() override { stop(); }
@@ -1048,6 +1054,8 @@ private:
                 // lifetime check can strand a live arm here.
                 if (needsFallbackRender) {
                     HYREMOTE_P1_COUNT(QuickGlExplicitRender);
+                    if (s->inducedRenderCounter)
+                        s->inducedRenderCounter->fetch_add(1, std::memory_order_relaxed);
                     window->update();
                 }
             });
@@ -2549,9 +2557,12 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
 }
 
 std::unique_ptr<hyremote::CaptureSource>
-createExperimentalQuickGlPboCaptureSource(QQuickWindow *window)
+createExperimentalQuickGlPboCaptureSource(
+    QQuickWindow *window,
+    std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter)
 {
-    return std::make_unique<GlPboCaptureSource>(window);
+    return std::make_unique<GlPboCaptureSource>(
+        window, std::move(inducedRenderCounter));
 }
 
 } // namespace HyRemote::detail

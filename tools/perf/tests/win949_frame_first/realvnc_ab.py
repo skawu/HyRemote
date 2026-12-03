@@ -39,6 +39,8 @@ bound to that exact SHA instead of historical task identities. Outputs
 from __future__ import annotations
 
 import argparse
+import ctypes
+import ctypes.wintypes as wt
 import json
 import os
 import shutil
@@ -52,7 +54,7 @@ from pathlib import Path
 
 import numpy as np
 import psutil
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 
 SPAWNED_PROCESSES = []
 
@@ -68,6 +70,43 @@ COLOR_TOL = 24
 def near(a, b):
     return a is not None and b is not None and all(
         abs(int(x) - int(y)) <= COLOR_TOL for x, y in zip(a, b))
+
+
+class _BitmapInfoHeader(ctypes.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                ("biPlanes", wt.WORD), ("biBitCount", wt.WORD),
+                ("biCompression", wt.DWORD), ("biSizeImage", wt.DWORD),
+                ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+                ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+
+def capture_viewer_window(hwnd):
+    """Sample the Viewer window itself, not the shared desktop: this machine
+    runs concurrent browser/automation windows that cover the desktop between
+    screen grabs, which produced all-white marker samples and 0 detections."""
+    user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
+    rect = wt.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None, None
+    w, h = rect.right - rect.left, rect.bottom - rect.top
+    if w <= 0 or h <= 0:
+        return None, None
+    hdc = user32.GetWindowDC(hwnd)
+    memdc = gdi32.CreateCompatibleDC(hdc)
+    bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+    gdi32.SelectObject(memdc, bmp)
+    ok = user32.PrintWindow(hwnd, memdc, 2)
+    bi = _BitmapInfoHeader()
+    bi.biSize = ctypes.sizeof(bi)
+    bi.biWidth, bi.biHeight, bi.biPlanes, bi.biBitCount = w, -h, 1, 32
+    buf = ctypes.create_string_buffer(w * h * 4)
+    got = gdi32.GetDIBits(memdc, bmp, 0, h, buf, ctypes.byref(bi), 0)
+    gdi32.DeleteObject(bmp)
+    gdi32.DeleteDC(memdc)
+    user32.ReleaseDC(hwnd, hdc)
+    if not ok or not got:
+        return None, None
+    return Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1), (rect.left, rect.top)
 
 
 def viewer_window_rect(viewer_pids, port):
@@ -185,6 +224,7 @@ class ScreenWatcher(threading.Thread):
         self.interval = 1.0 / fps
         self.last_color = None
         self.point = None          # (x, y) screen coords of the marker centre
+        self.hwnd = None           # Viewer window for occlusion-free sampling
         self.pending = []          # marks awaiting an on-screen transition
         self.detected = []         # {"seq", "detect_ms", "first_color"}
         self.ambiguous = []        # target colour already on screen at mark
@@ -197,6 +237,7 @@ class ScreenWatcher(threading.Thread):
         client-area origin plus that offset is the sampling point — no pixel
         search needed, which also sidesteps the motion scenario painting the
         same palette colours over large areas."""
+        self.hwnd = hwnd
         import ctypes
         import ctypes.wintypes as wt
         content, cw, ch = client_content_rect(hwnd)
@@ -235,12 +276,20 @@ class ScreenWatcher(threading.Thread):
                     time.sleep(self.interval)
                     continue
                 px, py = self.point
-                bbox = (px - half, py - half, px + half, py + half)
-                img = np.asarray(ImageGrab.grab(bbox=bbox).convert("RGB"))
+                color = None
+                if self.hwnd is not None:
+                    window, origin = capture_viewer_window(self.hwnd)
+                    if window is not None:
+                        x, y = px - origin[0], py - origin[1]
+                        if 0 <= x < window.width and 0 <= y < window.height:
+                            color = tuple(int(v) for v in window.getpixel((x, y))[:3])
+                if color is None:
+                    bbox = (px - half, py - half, px + half, py + half)
+                    img = np.asarray(ImageGrab.grab(bbox=bbox).convert("RGB"))
+                    color = tuple(int(v) for v in img[half, half])
             except Exception:
                 time.sleep(self.interval)
                 continue
-            color = tuple(int(v) for v in img[half, half])
             if self.last_color is None:
                 # First sample after (re)locating: establish the baseline.
                 # Comparing against None would raise inside near() and kill
@@ -461,7 +510,8 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
             if match is None or not watcher.locate_marker(match[0], fb):
                 log(f"{label}: WARNING viewer window/marker not located; "
                     f"latency samples disabled")
-        watcher.last_color = None
+        if watcher is not None:
+            watcher.last_color = None
 
     # Do not backfill marks generated while the Viewer was opening: those
     # source timestamps predate the screen observation window and create

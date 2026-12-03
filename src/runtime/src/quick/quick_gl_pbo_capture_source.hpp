@@ -10,6 +10,7 @@
 #    include <HyRemote/RemoteAccessExport.h>
 #  endif
 #endif
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -32,7 +33,9 @@ namespace HyRemote::detail {
 // Called only when a real QQuickWindow reports OpenGL as its graphics API.
 // The normal public grabToImage route stays the unconditional default.
 HYREMOTE_QUICK_GL_TEST_EXPORT std::unique_ptr<hyremote::CaptureSource>
-createExperimentalQuickGlPboCaptureSource(QQuickWindow *window);
+createExperimentalQuickGlPboCaptureSource(
+    QQuickWindow *window,
+    std::shared_ptr<std::atomic<std::uint64_t>> inducedRenderCounter = {});
 
 // #962 review B1/B2 regression seam. Runs a real offscreen OpenGL session:
 // one PBO allocation reused by a second request, then a simulated
