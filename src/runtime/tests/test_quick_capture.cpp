@@ -2312,6 +2312,8 @@ void testQuickGlPboFallbackPolicy()
     CHECK(result.ran);
     CHECK(result.oneArmPerRender);
     CHECK(result.armReleasedByRender);
+    CHECK(result.staleTimerIsNoOp);
+    CHECK(result.noDemandSkipsGl);
     CHECK(result.glFallbackDelayMs == 0);
     CHECK(result.d3dFallbackDelayMs == 17);
     CHECK(result.ok);

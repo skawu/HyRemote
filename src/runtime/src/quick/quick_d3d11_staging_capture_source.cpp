@@ -629,7 +629,8 @@ private:
         if (!window)
             return;
         std::lock_guard<std::mutex> lock(s->mutex);
-        if (!s->active || s->generation != generation || s->fallbackTimerArmed)
+        if (!s->active || s->generation != generation || s->fallbackTimerArmed
+            || s->queued.empty())
             return;
         s->fallbackTimerArmed = true;
         QTimer::singleShot(kNormalOpportunityMs, s->dispatcher,
