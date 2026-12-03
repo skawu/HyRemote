@@ -715,6 +715,26 @@ private:
     std::shared_ptr<State> m_state;
 };
 
+void destroyRunReceiver(QPointer<QObject> &guard) noexcept
+{
+    QObject *receiver = guard.data();
+    if (!receiver)
+        return;
+    guard.clear();
+    if (receiver->thread() == QThread::currentThread()) {
+        delete receiver;
+        return;
+    }
+    if (receiver->thread() && receiver->thread()->isRunning()) {
+        if (QMetaObject::invokeMethod(receiver,
+                                      [receiver] { delete receiver; },
+                                      Qt::BlockingQueuedConnection)) {
+            return;
+        }
+    }
+    delete receiver;
+}
+
 class QuickInputSink final : public hyremote::InputSink
 {
 public:
@@ -722,6 +742,7 @@ public:
         : m_state(std::make_shared<State>())
     {
         m_state->target = target;
+        m_receiver = new QObject();
     }
 
     ~QuickInputSink() override { shutdown(); }
@@ -764,10 +785,14 @@ public:
         if (!scheduleDrain)
             return;
 
-        if (!QMetaObject::invokeMethod(dispatcher, [state] { drainOnGuiThread(state); }, Qt::QueuedConnection)) {
+        QObject *receiver = m_receiver.data();
+        if (!receiver)
+            return;
+        if (!QMetaObject::invokeMethod(receiver, [state] { drainOnGuiThread(state); }, Qt::QueuedConnection)) {
             std::lock_guard<std::mutex> lock(state->mutex);
             state->drainScheduled = false;
-            throw std::runtime_error("failed to queue remote input drain to the Qt Quick GUI thread");
+            if (!state->shutdownRequested)
+                throw std::runtime_error("failed to queue remote input drain to the Qt Quick GUI thread");
         }
     }
 
@@ -786,15 +811,26 @@ public:
             state->drainScheduled = false;
         }
 
-        if (!dispatcher)
-            return;
-
         const auto release = [state] { releaseHeldStateOnGuiThread(state); };
-        if (QThread::currentThread() == dispatcher->thread()) {
-            release();
+        QObject *receiver = m_receiver.data();
+        if (!receiver) {
+            if (dispatcher && QThread::currentThread() == dispatcher->thread())
+                release();
             return;
         }
-        (void)QMetaObject::invokeMethod(dispatcher, release, Qt::QueuedConnection);
+        if (QThread::currentThread() == receiver->thread()) {
+            release();
+        } else if (receiver->thread() && receiver->thread()->isRunning()) {
+            const bool invoked = QMetaObject::invokeMethod(
+                receiver, release, Qt::BlockingQueuedConnection);
+            if (!invoked)
+                release();
+        } else {
+            release();
+        }
+        // Deleting the run-owned receiver also cancels any queued drain that
+        // was posted by a late worker input after stop.
+        destroyRunReceiver(m_receiver);
     }
 
 private:
@@ -961,6 +997,7 @@ private:
     }
 
     std::shared_ptr<State> m_state;
+    QPointer<QObject> m_receiver;
 };
 
 }  // namespace

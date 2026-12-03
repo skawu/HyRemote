@@ -720,6 +720,26 @@ private:
     std::function<void()> m_onRuntimeObservation;
 };
 
+void destroyRunReceiver(QPointer<QObject> &guard) noexcept
+{
+    QObject *receiver = guard.data();
+    if (!receiver)
+        return;
+    guard.clear();
+    if (receiver->thread() == QThread::currentThread()) {
+        delete receiver;
+        return;
+    }
+    if (receiver->thread() && receiver->thread()->isRunning()) {
+        if (QMetaObject::invokeMethod(receiver,
+                                      [receiver] { delete receiver; },
+                                      Qt::BlockingQueuedConnection)) {
+            return;
+        }
+    }
+    delete receiver;
+}
+
 }  // namespace
 
 // #174: the interface watcher. Qt has no portable per-interface address-change signal, so a low-frequency poll is
@@ -775,6 +795,7 @@ struct AccessInstance::Impl
     QString listenInterface;
     std::unique_ptr<hyremote::Session> session;
     std::shared_ptr<hyremote::InputSink> inputSink;
+    QPointer<QObject> cursorReceiver;
     std::optional<Error> error;
     std::optional<hyremote::SessionError> acknowledgedRecoverableError;
     SessionErrorRevision acknowledgedRecoverableRevision;
@@ -932,6 +953,7 @@ struct AccessInstance::Impl
 
         if (!session) {
             inputSink.reset();
+            destroyRunReceiver(cursorReceiver);
             return;
         }
 
@@ -940,6 +962,9 @@ struct AccessInstance::Impl
         session->stop();
         if (inputSink)
             inputSink->shutdown();
+        // The cursor worker is stopped before its run-owned GUI receiver is
+        // synchronously destroyed, so no queued refresh can outlive unload.
+        destroyRunReceiver(cursorReceiver);
         session.reset();
         inputSink.reset();
         resetErrorAcknowledgement();
@@ -1616,7 +1641,14 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
         std::atomic<bool> refreshPending{false};
     };
     const auto cursorState = std::make_shared<CursorCacheState>();
-    effectiveSecurity.cursorProvider = [guard = QPointer<QObject>(targetObject), cursorState](
+    destroyRunReceiver(cursorReceiver);
+    auto *cursorReceiverObject = new QObject();
+    if (targetObject && cursorReceiverObject->thread() != targetObject->thread())
+        cursorReceiverObject->moveToThread(targetObject->thread());
+    cursorReceiver = cursorReceiverObject;
+    effectiveSecurity.cursorProvider =
+        [guard = QPointer<QObject>(targetObject),
+         receiverGuard = QPointer<QObject>(cursorReceiverObject), cursorState](
                                             int remoteX,
                                             int remoteY,
                                             std::uint32_t sourceWidth,
@@ -1756,8 +1788,13 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
             cached = cursorState->snapshot;
         }
         if (!cursorState->refreshPending.exchange(true)) {
+            QObject *receiver = receiverGuard.data();
+            if (!receiver) {
+                cursorState->refreshPending.store(false);
+                return cached;
+            }
             QMetaObject::invokeMethod(
-                object,
+                receiver,
                 [guard, readSnapshot, cursorState] {
                     if (guard) {
                         auto fresh = readSnapshot();
