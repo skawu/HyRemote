@@ -13,6 +13,7 @@ Root `AGENTS.md` is the single CodeBuddy entry and outranks this Skill.
 - Refresh current `develop`, inspect relevant code/tests/docs, and search for overlapping open Issue/PR ownership. Confirm the task has not been superseded or reclassified.
 - 开工读取现行 `docs/internal/naming-conventions.md`，按新增与既有文件分别处理：新增自研源码/头文件/测试源码/技术文档使用小写 `hy` 前缀（固定路径、Qt 模块类型及已发布兼容面按实际约束说明例外）；自有 C++ 类型、函数、成员和宏遵守现行约定，新增实现沿用所在模块 Qt/C++ 风格，不将 #969 未批准的旧类型迁移当作现行规则。新普通 feature/hotfix 分支使用语义化主题，不带 Issue/PR 编号；旧编号分支和受保护 release-preparation 例外不作为新普通分支的先例。
 - For non-trivial work, state a compact contract in the working plan/PR: **user outcome, non-goals, affected routes/layers, API/Qt/platform implications, acceptance criteria, risks, and required evidence**. Separate confirmed facts from hypotheses.
+- 开工从已批准的产品/WBS 验收合同反向确定完整成果，逐项对应已满足的源码及实际证据、剩余实施、真实资格和正式交付；在原任务内维护差额而非另造清单。局部 PR、实验、单项性能提升或 CI PASS 只结算其覆盖的条款，不得缩小原目标或替代产品化。每个切片结束立即按原合同实施下一未满足项；无法证明的适用能力保持未完成，禁止用回退或环境不足伪装完成，亦不扩大到未授权后端。
 - When a task is sufficiently bounded, resolve ordinary implementation details from current code and contracts and proceed. Ask Human only when an unresolved choice changes product scope/semantics, public API, architecture, security promises, release scope, or requires an irreversible action.
 
 ## 2. Continue through implementation and validation
@@ -26,6 +27,7 @@ Root `AGENTS.md` is the single CodeBuddy entry and outranks this Skill.
 ## 3. Debug before fixing
 
 - When a bug, test failure, or environment discrepancy appears, establish the failure first: read the exact error, reproduce it, identify the affected layer, and separate product, build-system, and environment causes before changing code.
+- 影响架构、协议、Qt/平台机制、API 行为、设计变更、根因或阻塞判断的技术事实，必须先核对对应版本的一手规范/API 文档/实现源码（具体章节、符号及适用条件），再与实际本仓及依赖/两端调用链对照，用最小独立反例、标准字节向量或可复核调用推导证伪。已有实现、测试夹具、模型记忆及其他 Agent 判断均不是规范依据。Cloud 在冻结合同前核实关键前提，Local 实施前复核；事实不明标记假设，不据此改协议、重构、扩大测试或制造 Human 裁决。发现错误先撤销错误结论和相应未验收设计，复用仍有效成果，立即继续正确路线。普通确定性代码不要求另写研究报告。
 - State one concrete hypothesis and run the smallest experiment that can disprove it. Do not stack unrelated fixes or treat a green test as proof of a root cause it did not exercise.
 - After a failed experiment, record what changed in the evidence and update the hypothesis. Do not keep the same explanation after its prediction failed.
 - These debugging-discipline concepts are adapted from `obra/superpowers`
@@ -43,5 +45,6 @@ Root `AGENTS.md` is the single CodeBuddy entry and outranks this Skill.
 - Use the configured incremental build and the existing focused `build.cmd test --test-filter=REGEX` selector (POSIX `sh ./build.cmd test --test-filter=REGEX`) or affected single binary during G0/G1. Reserve unfiltered canonical full runs for risk-authorized G2/G6 under the execution manual; do not create a parallel acceptance command or repeat an unchanged full matrix.
 - Preserve the four peer integration routes (C++, QML, Generic, QPA), the single Shared Runtime, public/private Qt API boundaries, and exact per-cell compatibility claims.
 - A build/CTest pass does not prove physical/native/viewer/installed-consumer behavior unless the relevant evidence exists. Zero discovered/executed tests is invalid evidence.
+- 完整成果收口时，Cloud 对照原产品验收条款与实际默认/安装路径独立复核：实际用户可用、必要功能与兼容正确、适用性能/资源和真实端到端证据、正式晋升/交付边界；只按原合同和受影响风险验收，不增加门禁、测试矩阵或文档。剩余未实施/未证实条款留在原任务及任务池，明确下一可执行动作，不能关闭总目标后另开零散优化任务。
 - 提交前及 Cloud 独立审查时，直接核对本次新增路径、修改行、Qt/C++ 命名与格式、分支创建时间和主题、中文逻辑 commit/PR 摘要、唯一 `Issue: #N`；检查现有 advisory 报告覆盖不到的内部 `.h`、QML、技术文档与实际兼容例外。发现本次违规就在正常工作单/PR 内修正；已合并历史不重写，不因样式单独触发产品全矩阵，不新增 CI 或门禁。
 - Review the exact diff and base/head identity. Report commands actually run, results, discovered/executed test counts, exact SHA where available, platform/Qt cells tested, unverified claims, known risks, and follow-up ownership. Label unavailable evidence `NOT_RUN` or `NOT VERIFIED`, never PASS.
