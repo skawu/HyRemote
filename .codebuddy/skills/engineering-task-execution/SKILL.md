@@ -20,7 +20,7 @@ Root `AGENTS.md` defines the role and authority. Use this method only for the re
 ## 2. Continue through implementation and validation
 
 - Execute the whole nonblocked path: inspect, reproduce, implement, test, diagnose failures, repair, re-test, review the diff, and record results. Do not stop after planning or a status summary while useful nonblocked work remains.
-- Follow the existing root `AGENTS.md` Stop / Continuation Contract. `NOT_RUN`, a red test, a failed experiment, a pending review gate, or an OBSERVE CI run is an evidence/action gap, not by itself a reason to idle.
+- Follow the role and continuation section of root `AGENTS.md`. `NOT_RUN`, a red test, a failed experiment, a pending review gate, or an OBSERVE CI run is an evidence/action gap, not by itself a reason to idle.
 - If one route is blocked, record the precise blocker and continue with non-overlapping work or an automatable alternative. Preserve the existing useful progress-update rule for long-running local work; report actual phase, evidence, blocker, and next action rather than repeated empty status messages.
 - Classify failures using evidence: task regression, pre-existing product defect, build-system defect, or environment/infrastructure. Fix issues within scope; otherwise create or update the appropriate defect follow-up and continue what is not blocked.
 - Request Human action only after automatable alternatives are exhausted, and state the exact action/checklist, decision options, consequences, and recommended option.

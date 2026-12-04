@@ -90,16 +90,7 @@ runs in the Qt-free `authority-governance` lane; `ci-merge-verdict` requires tha
 lane to succeed, and the protected develop ruleset requires `ci-merge-verdict`.
 No client setting, plugin or hook is involved.
 
-The guard fails closed when:
-
-- the anchor, the workspace rule or the `script-planning` Skill is removed, or
-  the anchor loses `alwaysApply: true` / the `tmp/` script gate;
-- any executable script lives outside the planned directories
-  (`tmp/`, the repository root and `.codebuddy/` are always rejected);
-- a new tracked script is not declared in
-  `tests/release-readiness/script_inventory.txt` (the planned register), or a
-  declared script no longer exists;
-- the guard is no longer registered in the grouped runner.
+The guard fails closed on invalid tracked script placement, mismatch with the planned script inventory, or missing registration of the guard. AI prompt wording and Skill presence are checked by normal review, not by product CI; the CodeBuddy runtime hook and actual tracked script checks remain intact.
 
 `script_inventory.txt` is the planned register: declare a new script there
 during task planning, before creating it. It doubles as the archive-safe
@@ -129,7 +120,7 @@ not the facts: facts stay in `AGENTS.md`, git and Issues.
 
 Discovery entry is `.codebuddy/skills/<name>/SKILL.md`. On this client the
 `.agents/skills/` path is **not** discovered (measured 2026-10-27, see
-`memory/project_codebuddy_skill_discovery.md`). `engineering-task-execution`
+`memory/archive/project_codebuddy_skill_discovery.md`). `engineering-task-execution`
 is the project-owned Skill restored from commit `42cf41e` after `9078c1e`
 moved it to the non-discoverable path. Its debugging-discipline section is
 adapted from `obra/superpowers` `systematic-debugging` v7.0.1 (MIT).
@@ -160,8 +151,7 @@ Maintenance rules:
   git history, debugging recipes, or anything already in `AGENTS.md`,
   `.codebuddy/rules/` or the current code.
 - **One entry per topic.** Update an existing topic file instead of creating a
-  near-duplicate; keep `MEMORY.md` in sync (index line count equals topic file
-  count). Remove or archive entries that turn out to be wrong or stale.
+  near-duplicate; keep `MEMORY.md` in sync (index links equal active topic files; archived topics are excluded). When a decision changes, replace or archive the conflicting topic in the same change before adding a new rule. Do not append competing instructions.
 - **Verify before recommending.** A memory naming a file, symbol or flag only
   claims it existed when written; confirm against the current repository first.
 - **Keep it desensitised.** No credentials, customer paths, device addresses,
