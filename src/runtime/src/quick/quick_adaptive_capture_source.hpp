@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QQuickWindow>
 #include <QScreen>
+#include <QThread>
 #include <QWindow>
 
 #include <algorithm>
@@ -98,6 +99,7 @@ public:
         : m_native(std::move(native))
         , m_public(std::move(publicQt))
         , m_state(std::make_shared<State>())
+        , m_window(window)
         , m_nativeRouteToken(nativeRouteToken ? nativeRouteToken : "NATIVE")
     {
         if (window) {
@@ -245,6 +247,30 @@ public:
             state->onEvent = {};
             state->nativeEnabled = false;
         }
+        // Disconnect every native/Adaptive cross-thread slot before the GUI
+        // render-loop barrier. Then synchronize ordinary basic/threaded loops
+        // on the GUI thread through Qt's own releaseResources(), without any
+        // State lock or waiting for a future frame.
+        for (const auto &connection : m_connections)
+            QObject::disconnect(connection);
+        m_connections.clear();
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+        if (m_window) {
+            if (m_window->thread() == QThread::currentThread()) {
+                m_window->releaseResources();
+            } else if (m_window->thread()
+                       && m_window->thread()->isRunning()) {
+                QMetaObject::invokeMethod(
+                    m_window,
+                    [window = m_window.data()] {
+                        if (window)
+                            window->releaseResources();
+                    },
+                    Qt::BlockingQueuedConnection);
+            }
+        }
+#endif
+
         // Backend stop() is the callback quiescence contract. Never call it
         // from a backend's own onFrame/onEvent callback (would deadlock).
         if (m_native)
@@ -538,6 +564,7 @@ private:
     std::unique_ptr<hyremote::CaptureSource> m_native;
     std::unique_ptr<hyremote::CaptureSource> m_public;
     std::shared_ptr<State> m_state;
+    QPointer<QQuickWindow> m_window;
     const char *m_nativeRouteToken = "NATIVE";
     std::vector<QMetaObject::Connection> m_connections;
 };

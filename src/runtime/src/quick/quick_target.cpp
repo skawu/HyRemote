@@ -17,6 +17,11 @@
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGRendererInterface>
 
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+#  include <private/qquickwindow_p.h>
+#  include <private/qsgrenderloop_p.h>
+#endif
+
 #include <algorithm>
 #include <condition_variable>
 #include <cmath>
@@ -1004,6 +1009,27 @@ private:
     QPointer<QObject> m_receiver;
 };
 
+bool quickNativeWindowEligible(QQuickWindow *window)
+{
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+    if (!window)
+        return false;
+    const QQuickWindowPrivate *priv = QQuickWindowPrivate::get(window);
+    if (!priv || priv->renderControl || !priv->windowManager)
+        return false;
+    // Use Qt's actual render-loop object identity. RenderControl and custom
+    // loops have no ordinary windowManager release barrier we can prove.
+    const QByteArray loopClass =
+        priv->windowManager->metaObject()->className();
+    return loopClass == QByteArrayLiteral("QSGBasicRenderLoop")
+        || loopClass == QByteArrayLiteral("QSGThreadedRenderLoop");
+#else
+    // Qt5 / non-private build keeps its existing native route; this exception
+    // is deliberately limited to exact Qt 6.8.3.
+    return window != nullptr;
+#endif
+}
+
 }  // namespace
 
 TargetComponents createQuickTargetComponents(
@@ -1025,6 +1051,7 @@ TargetComponents createQuickTargetComponents(
         || qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_NATIVE_CAPTURE");
     const bool disableGl = qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_GL_PBO");
     const bool disableD3d11 = qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_D3D11");
+    const bool nativeWindowEligible = quickNativeWindowEligible(window);
     const auto *ri = window->rendererInterface();
     const auto selection = selectQuickCaptureRoute(
         ri ? ri->graphicsApi() : QSGRendererInterface::Unknown,
@@ -1045,7 +1072,8 @@ TargetComponents createQuickTargetComponents(
 #endif
     );
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
-    if (selection.route == QuickCaptureRoute::ExperimentalOpenGlPbo) {
+    if (nativeWindowEligible
+        && selection.route == QuickCaptureRoute::ExperimentalOpenGlPbo) {
         // Compatibility token for existing qualification evidence; the effective
         // HYREMOTE_QUICK_CAPTURE token is emitted by AdaptiveQuickCaptureSource::start().
         qInfo() << "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=GL_RHI_PBO_SOURCE";
@@ -1056,7 +1084,8 @@ TargetComponents createQuickTargetComponents(
     }
 #endif
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
-    if (selection.route == QuickCaptureRoute::ExperimentalD3d11Staging) {
+    if (nativeWindowEligible
+        && selection.route == QuickCaptureRoute::ExperimentalD3d11Staging) {
         qInfo() << "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=D3D11_STAGING_SOURCE";
         result.capture = std::make_unique<AdaptiveQuickCaptureSource>(
             window, createExperimentalQuickD3d11StagingCaptureSource(window),

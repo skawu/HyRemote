@@ -297,6 +297,23 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
                 HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING=1)
             message(STATUS "  Windows Qt6.8.3 D3D11 staging capture enabled; public fallback retained")
         endif()
+        if(NOT HYREMOTE_QT_MAJOR STREQUAL "5"
+           AND Qt6Core_VERSION VERSION_EQUAL 6.8.3
+           AND (HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
+                OR HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING))
+            # AR-04 minimal exception: native Quick capture may read the real
+            # window's renderControl/windowManager and synchronize ordinary
+            # basic/threaded loops. Private types never leave this Runtime
+            # translation unit and never enter the public Qt dependency surface.
+            find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS QuickPrivate)
+            if(NOT TARGET Qt6::QuickPrivate)
+                message(FATAL_ERROR
+                    "Native Quick capture requires the exact Qt 6.8.3 QuickPrivate development target")
+            endif()
+            target_link_libraries(hyremote-remoteaccess PRIVATE Qt6::QuickPrivate)
+            target_compile_definitions(hyremote-remoteaccess PRIVATE
+                HYREMOTE_HAS_QUICK_PRIVATE=1)
+        endif()
         set(HYREMOTE_REMOTEACCESS_WITH_QUICK TRUE CACHE INTERNAL
             "Common runtime was built with the Qt Quick target adapter" FORCE)
     else()
