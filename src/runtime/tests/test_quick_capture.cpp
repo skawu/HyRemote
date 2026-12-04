@@ -2635,9 +2635,6 @@ void testQuickRunReceiverRetiresAtQtQuit()
     CHECK(QCoreApplication::exec() == 0);
     CHECK(run.retired());
     CHECK(receiver.isNull());
-    CHECK(!run.begin(QThread::currentThread(), [] {}));
-    HyRemote::detail::GuiRunReceiver freshRun;
-    CHECK(!freshRun.begin(QThread::currentThread(), [] {}));
     CHECK(queuedRuns.load() == 0);
     CHECK(frames.load() == 0);
 
@@ -2661,6 +2658,17 @@ void testQuickRunReceiverRetiresAtQtQuit()
         std::cerr << "QTDIRECTQUIT_RETIRE="
                   << (stoppedOnWorker.load() ? "PASS" : "FAIL") << std::endl;
     }
+
+    // A host can enter a new event loop after Qt retired the previous run.
+    // A new run must be admitted when that event loop services GUI calls.
+    bool restarted = false;
+    QTimer::singleShot(0, qApp, [&] {
+        restarted = run.begin(QThread::currentThread(), [] {});
+        QCoreApplication::exit(0);
+    });
+    CHECK(QCoreApplication::exec() == 0);
+    CHECK(restarted);
+    CHECK(run.retired());
 }
 
 int main(int argc, char **argv)
