@@ -87,7 +87,7 @@ Rules:
 
 - 最新正式发行：`V0.3.5.1`，正式标签 `v0.3.5.1` 指向 `main@3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de`，发行形式为源码发行。
 - `V0.3.5.2` 客户维护 train 已激活（未发布）；以 #790 优先、#567 归因后收口；#567/#790 仍开放，不得宣称客户现场问题已解决。
-- Human 2026-12-04 方案 B：V0.3.6.0 为 #609 原生采集完整产品化；Tool H-T01=B 完整范围迁 V0.3.7.0，Docker 条件计划迁 V0.3.8.0。\n- 旧 Tool 候选 #1076 禁止晋升；新候选须独立精确 SHA 验收与完整发行门禁。
+- Human 2026-12-04 方案 B：V0.3.6.0 为 #609 原生采集完整产品化；Tool H-T01=B 完整范围迁 V0.3.7.0，Docker 条件计划迁 V0.3.8.0。\n- 旧 Tool 候选 #1076 禁止晋升；#586 已接受 `62223df8` 的安装工作流证据，#581 四项静态检查差额已领取；新候选须独立精确 SHA 验收与完整发行门禁。
 - HyRemote 是独立开源 SDK/Runtime 产品；HyRemoteView 是独立客户端仓库。HyRemote 仓库不得加入高级功能或商业功能描述/实现；View 的功能、G3/G4/Gate-D/Gate-I 状态不得混作 HyRemote 发行事实。
 - Windows x86_64 是当前必须完成真实资格验证的平台；Qt 6.8.3 是四种接入方式的参考资格单元，Qt 5.15.2 仅保留 C++/Widgets Limited 路径。Linux、ARM64、嵌入式 Linux、Wayland/EGLFS 仍为用户验证待完成，不得推导为 Supported。Qt 6.5/6.12 在 V1.0 GA 后另行准入。
 - 当前任务、版本激活、mandatory children 与候选选择以本文件引用的[唯一产品路线图](docs/internal/product-version-delivery-roadmap-2026-10-23.md)、#594 和 `.github/release/release-trains.json` 为准；历史 charter、旧 Issue 正文和旧 PR 描述不能覆盖当前事实。
