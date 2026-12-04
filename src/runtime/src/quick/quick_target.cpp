@@ -63,6 +63,26 @@
 namespace HyRemote::detail {
 namespace {
 
+void destroyRunReceiver(QPointer<QObject> &guard) noexcept
+{
+    QObject *receiver = guard.data();
+    if (!receiver)
+        return;
+    guard.clear();
+    if (receiver->thread() == QThread::currentThread()) {
+        delete receiver;
+        return;
+    }
+    if (receiver->thread() && receiver->thread()->isRunning()) {
+        if (QMetaObject::invokeMethod(receiver,
+                                      [receiver] { delete receiver; },
+                                      Qt::BlockingQueuedConnection)) {
+            return;
+        }
+    }
+    delete receiver;
+}
+
 // Qt Quick output frame geometry is expressed in pixels, while grabToImage's
 // targetSize is NOT the same pixel contract across Qt versions: Qt5 takes it
 // literally, Qt6 multiplies it by the window's effective device pixel ratio.
@@ -111,6 +131,9 @@ public:
     {
         m_state->target = target;
         m_state->logicalPixelsForComposite = logicalPixelsForComposite;
+        m_receiver = new QObject();
+        if (target && m_receiver->thread() != target->thread())
+            m_receiver->moveToThread(target->thread());
     }
 
     hyremote::CaptureCapabilities capabilities() const override
@@ -136,6 +159,12 @@ public:
         if (m_state->target->thread() != app->thread())
             return false;
 
+        if (m_receiver.isNull()) {
+            m_receiver = new QObject();
+            if (m_receiver->thread() != app->thread())
+                m_receiver->moveToThread(app->thread());
+        }
+
         // Every start/stop is a new capture lifetime. GUI tasks and Qt grab
         // ready/timer callbacks from a prior lifetime must not publish into
         // new handlers even if the same CaptureSource is started again.
@@ -152,34 +181,42 @@ public:
             std::make_shared<const hyremote::FrameReadyHandler>(std::move(onFrame));
         m_state->onEvent =
             std::make_shared<const hyremote::CaptureEventHandler>(std::move(onEvent));
+        m_state->dispatcher = m_receiver;
         m_state->active = true;
         return true;
     }
 
     void stop() noexcept override
     {
-        std::unique_lock<std::mutex> lock(m_state->mutex);
-        m_state->active = false;
-        ++m_state->generation;
-        m_state->pendingRequests.clear();
-        m_state->singleFlight.reset();
-        m_state->onFrame = {};
-        m_state->onEvent = {};
+        QPointer<QObject> receiver;
+        {
+            std::unique_lock<std::mutex> lock(m_state->mutex);
+            m_state->active = false;
+            ++m_state->generation;
+            m_state->pendingRequests.clear();
+            m_state->singleFlight.reset();
+            m_state->onFrame = {};
+            m_state->onEvent = {};
+            m_state->dispatcher = {};
+            receiver = std::exchange(m_receiver, {});
 
-        // Ready/timer continuations may still exist after stop, but they all check active before
-        // entering a Core callback. A callback that already entered is drained here.
-        m_state->callbacksDrained.wait(lock, [this] { return m_state->callbacksInFlight == 0; });
+            // Ready/timer continuations may still exist after stop, but they all check active before
+            // entering a Core callback. A callback that already entered is drained here.
+            m_state->callbacksDrained.wait(lock, [this] { return m_state->callbacksInFlight == 0; });
+        }
+        // Deleting the run-owned receiver also cancels grab dispatches still
+        // queued to the global application object.
+        destroyRunReceiver(receiver);
     }
 
     bool requestFrame(const hyremote::CaptureRequest &request) override
     {
-        QObject *dispatcher = QCoreApplication::instance();
-        if (!dispatcher)
-            return false;
-
         const std::shared_ptr<State> state = m_state;
         std::lock_guard<std::mutex> lock(state->mutex);
         if (!state->active)
+            return false;
+        QObject *dispatcher = state->dispatcher.data();
+        if (!dispatcher)
             return false;
 
         // Core can issue two requests before the GUI queue is serviced.
@@ -212,6 +249,7 @@ private:
         std::mutex mutex;
         std::condition_variable callbacksDrained;
         QPointer<QQuickWindow> target;
+        QPointer<QObject> dispatcher;
         bool logicalPixelsForComposite = false; // immutable source identity
         bool active = false;
         std::uint64_t generation = 0;
@@ -336,7 +374,7 @@ private:
                 // Deferred requests are never satisfied from the previous
                 // grab. Schedule one fresh GUI batch only AFTER the previous
                 // callback has fully published every accepted identity.
-                QObject *dispatcher = QCoreApplication::instance();
+                QObject *dispatcher = state->dispatcher.data();
                 if (dispatcher && QMetaObject::invokeMethod(
                         dispatcher, [state, generation] {
                             dispatchQueuedBatchOnGuiThread(state, generation);
@@ -718,6 +756,7 @@ private:
     }
 
     std::shared_ptr<State> m_state;
+    QPointer<QObject> m_receiver;
 };
 
 void destroyRunReceiver(QPointer<QObject> &guard) noexcept
