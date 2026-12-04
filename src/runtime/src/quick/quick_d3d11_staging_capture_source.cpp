@@ -113,6 +113,7 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         QMetaObject::Connection passConnection;
         QMetaObject::Connection renderConnection;
         QMetaObject::Connection invalidationConnection;
+        QMetaObject::Connection frameEndConnection;
         // Qt shutdown and target deletion must quiesce before a later
         // ~CaptureSource can no longer queue to the stopped GUI loop.
         QMetaObject::Connection targetDestroyedConnection;
@@ -318,8 +319,10 @@ public:
             QObject::disconnect(s->passConnection);
             QObject::disconnect(s->renderConnection);
             QObject::disconnect(s->invalidationConnection);
+            QObject::disconnect(s->frameEndConnection);
             QObject::disconnect(s->targetDestroyedConnection);
             QObject::disconnect(s->appQuitConnection);
+            s->frameEndConnection = {};
             s->targetDestroyedConnection = {};
             s->appQuitConnection = {};
             s->passConnection = {};
@@ -460,6 +463,19 @@ public:
                     s->invalidationConnection = QObject::connect(
                         window, &QQuickWindow::sceneGraphInvalidated,
                         window, [s] { onInvalidated(s); },
+                        Qt::DirectConnection);
+                    // #609: a staged copy of the frame's render target can
+                    // only be mapped after that frame's Present has been
+                    // submitted. afterFrameEnd is emitted on the render
+                    // thread after endFrame/Present, so a non-blocking Map
+                    // there turns a completed readback around one frame
+                    // earlier than the next frame's afterRendering and can
+                    // drop the extra retirement render entirely. Outside a
+                    // frame beginExternalCommands() is a no-op, so the same
+                    // retire path is reused without raw command recording.
+                    s->frameEndConnection = QObject::connect(
+                        window, &QQuickWindow::afterFrameEnd,
+                        window, [s, window] { onAfterRender(s, window, true); },
                         Qt::DirectConnection);
                 }
                 if (!window->isVisible()) {
@@ -938,8 +954,11 @@ private:
             });
     }
 
+    // Shared by two render-thread edges: afterRendering submits a new staging
+    // copy, while afterFrameEnd (post-Present) only retires an already
+    // submitted readback.
     static void onAfterRender(const std::shared_ptr<State> &s,
-                              QQuickWindow *window)
+                              QQuickWindow *window, bool frameEnded = false)
     {
         RenderDrain drain(*s);
         if (!drain.admitted)
@@ -958,6 +977,10 @@ private:
         {
             std::lock_guard<std::mutex> lock(s->mutex);
             if (!s->active)
+                return;
+            // A new copy needs this frame's render pass; the frame-end edge
+            // may only observe a readback that was already submitted.
+            if (frameEnded && !s->staging)
                 return;
             // Deadline completion may have retired an entire submitted
             // batch before the GPU made the staging texture mappable.
