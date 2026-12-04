@@ -477,6 +477,10 @@ private:
 class GlPboCaptureSource final : public hyremote::CaptureSource
 {
 public:
+    // Which lifecycle edge reached the GUI teardown. Only the target's own
+    // destruction is exempt from the render-loop barrier.
+    enum class StopOrigin : unsigned char { Gui, Foreign, TargetDestroyed };
+
     // #790 review (P1): deterministic GPU-free rejection probe. It runs the
     // real maybeQueueIdleRelease decision against a private State; the class is
     // internal (anonymous namespace), so this seam never leaks into any API.
@@ -697,6 +701,12 @@ public:
             surface->create();
             if (!surface->isValid()) {
                 delete surface;
+                // A start that never became active must leave no stop receiver
+                // behind: the receiver is created on this GUI thread and has no
+                // pending stop event of its own.
+                delete s->stopDispatcher;
+                s->stopDispatcher = nullptr;
+                s->stopComplete = true;
                 return false;
             }
             s->offscreen = surface;
@@ -716,7 +726,8 @@ public:
         // the worker before the target or application is torn down.
         s->targetDestroyedConnection = QObject::connect(
             s->window.data(), &QObject::destroyed, s->window.data(),
-            [s] { stopOnGuiThread(s); }, Qt::DirectConnection);
+            [s] { stopOnGuiThread(s, StopOrigin::TargetDestroyed); },
+            Qt::DirectConnection);
         s->appQuitConnection = QObject::connect(
             QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
             QCoreApplication::instance(), [s] { stopOnGuiThread(s); },
@@ -756,7 +767,7 @@ public:
                     try {
                         admitted = bool(QObject::connect(
                             &request, &QObject::destroyed, s->stopDispatcher,
-                            [s] { stopOnGuiThread(s, true); },
+                            [s] { stopOnGuiThread(s, StopOrigin::Foreign); },
                             Qt::BlockingQueuedConnection));
                     } catch (...) {
                         // Connection allocation failed; retry while the run is live.
@@ -787,8 +798,9 @@ public:
     }
 
     static void stopOnGuiThread(const std::shared_ptr<State> &s,
-                                [[maybe_unused]] bool foreignStop = false) noexcept
+                                StopOrigin origin = StopOrigin::Gui) noexcept
     {
+        const bool foreignStop = origin == StopOrigin::Foreign;
         std::unique_ptr<GlRetireWorker> worker;
         QOffscreenSurface *surface = nullptr;
         QObject *dispatcher = nullptr;
@@ -821,11 +833,14 @@ public:
             s->onFrame = {};
             s->onEvent = {};
 #if defined(HYREMOTE_HAS_QUICK_PRIVATE)
-            // The adaptive wrapper has disconnected its render slots before
-            // entering this provider. For a foreign caller the render-loop
-            // barrier must run on this existing GUI teardown path, not on
-            // the calling thread. Never hold State::mutex across Qt's wait.
-            if (foreignStop) {
+            // This provider owns its render slots, so it also owns the barrier
+            // that must run between disconnect and resource release. A direct
+            // GUI stop and a Qt quit (aboutToQuit handler) both arrive here on
+            // the GUI thread; a foreign stop arrives through stopDispatcher.
+            // A target being destroyed is already joined by Qt inside its own
+            // render loop and must never be touched. Never hold State::mutex
+            // across Qt's wait.
+            if (origin != StopOrigin::TargetDestroyed) {
                 QQuickWindow *window = s->window.data();
                 guard.unlock();
                 if (quickNativeWindowEligible(window))

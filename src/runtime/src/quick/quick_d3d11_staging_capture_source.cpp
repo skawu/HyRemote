@@ -175,6 +175,10 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
     };
 
 public:
+    // Which lifecycle edge reached the GUI teardown. Only the target's own
+    // destruction is exempt from the render-loop barrier.
+    enum class StopOrigin : unsigned char { Gui, Foreign, TargetDestroyed };
+
     explicit D3d11StagingCaptureSource(QQuickWindow *window)
         : m_state(std::make_shared<State>())
     {
@@ -226,7 +230,7 @@ public:
         // by stopOnGuiThread() before releasing COM staging resources.
         s->targetDestroyedConnection = QObject::connect(
             s->target.data(), &QObject::destroyed, s->target.data(),
-            [s] { stopOnGuiThread(s); }, Qt::DirectConnection);
+            [s] { stopOnGuiThread(s, StopOrigin::TargetDestroyed); }, Qt::DirectConnection);
         s->appQuitConnection = QObject::connect(
             app, &QCoreApplication::aboutToQuit, app,
             [s] { stopOnGuiThread(s); }, Qt::DirectConnection);
@@ -265,7 +269,7 @@ public:
                     try {
                         admitted = bool(QObject::connect(
                             &request, &QObject::destroyed, s->stopDispatcher,
-                            [s] { stopOnGuiThread(s, true); },
+                            [s] { stopOnGuiThread(s, StopOrigin::Foreign); },
                             Qt::BlockingQueuedConnection));
                     } catch (...) {
                         // Connection allocation failed; retry while the run is live.
@@ -296,8 +300,9 @@ public:
     }
 
     static void stopOnGuiThread(const std::shared_ptr<State> &s,
-                                [[maybe_unused]] bool foreignStop = false) noexcept
+                                StopOrigin origin = StopOrigin::Gui) noexcept
     {
+        const bool foreignStop = origin == StopOrigin::Foreign;
         QObject *dispatcher = nullptr;
         QObject *stopDispatcher = nullptr;
         {
@@ -328,11 +333,13 @@ public:
             s->onFrame = {};
             s->onEvent = {};
 #if defined(HYREMOTE_HAS_QUICK_PRIVATE)
-            // The adaptive wrapper has disconnected its render slots before
-            // entering this provider. For a foreign caller the render-loop
-            // barrier must run on this existing GUI teardown path, not on
-            // the calling thread. Never hold State::mutex across Qt's wait.
-            if (foreignStop) {
+            // This provider owns its render slots, so it also owns the barrier
+            // between disconnect and resource release. A direct GUI stop and a
+            // Qt quit (aboutToQuit handler) both arrive here on the GUI thread;
+            // a foreign stop arrives through stopDispatcher. A target being
+            // destroyed is already joined by Qt inside its own render loop and
+            // must never be touched. Never hold State::mutex across Qt's wait.
+            if (origin != StopOrigin::TargetDestroyed) {
                 QQuickWindow *window = s->target.data();
                 lock.unlock();
                 if (quickNativeWindowEligible(window))

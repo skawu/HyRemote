@@ -63,6 +63,16 @@
 namespace HyRemote::detail {
 namespace {
 
+// The run-owned receiver lives on the GUI thread, while stop() may run on a
+// Core worker. Qt 6.8.3 destroys a QObject's pending metacalls inside
+// ~QObject (qobject.cpp removePostedEvents) and forbids deleting another
+// thread's QObject, so the receiver must die on its own thread but never from
+// inside its own metacall. Post one blocking signal from a short-lived sender
+// on this thread to the application object, which always lives on that GUI
+// thread; the slot then deletes the receiver synchronously, cancelling its
+// queued grab dispatches and owned timers while the Runtime is still mapped.
+// If the application object dies first, Qt cancels the metacall and wakes the
+// caller instead of deleting anything from the wrong thread.
 void destroyRunReceiver(QPointer<QObject> &guard) noexcept
 {
     QObject *receiver = guard.data();
@@ -73,14 +83,17 @@ void destroyRunReceiver(QPointer<QObject> &guard) noexcept
         delete receiver;
         return;
     }
-    if (receiver->thread() && receiver->thread()->isRunning()) {
-        if (QMetaObject::invokeMethod(receiver,
-                                      [receiver] { delete receiver; },
-                                      Qt::BlockingQueuedConnection)) {
-            return;
-        }
+    QCoreApplication *app = QCoreApplication::instance();
+    if (!app || receiver->thread() != app->thread())
+        return; // never delete a QObject owned by another thread
+    try {
+        QObject sender;
+        QObject::connect(&sender, &QObject::destroyed, app,
+                         [receiver] { delete receiver; },
+                         Qt::BlockingQueuedConnection);
+        // ~sender emits destroyed() and waits until the slot finished.
+    } catch (...) {
     }
-    delete receiver;
 }
 
 // Qt Quick output frame geometry is expressed in pixels, while grabToImage's

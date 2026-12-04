@@ -257,6 +257,34 @@ void testAdaptiveQuickSceneGraphInvalidationFailClosed()
     source.stop();
 }
 
+void testAdaptiveQuickPublicOnlyRunHasNoSceneGraphSlot()
+{
+    QQuickWindow window;
+    auto native = std::make_unique<ControlledQuickSource>();
+    auto publicQt = std::make_unique<ControlledQuickSource>();
+    native->startsSuccessfully = false;
+    auto *primary = native.get();
+    auto *backup = publicQt.get();
+    HyRemote::detail::AdaptiveQuickCaptureSource source(
+        &window, std::move(native), std::move(publicQt));
+    std::vector<hyremote::RemoteFrame> frames;
+    CHECK(source.start([&](hyremote::RemoteFrame f) {
+        frames.push_back(std::move(f));
+    }, [](const hyremote::CaptureEvent &) {}));
+    CHECK(!primary->running); // a failed native start owns no render slot
+    CHECK(source.requestFrame({83, hyremote::Clock::now()}));
+    CHECK(backup->accepted.size() == 1 && backup->accepted[0] == 83);
+    // The render-thread signal must not revoke a public-only run's surface
+    // epoch: Qt delivers it on the render thread, and no started native
+    // backend exists to service the slot.
+    const bool invalidated = QMetaObject::invokeMethod(
+        &window, "sceneGraphInvalidated", Qt::DirectConnection);
+    CHECK(invalidated);
+    backup->complete(83, true);
+    CHECK(frames.size() == 1 && frames[0].storage);
+    source.stop();
+}
+
 void testNativeReadbackBatchTimeoutIsOneFailure()
 {
     using hyremote::CaptureRequest;
@@ -2604,6 +2632,7 @@ int main(int argc, char **argv)
     testD3d11RetirementGateSingleFlightAcrossEpochs();
     testUpstreamQtGrabTargetDprVersionContract();
     testAdaptiveQuickSceneGraphInvalidationFailClosed();
+    testAdaptiveQuickPublicOnlyRunHasNoSceneGraphSlot();
     testAdaptiveSameStackStopInsideEvent();
     testNativeReadbackBatchTimeoutIsOneFailure();
     testAdaptiveNativeFailureEventCountsOncePerGpuBatch();
