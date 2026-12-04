@@ -1013,7 +1013,7 @@ struct AccessInstance::Impl
         return stats.inputPostFailures + stats.captureEventsNonRecoverable + stats.transportEventsFatal;
     }
 
-    void publishSnapshot()
+    void publishSnapshot(bool fromAdapter = false)
     {
         const std::uint64_t revision = failureRevision();
         const bool newErrorOccurrence = revision != lastFailureRevision;
@@ -1022,15 +1022,15 @@ struct AccessInstance::Impl
         // Order: client count, error, state. An observer that receives a state already holds the value
         // that explains it, which is the ordering #259 freezes (a Faulted/Stopped notification arrives
         // with a meaningful lastError).
-        notifications.publishConnectedClientCount(connectedClients->load(std::memory_order_relaxed));
-        notifications.publishError(effectiveError(), newErrorOccurrence);
-        notifications.publishState(projectedState());
+        notifications.publishConnectedClientCount(connectedClients->load(std::memory_order_relaxed), fromAdapter);
+        notifications.publishError(effectiveError(), newErrorOccurrence, fromAdapter);
+        notifications.publishState(projectedState(), fromAdapter);
     }
 
-    void publishSnapshotNoexcept() noexcept
+    void publishSnapshotNoexcept(bool fromAdapter = false) noexcept
     {
         try {
-            publishSnapshot();
+            publishSnapshot(fromAdapter);
         } catch (...) {
             // Publishing is diagnostics; it must never break a lifecycle transition or a teardown.
         }
@@ -1854,7 +1854,7 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     // The run's activity token is created before the components are composed so both wrappers can hold it. It is
     // activated immediately before the Session starts and cleared by every teardown.
     runActive = std::make_shared<std::atomic<bool>>(false);
-    const auto observeRuntime = [impl = this] { impl->publishSnapshotNoexcept(); };
+    const auto observeRuntime = [impl = this] { impl->publishSnapshotNoexcept(true); };
 
     transport.transport = std::make_unique<ClientCountingTransport>(std::move(transport.transport),
                                                                     connectedClients,
