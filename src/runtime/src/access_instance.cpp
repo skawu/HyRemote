@@ -1629,12 +1629,15 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     const auto cursorState = std::make_shared<CursorCacheState>();
     // A cursor read from the RFB worker refreshes through this run-owned
     // receiver. It is created per run and retired on the target thread, so a
-    // queued refresh never outlives stop() or Qt's quit hook.
+    // queued refresh never outlives stop() or Qt's quit hook. The enqueue goes
+    // through the same lock domain as that retirement, so a lookup cannot
+    // survive into a receiver that is already being deleted.
     cursorReceiverStop.request();
     cursorReceiverStop.begin(targetObject->thread(), {});
+    detail::GuiRunReceiver *const cursorRunStop = &cursorReceiverStop;
     effectiveSecurity.cursorProvider =
         [guard = QPointer<QObject>(targetObject),
-         receiverGuard = QPointer<QObject>(cursorReceiverStop.receiver()), cursorState](
+         cursorRunStop, cursorState](
                                             int remoteX,
                                             int remoteY,
                                             std::uint32_t sourceWidth,
@@ -1774,22 +1777,16 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
             cached = cursorState->snapshot;
         }
         if (!cursorState->refreshPending.exchange(true)) {
-            QObject *receiver = receiverGuard.data();
-            if (!receiver) {
+            const bool queued = cursorRunStop->post([guard, readSnapshot, cursorState] {
+                if (guard) {
+                    auto fresh = readSnapshot();
+                    QMutexLocker locker(&cursorState->mutex);
+                    cursorState->snapshot = fresh;
+                }
                 cursorState->refreshPending.store(false);
-                return cached;
-            }
-            QMetaObject::invokeMethod(
-                receiver,
-                [guard, readSnapshot, cursorState] {
-                    if (guard) {
-                        auto fresh = readSnapshot();
-                        QMutexLocker locker(&cursorState->mutex);
-                        cursorState->snapshot = fresh;
-                    }
-                    cursorState->refreshPending.store(false);
-                },
-                Qt::QueuedConnection);
+            });
+            if (!queued)
+                cursorState->refreshPending.store(false);
         }
         return cached;
     };

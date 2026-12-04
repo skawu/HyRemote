@@ -171,6 +171,13 @@ public:
             }))
             return false;
 
+        // begin() can race a Qt quit: it then reports success for a run its own
+        // quit hook already retired. A run without a dispatcher accepts no
+        // request, so refuse the start instead of publishing a dead capture.
+        QObject *dispatcher = m_runReceiver.receiver();
+        if (!dispatcher)
+            return false;
+
         // Every start/stop is a new capture lifetime. GUI tasks and Qt grab
         // ready/timer callbacks from a prior lifetime must not publish into
         // new handlers even if the same CaptureSource is started again.
@@ -179,7 +186,7 @@ public:
         m_state->singleFlight.reset();
         m_state->onFrame = std::move(frameHandler);
         m_state->onEvent = std::move(eventHandler);
-        m_state->dispatcher = m_runReceiver.receiver();
+        m_state->dispatcher = dispatcher;
         m_state->active = true;
         return true;
     }
@@ -753,7 +760,10 @@ public:
         // delivery and held-state release must run on the window's GUI thread,
         // so the run receiver lives there and Qt's quit hook retires it.
         m_runStop.begin(target ? target->thread() : QThread::currentThread(),
-                        [state = m_state] { releaseHeldStateOnGuiThread(state); });
+                        [state = m_state] {
+                            closeAdmission(state);
+                            releaseHeldStateOnGuiThread(state);
+                        });
     }
 
     ~QuickInputSink() override { shutdown(); }
@@ -815,23 +825,13 @@ public:
 
     void shutdown() noexcept override
     {
-        const std::shared_ptr<State> state = m_state;
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            if (state->shutdownRequested)
-                return;
-            state->shutdownRequested = true;
-            state->active = false;
-            state->pending.clear();
-            state->admission.resetAll();
-            state->drainScheduled = false;
-        }
-
-        // Held keys/buttons are released on the run receiver's own thread, and
-        // that thread then deletes the receiver, cancelling any drain a late
-        // worker input queued. Qt's quit hook runs the same retirement inside
-        // aboutToQuit; afterwards this returns instead of posting a blocking
-        // call to an application that no longer dispatches events.
+        // Admission closes here, on the caller's thread, before the run
+        // receiver is retired. Held keys/buttons are then released on that
+        // receiver's own thread, and the same thread deletes the receiver,
+        // cancelling any drain a late worker input queued. Qt's quit hook runs
+        // both steps inside aboutToQuit; afterwards this returns instead of
+        // posting a blocking call to an application that no longer dispatches.
+        closeAdmission(m_state);
         m_runStop.request();
     }
 
@@ -914,6 +914,22 @@ private:
         inputMethod.setCommitString(QString::fromUtf8(event.textUtf8.data(),
                                                       static_cast<qsizetype>(event.textUtf8.size())));
         QCoreApplication::sendEvent(window, &inputMethod);
+    }
+
+    // Closes input admission before anything is released, so no worker can
+    // enqueue a drain between the close and the receiver's retirement. Called
+    // from shutdown() on the caller's thread and again from the Qt quit retire
+    // body on the GUI thread; the second call is a no-op.
+    static void closeAdmission(const std::shared_ptr<State> &state) noexcept
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->shutdownRequested)
+            return;
+        state->shutdownRequested = true;
+        state->active = false;
+        state->pending.clear();
+        state->admission.resetAll();
+        state->drainScheduled = false;
     }
 
     static void releaseHeldStateOnGuiThread(const std::shared_ptr<State> &state)

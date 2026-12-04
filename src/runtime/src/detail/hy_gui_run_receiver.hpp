@@ -59,29 +59,14 @@ public:
         std::shared_ptr<const std::function<void()>> body;
         QObject *dispatcher = nullptr;
         QObject *receiver = nullptr;
-        QMetaObject::Connection hook;
         try {
             body = std::make_shared<const std::function<void()>>(std::move(retire));
             if (hooked)
                 dispatcher = new QObject;
             receiver = new QObject;
-            // Hook up before moving: a failure here must leave both objects on
-            // the calling thread so they can be deleted safely below.
-            if (hooked) {
-                hook = QObject::connect(
-                    app, &QCoreApplication::aboutToQuit, app,
-                    [state = m_state] { retireOnGuiThread(state, false); },
-                    Qt::DirectConnection);
-            }
         } catch (...) {
-            hook = {};
         }
         if (!receiver) {
-            delete dispatcher;
-            return false;
-        }
-        if (hooked && !hook) {
-            delete receiver;
             delete dispatcher;
             return false;
         }
@@ -93,16 +78,62 @@ public:
         if (thread != current)
             receiver->moveToThread(thread);
 
-        std::lock_guard<std::mutex> lock(m_state->mutex);
-        m_state->retire = std::move(body);
-        m_state->receiver = receiver;
-        m_state->stopDispatcher = dispatcher;
-        m_state->appQuit = hook;
-        m_state->receiverThread = thread;
-        m_state->hooked = hooked;
-        m_state->retired = false;
-        m_state->stopInProgress = false;
-        m_state->foreignStopInFlight = false;
+        // Publish first, connect second: a quit that lands while the hook is
+        // being installed must be able to retire this run. Publishing after
+        // the connect would leave a run alive for an application that already
+        // stopped dispatching, and nothing would ever retire it.
+        {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            m_state->retire = std::move(body);
+            m_state->receiver = receiver;
+            m_state->stopDispatcher = dispatcher;
+            m_state->receiverThread = thread;
+            m_state->hooked = hooked;
+            m_state->retired = false;
+            m_state->stopInProgress = false;
+            m_state->foreignStopInFlight = false;
+            m_state->stopDispatcherDeleted = true;
+        }
+        if (!hooked)
+            return true;
+
+        QMetaObject::Connection hook;
+        {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            // A quit that already retired the published run leaves nothing to
+            // hook and nothing to return as a live run.
+            if (m_state->retired || m_state->stopInProgress)
+                return false;
+            hook = m_state->appQuit;
+        }
+        if (!hook) {
+            try {
+                hook = QObject::connect(
+                    app, &QCoreApplication::aboutToQuit, app,
+                    [state = m_state] { retireOnGuiThread(state, false); },
+                    Qt::DirectConnection);
+            } catch (...) {
+                hook = {};
+            }
+        }
+        bool retiredWhileConnecting = false;
+        {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            // A quit that retired the run while the hook was being installed
+            // must not be republished as an active run.
+            retiredWhileConnecting = m_state->retired || m_state->stopInProgress;
+            if (!retiredWhileConnecting && hook)
+                m_state->appQuit = hook;
+        }
+        if (retiredWhileConnecting) {
+            if (hook)
+                QObject::disconnect(hook);
+            return false;
+        }
+        // A hook that could not be installed (allocation failure) leaves a
+        // runnable run without Qt-quit retirement. It is still stoppable
+        // through the blocking hop, and rolling back here would have to
+        // discard a run the caller already published under its own lock.
         return true;
     }
 
@@ -117,6 +148,24 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_state->mutex);
         return m_state->retired;
+    }
+
+    // Queues `call` to the run receiver under the same lock that retires it,
+    // so a worker can never park a closure on a receiver that is about to be
+    // deleted. A retirement that already started refuses the call.
+    bool post(std::function<void()> call) noexcept
+    {
+        const std::shared_ptr<State> state = m_state;
+        std::lock_guard<std::mutex> lock(state->mutex);
+        QObject *receiver = state->receiver.data();
+        if (state->retired || state->stopInProgress || !receiver)
+            return false;
+        try {
+            return QMetaObject::invokeMethod(receiver, std::move(call),
+                                             Qt::QueuedConnection);
+        } catch (...) {
+            return false;
+        }
     }
 
     // Retires the run receiver from any thread and returns only after it is
@@ -158,12 +207,20 @@ public:
                 std::unique_lock<std::mutex> lock(state->mutex);
                 if (state->foreignStopInFlight || state->stopInProgress) {
                     state->drained.wait(lock, [&] {
-                        return state->retired && !state->foreignStopInFlight;
+                        return state->retired && !state->foreignStopInFlight
+                            && state->stopDispatcherDeleted;
                     });
                     return;
                 }
-                if (state->retired)
+                if (state->retired) {
+                    // Another caller already retired this run. Its deferred
+                    // dispatch-object deletion may still be pending, and this
+                    // caller must not unload the module under it either.
+                    state->drained.wait(lock, [&] {
+                        return state->stopDispatcherDeleted;
+                    });
                     return;
+                }
                 if (!state->stopDispatcher)
                     return; // the quit hook already retired this run
                 try {
@@ -186,7 +243,13 @@ public:
 
             {
                 std::unique_lock<std::mutex> lock(state->mutex);
-                state->drained.wait(lock, [&] { return state->retired; });
+                // The run is retired here, but the dispatch object handed to
+                // Qt's deferred deletion is not gone yet; returning before it
+                // is would let the caller unload the module under a pending
+                // posted event.
+                state->drained.wait(lock, [&] {
+                    return state->retired && state->stopDispatcherDeleted;
+                });
                 state->foreignStopInFlight = false;
             }
             state->drained.notify_all();
@@ -208,6 +271,9 @@ private:
         bool retired = true;
         bool stopInProgress = false;
         bool foreignStopInFlight = false;
+        // False while a foreign retirement has handed the dispatch object to a
+        // deferred Qt deletion that has not run yet.
+        bool stopDispatcherDeleted = true;
     };
 
     static void retireOnGuiThread(const std::shared_ptr<State> &state,
@@ -236,10 +302,42 @@ private:
             (*retire)();
         delete receiver; // cancels every queued metacall and owned timer
         if (dispatcher) {
-            if (foreign)
-                dispatcher->deleteLater(); // never inside its own metacall
-            else
+            if (foreign) {
+                // Qt must not delete the receiver of the metacall that is
+                // running right now; it defers the deletion to this thread's
+                // next posted-event pass. That deferral is a lifetime problem
+                // for a host that unloads the Runtime module as soon as the
+                // foreign stop() returns: the pending DeferredDelete would be
+                // dispatched to an object whose module-local vtable is already
+                // unmapped. The caller therefore waits for this flag.
+                bool watched = false;
+                try {
+                    watched = bool(QObject::connect(
+                        dispatcher, &QObject::destroyed, dispatcher,
+                        [state] {
+                            {
+                                std::lock_guard<std::mutex> lock(state->mutex);
+                                state->stopDispatcherDeleted = true;
+                            }
+                            state->drained.notify_all();
+                        }));
+                } catch (...) {
+                }
+                if (watched) {
+                    {
+                        std::lock_guard<std::mutex> lock(state->mutex);
+                        state->stopDispatcherDeleted = false;
+                    }
+                    dispatcher->deleteLater();
+                } else {
+                    // Without the observer a deferred delete could outlive the
+                    // module; deleting here is the lesser risk and keeps the
+                    // stop contract intact.
+                    delete dispatcher;
+                }
+            } else {
                 delete dispatcher; // cancels a stop that has not arrived yet
+            }
         }
         {
             std::lock_guard<std::mutex> lock(state->mutex);
