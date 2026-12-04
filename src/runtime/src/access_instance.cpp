@@ -1633,7 +1633,11 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     // through the same lock domain as that retirement, so a lookup cannot
     // survive into a receiver that is already being deleted.
     cursorReceiverStop.request();
-    cursorReceiverStop.begin(targetObject->thread(), {});
+    if (!cursorReceiverStop.begin(targetObject->thread(), {})) {
+        setError(ErrorCode::StartFailed,
+                 QStringLiteral("could not initialize the Qt cursor receiver"));
+        return false;
+    }
     detail::GuiRunReceiver *const cursorRunStop = &cursorReceiverStop;
     effectiveSecurity.cursorProvider =
         [guard = QPointer<QObject>(targetObject),
