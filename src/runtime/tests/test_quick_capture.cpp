@@ -2588,6 +2588,23 @@ void testD3d11RetirementGateSingleFlightAcrossEpochs()
     CHECK(!gate.timerArmed());
     CHECK(gate.forcedRenders() == 0);
     CHECK(gate.arm(true).has_value()); // fallback remains possible
+
+    // #1177 review P1: the final bounded retirement frame decides at its own
+    // post-Present edge. Failing at that frame's afterRendering would destroy
+    // a readback that only becomes mappable once that frame is submitted.
+    using HyRemote::detail::QuickReadbackNotReady;
+    CHECK(HyRemote::detail::quickReadbackNotReadyAction(false, 0)
+          == QuickReadbackNotReady::PumpNextRender);
+    CHECK(HyRemote::detail::quickReadbackNotReadyAction(
+              true, QuickReadbackTiming::maxExtraRenders - 1)
+          == QuickReadbackNotReady::PumpNextRender);
+    CHECK(HyRemote::detail::quickReadbackNotReadyAction(
+              false, QuickReadbackTiming::maxExtraRenders)
+          == QuickReadbackNotReady::AwaitFrameEnd);
+    CHECK(HyRemote::detail::quickReadbackNotReadyAction(
+              true, QuickReadbackTiming::maxExtraRenders)
+          == QuickReadbackNotReady::Fail);
+    std::cerr << "WIN1177_FRAME_END_RETIRE=PASS" << std::endl;
 }
 
 // P1 (#1170 review): a direct Qt quit must retire the run receiver before
