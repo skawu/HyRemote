@@ -1,6 +1,9 @@
 #include "../../integrations/qpa/tests/rfb_test_client.hpp"
 
 #include <QGuiApplication>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QThread>
 #include <QQuickWindow>
 #include <QTcpServer>
 #include <QTimer>
@@ -16,12 +19,14 @@ using HyRemote::Qpa::Test::pumpEvents;
 std::atomic<unsigned> nativeFrames{0};
 std::atomic<unsigned> publicFrames{0};
 
-void countNativeFrames(QtMsgType, const QMessageLogContext &, const QString &message)
+void countNativeFrames(QtMsgType type, const QMessageLogContext &context,
+                       const QString &message)
 {
     if (message == QStringLiteral("HYREMOTE_QUICK_ACCEPTED_FRAME=NATIVE"))
         ++nativeFrames;
     else if (message == QStringLiteral("HYREMOTE_QUICK_ACCEPTED_FRAME=PUBLIC"))
         ++publicFrames;
+    qDefaultMessageHandler(type, context, message);
 }
 
 bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expected,
@@ -67,7 +72,8 @@ bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expect
         for (int i = 0; i < 6 && viewer.requestFramebuffer(1500); ++i) {
             const auto &image = viewer.image();
             if (!image.isNull() && image.pixelColor(image.rect().center()) == expected
-                && (d3d11 ? nativeFrames.load() > initialNativeFrames : resources() == 1)) {
+                && nativeFrames.load() > initialNativeFrames
+                && (d3d11 || resources() == 1)) {
                 sampled = true;
                 break;
             }
@@ -96,6 +102,7 @@ bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expect
 
 int main(int argc, char **argv)
 {
+    qputenv("QSG_INFO", "1");
     QGuiApplication app(argc, argv);
     if (argc != 2)
         return 1;
@@ -106,10 +113,50 @@ int main(int argc, char **argv)
     QQuickWindow::setGraphicsApi(d3d11 ? QSGRendererInterface::Direct3D11
                                        : QSGRendererInterface::OpenGL);
     {
+        std::atomic<bool> contextObserved{false};
+        std::atomic<bool> contextQualified{false};
         QQuickWindow window;
         window.resize(320, 200);
+        const auto observation = QObject::connect(
+            &window, &QQuickWindow::beforeRendering, &window, [&] {
+                if (d3d11 || contextObserved.load())
+                    return;
+                auto *context = QOpenGLContext::currentContext();
+                if (!context)
+                    return;
+                const auto format = context->format();
+                const bool qualified = context->isOpenGLES()
+                    ? format.majorVersion() >= 3
+                    : format.majorVersion() > 3
+                        || (format.majorVersion() == 3 && format.minorVersion() >= 2);
+                auto *gl = context->functions();
+                const auto *vendor = gl->glGetString(GL_VENDOR);
+                const auto *renderer = gl->glGetString(GL_RENDERER);
+                std::cerr << "SDK_GL_CONTEXT=" << format.majorVersion() << '.'
+                          << format.minorVersion() << " GLES=" << context->isOpenGLES()
+                          << " GUI_THREAD=" << (QThread::currentThread() == app.thread())
+                          << " VENDOR=" << (vendor ? reinterpret_cast<const char *>(vendor) : "unknown")
+                          << " RENDERER=" << (renderer ? reinterpret_cast<const char *>(renderer) : "unknown")
+                          << std::endl;
+                contextQualified.store(qualified);
+                contextObserved.store(true);
+            }, Qt::DirectConnection);
         window.show();
         pumpEvents(250);
+        QObject::disconnect(observation);
+        const auto actualApi = window.rendererInterface()->graphicsApi();
+        const bool ready = window.isExposed() && window.isSceneGraphInitialized()
+            && actualApi == (d3d11 ? QSGRendererInterface::Direct3D11
+                                  : QSGRendererInterface::OpenGL)
+            && (d3d11 || (contextObserved.load() && contextQualified.load()));
+        std::cerr << "SDK_ENV exposed=" << window.isExposed()
+                  << " scenegraph=" << window.isSceneGraphInitialized()
+                  << " api=" << int(actualApi)
+                  << " gl_context_observed=" << contextObserved.load()
+                  << " gl_version_qualified=" << contextQualified.load()
+                  << " ready=" << ready << std::endl;
+        if (!ready)
+            return 3;
         if (!runCycle(path.c_str(), window, QColor(215, 36, 57), d3d11)
             || !runCycle(path.c_str(), window, QColor(37, 212, 66), d3d11))
             return 2;
