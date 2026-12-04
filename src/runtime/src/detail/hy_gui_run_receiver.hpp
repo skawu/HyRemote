@@ -48,13 +48,24 @@ public:
     {
         const auto state = m_state;
         std::lock_guard<std::mutex> lock(state->mutex);
-        if (!state->retired || state->foreignStopInFlight || state->quitObserved)
+        if (!state->retired || state->foreignStopInFlight)
             return false;
 
         QCoreApplication *app = QCoreApplication::instance();
         QThread *current = QThread::currentThread();
         QThread *thread = receiverThread ? receiverThread : current;
         const bool hooked = app && thread == app->thread();
+        auto &application = applicationQuitState();
+        std::unique_lock<std::mutex> applicationLock(application.mutex, std::defer_lock);
+        if (hooked) {
+            applicationLock.lock();
+            if (application.app != app) {
+                application.app = app;
+                application.quitObserved = false;
+            }
+            if (application.quitObserved)
+                return false;
+        }
         std::shared_ptr<const std::function<void()>> body;
         std::unique_ptr<QObject> dispatcher;
         std::unique_ptr<QObject> receiver;
@@ -68,10 +79,12 @@ public:
                     return false;
                 hook = QObject::connect(
                     app, &QCoreApplication::aboutToQuit, app,
-                    [state] {
+                    [state, app] {
+                        auto &application = applicationQuitState();
                         {
-                            std::lock_guard<std::mutex> quitLock(state->mutex);
-                            state->quitObserved = true;
+                            std::lock_guard<std::mutex> quitLock(application.mutex);
+                            if (application.app == app)
+                                application.quitObserved = true;
                         }
                         retireOnGuiThread(state, false);
                     },
@@ -206,6 +219,19 @@ public:
     }
 
 private:
+    struct ApplicationQuitState
+    {
+        std::mutex mutex;
+        QPointer<QCoreApplication> app;
+        bool quitObserved = false;
+    };
+
+    static ApplicationQuitState &applicationQuitState()
+    {
+        static ApplicationQuitState state;
+        return state;
+    }
+
     struct State
     {
         std::mutex mutex;
@@ -216,7 +242,6 @@ private:
         QMetaObject::Connection appQuit;
         QThread *receiverThread = nullptr;
         bool hooked = false;
-        bool quitObserved = false;
         bool retired = true;
         bool stopInProgress = false;
         bool foreignStopInFlight = false;
