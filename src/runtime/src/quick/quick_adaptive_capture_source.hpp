@@ -428,8 +428,8 @@ private:
             }
             callback = state->onEvent; // shared_ptr copy is noexcept
             if (callback && *callback) {
-                ++state->callbacksInFlight;
                 ++state->callbacksByThread[std::this_thread::get_id()];
+                ++state->callbacksInFlight;
                 drain.admitted = true;
             }
         }
@@ -533,8 +533,8 @@ private:
             state->pending.erase(it);
             if (!callback || !*callback)
                 return;
-            ++state->callbacksInFlight;
             ++state->callbacksByThread[std::this_thread::get_id()];
+            ++state->callbacksInFlight;
             drain.admitted = true;
         }
         if (fallback) {
