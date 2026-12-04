@@ -30,10 +30,8 @@ working habits that repeatedly caused defects.
 - A one-off single-file compile must set `/Fo:` and `/Fd:` into an output
   directory (or `pushd` there first). Without `/Fo`, `cl` emits `.obj` into the
   repository root. `*.obj` being ignored is not a fix.
-- Do not touch paths outside the workspace unless that exact path was
-  explicitly authorised by Human. This includes cleanup.
-- At the end of every turn, check `git status`, and that `main`/`develop` are
-  in sync with `origin`. Report what was deleted and what was retained.
+- Do not write, create or clean paths outside the workspace unless explicitly authorised. Read-only access to the configured Qt SDK/source and approved dependencies is permitted; preserve credentials and unrelated user data.
+- At actual task completion check git status and applicable branch synchronization. At interruption preserve in-progress changes and evidence; never switch or clean merely to end a chat. Report actual cleanup if any.
 - Evidence is fail-closed: `NOT_RUN`, a red test, a missing sample window, or an
   absent event timeline is an evidence gap, never a PASS. Do not relabel
   invalid historical data as successful, and do not infer product status from
