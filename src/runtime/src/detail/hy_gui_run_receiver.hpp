@@ -46,96 +46,56 @@ public:
     // keeps the previous same-thread-only deletion.
     bool begin(QThread *receiverThread, std::function<void()> retire) noexcept
     {
-        {
-            std::lock_guard<std::mutex> lock(m_state->mutex);
-            if (!m_state->retired || !m_state->receiver.isNull())
-                return false;
-        }
+        const auto state = m_state;
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->retired || state->foreignStopInFlight || state->quitObserved)
+            return false;
 
         QCoreApplication *app = QCoreApplication::instance();
         QThread *current = QThread::currentThread();
         QThread *thread = receiverThread ? receiverThread : current;
         const bool hooked = app && thread == app->thread();
         std::shared_ptr<const std::function<void()>> body;
-        QObject *dispatcher = nullptr;
-        QObject *receiver = nullptr;
+        std::unique_ptr<QObject> dispatcher;
+        std::unique_ptr<QObject> receiver;
+        QMetaObject::Connection hook;
         try {
             body = std::make_shared<const std::function<void()>>(std::move(retire));
+            receiver = std::make_unique<QObject>();
             if (hooked) {
-                dispatcher = QObject::staticMetaObject.newInstance();
+                dispatcher.reset(QObject::staticMetaObject.newInstance());
                 if (!dispatcher)
                     return false;
-            }
-            receiver = new QObject;
-        } catch (...) {
-        }
-        if (!receiver) {
-            delete dispatcher;
-            return false;
-        }
-        // Every fallible allocation is done; a parentless object with no
-        // posted events can still be moved, and moving is what makes the
-        // deletion below legal.
-        if (hooked && current != app->thread())
-            dispatcher->moveToThread(app->thread());
-        if (thread != current)
-            receiver->moveToThread(thread);
-
-        // Publish first, connect second: a quit that lands while the hook is
-        // being installed must be able to retire this run. Publishing after
-        // the connect would leave a run alive for an application that already
-        // stopped dispatching, and nothing would ever retire it.
-        {
-            std::lock_guard<std::mutex> lock(m_state->mutex);
-            m_state->retire = std::move(body);
-            m_state->receiver = receiver;
-            m_state->stopDispatcher = dispatcher;
-            m_state->receiverThread = thread;
-            m_state->hooked = hooked;
-            m_state->retired = false;
-            m_state->stopInProgress = false;
-            m_state->foreignStopInFlight = false;
-        }
-        if (!hooked)
-            return true;
-
-        QMetaObject::Connection hook;
-        {
-            std::lock_guard<std::mutex> lock(m_state->mutex);
-            // A quit that already retired the published run leaves nothing to
-            // hook and nothing to return as a live run.
-            if (m_state->retired || m_state->stopInProgress)
-                return false;
-            hook = m_state->appQuit;
-        }
-        if (!hook) {
-            try {
                 hook = QObject::connect(
                     app, &QCoreApplication::aboutToQuit, app,
-                    [state = m_state] { retireOnGuiThread(state, false); },
+                    [state] {
+                        {
+                            std::lock_guard<std::mutex> quitLock(state->mutex);
+                            state->quitObserved = true;
+                        }
+                        retireOnGuiThread(state, false);
+                    },
                     Qt::DirectConnection);
-            } catch (...) {
-                hook = {};
+                if (!hook)
+                    return false;
             }
-        }
-        bool retiredWhileConnecting = false;
-        {
-            std::lock_guard<std::mutex> lock(m_state->mutex);
-            // A quit that retired the run while the hook was being installed
-            // must not be republished as an active run.
-            retiredWhileConnecting = m_state->retired || m_state->stopInProgress;
-            if (!retiredWhileConnecting && hook)
-                m_state->appQuit = hook;
-        }
-        if (retiredWhileConnecting) {
-            if (hook)
-                QObject::disconnect(hook);
+        } catch (...) {
             return false;
         }
-        // A hook that could not be installed (allocation failure) leaves a
-        // runnable run without Qt-quit retirement. It is still stoppable
-        // through the blocking hop, and rolling back here would have to
-        // discard a run the caller already published under its own lock.
+
+        // The quit callback takes the same mutex, so it cannot observe a
+        // partially published run after the connection has been installed.
+        if (dispatcher && current != thread)
+            dispatcher->moveToThread(thread);
+        if (current != thread)
+            receiver->moveToThread(thread);
+        state->retire = std::move(body);
+        state->receiver = receiver.release();
+        state->stopDispatcher = dispatcher.release();
+        state->appQuit = hook;
+        state->receiverThread = thread;
+        state->hooked = hooked;
+        state->retired = false;
         return true;
     }
 
@@ -256,6 +216,7 @@ private:
         QMetaObject::Connection appQuit;
         QThread *receiverThread = nullptr;
         bool hooked = false;
+        bool quitObserved = false;
         bool retired = true;
         bool stopInProgress = false;
         bool foreignStopInFlight = false;
