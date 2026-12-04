@@ -45,6 +45,7 @@
 
 #include "detail/component_factories.hpp"
 #include "detail/cursor_mapping.hpp"
+#include "detail/gui_run_receiver.hpp"
 #include "detail/host_paths.hpp"
 #include "detail/listener_binding.hpp"
 #include "detail/security_descriptor.hpp"
@@ -721,39 +722,6 @@ private:
     std::function<void()> m_onRuntimeObservation;
 };
 
-// The run-owned receiver lives on the target/GUI thread, while shutdown may
-// run on the Core worker. Qt 6.8.3 destroys a QObject's pending metacalls
-// inside ~QObject (qobject.cpp removePostedEvents) and forbids deleting
-// another thread's QObject, so the receiver must die on its own thread but
-// never from inside its own metacall. Post one blocking signal from a
-// short-lived sender on this thread to the application object, which lives on
-// that GUI thread; the slot then deletes the receiver synchronously, so its
-// queued cursor refreshes are cancelled while the Runtime is still mapped. If
-// the application object dies first, Qt cancels the metacall and wakes the
-// caller instead of deleting anything from the wrong thread.
-void destroyRunReceiver(QPointer<QObject> &guard) noexcept
-{
-    QObject *receiver = guard.data();
-    if (!receiver)
-        return;
-    guard.clear();
-    if (receiver->thread() == QThread::currentThread()) {
-        delete receiver;
-        return;
-    }
-    QCoreApplication *app = QCoreApplication::instance();
-    if (!app || receiver->thread() != app->thread())
-        return; // never delete a QObject owned by another thread
-    try {
-        QObject sender;
-        QObject::connect(&sender, &QObject::destroyed, app,
-                         [receiver] { delete receiver; },
-                         Qt::BlockingQueuedConnection);
-        // ~sender emits destroyed() and waits until the slot finished.
-    } catch (...) {
-    }
-}
-
 }  // namespace
 
 // #174: the interface watcher. Qt has no portable per-interface address-change signal, so a low-frequency poll is
@@ -809,7 +777,9 @@ struct AccessInstance::Impl
     QString listenInterface;
     std::unique_ptr<hyremote::Session> session;
     std::shared_ptr<hyremote::InputSink> inputSink;
-    QPointer<QObject> cursorReceiver;
+    // Retires the run's cursor receiver on its own thread at stop() and at Qt
+    // quit; the cursor provider only keeps a weak guard to it.
+    detail::GuiRunReceiver cursorReceiverStop;
     std::optional<Error> error;
     std::optional<hyremote::SessionError> acknowledgedRecoverableError;
     SessionErrorRevision acknowledgedRecoverableRevision;
@@ -967,7 +937,7 @@ struct AccessInstance::Impl
 
         if (!session) {
             inputSink.reset();
-            destroyRunReceiver(cursorReceiver);
+            cursorReceiverStop.request();
             return;
         }
 
@@ -976,9 +946,11 @@ struct AccessInstance::Impl
         session->stop();
         if (inputSink)
             inputSink->shutdown();
-        // The cursor worker is stopped before its run-owned GUI receiver is
-        // synchronously destroyed, so no queued refresh can outlive unload.
-        destroyRunReceiver(cursorReceiver);
+        // The run-owned GUI receiver exists only for the run; its queued cursor
+        // refresh is cancelled on the target thread before the Session is
+        // released. Qt's quit hook already did this when the application quit
+        // directly, so this cannot post to a stopped dispatcher.
+        cursorReceiverStop.request();
         session.reset();
         inputSink.reset();
         resetErrorAcknowledgement();
@@ -1655,14 +1627,14 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
         std::atomic<bool> refreshPending{false};
     };
     const auto cursorState = std::make_shared<CursorCacheState>();
-    destroyRunReceiver(cursorReceiver);
-    auto *cursorReceiverObject = new QObject();
-    if (targetObject && cursorReceiverObject->thread() != targetObject->thread())
-        cursorReceiverObject->moveToThread(targetObject->thread());
-    cursorReceiver = cursorReceiverObject;
+    // A cursor read from the RFB worker refreshes through this run-owned
+    // receiver. It is created per run and retired on the target thread, so a
+    // queued refresh never outlives stop() or Qt's quit hook.
+    cursorReceiverStop.request();
+    cursorReceiverStop.begin(targetObject->thread(), {});
     effectiveSecurity.cursorProvider =
         [guard = QPointer<QObject>(targetObject),
-         receiverGuard = QPointer<QObject>(cursorReceiverObject), cursorState](
+         receiverGuard = QPointer<QObject>(cursorReceiverStop.receiver()), cursorState](
                                             int remoteX,
                                             int remoteY,
                                             std::uint32_t sourceWidth,

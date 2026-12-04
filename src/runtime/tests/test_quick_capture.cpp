@@ -13,8 +13,10 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QQuickPaintedItem>
 #include <QQuickWindow>
+#include <QThread>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QSysInfo>
@@ -45,6 +47,7 @@
 #include <vector>
 
 #include "detail/component_factories.hpp"
+#include "detail/gui_run_receiver.hpp"
 #include "detail/readback_frame_storage.hpp"
 #include "detail/cursor_mapping.hpp"
 #include "quick/quick_capture_backend.hpp"
@@ -2587,6 +2590,76 @@ void testD3d11RetirementGateSingleFlightAcrossEpochs()
     CHECK(gate.arm(true).has_value()); // fallback remains possible
 }
 
+// P1 (#1170 review): a direct Qt quit must retire the run receiver before
+// aboutToQuit returns. exec() only processes DeferredDelete afterwards, so a
+// stop that posted a blocking call at that point would never be served.
+void testQuickRunReceiverRetiresAtQtQuit()
+{
+    HyRemote::detail::resetFactories();
+
+    QQuickWindow window;
+    window.resize(64, 48);
+
+    // The shared mechanism the public capture, Quick input and cursor
+    // providers now use: the receiver must be gone once exec() returns, and a
+    // closure parked on it must never run.
+    HyRemote::detail::GuiRunReceiver run;
+    CHECK(run.begin(QThread::currentThread(), [] {}));
+    QPointer<QObject> receiver = run.receiver();
+    CHECK(!receiver.isNull());
+    std::atomic<int> queuedRuns{0};
+
+    // A real public capture run uses the same mechanism.
+    const QByteArray previousBackend = qgetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", "public");
+    HyRemote::detail::TargetComponents components =
+        HyRemote::detail::createTargetComponents(&window, true);
+    if (previousBackend.isNull())
+        qunsetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    else
+        qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", previousBackend);
+    CHECK(components.capture != nullptr);
+    CHECK(components.input != nullptr);
+    std::atomic<int> frames{0};
+    CHECK(components.capture->start([&](hyremote::RemoteFrame) { ++frames; },
+                                    [](const hyremote::CaptureEvent &) {}));
+
+    // Quit first, then park the sender: aboutToQuit retires the run receivers
+    // during exit(), so neither the parked closure nor the admitted capture
+    // batch is delivered after exec() returned.
+    QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(0); });
+    CHECK(QMetaObject::invokeMethod(run.receiver(), [&] { ++queuedRuns; },
+                                    Qt::QueuedConnection));
+    CHECK(components.capture->requestFrame({901, hyremote::Clock::now()}));
+
+    CHECK(QCoreApplication::exec() == 0);
+    CHECK(run.retired());
+    CHECK(receiver.isNull());
+    CHECK(queuedRuns.load() == 0);
+    CHECK(frames.load() == 0);
+
+    // Nothing may be posted to an application that already stopped
+    // dispatching: a worker stop must complete on its own, not time out.
+    if (receiver.isNull()) {
+        std::atomic<bool> stoppedOnWorker{false};
+        std::thread stopper([&] {
+            components.capture->stop();
+            components.input->shutdown();
+            stoppedOnWorker.store(true);
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!stoppedOnWorker.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(stoppedOnWorker.load());
+        if (stoppedOnWorker.load())
+            stopper.join();
+        else
+            stopper.detach(); // a regression must fail here, not hang the run
+        std::cerr << "QTDIRECTQUIT_RETIRE="
+                  << (stoppedOnWorker.load() ? "PASS" : "FAIL") << std::endl;
+    }
+}
+
 int main(int argc, char **argv)
 {
     QGuiApplication app(argc, argv);
@@ -2671,6 +2744,9 @@ int main(int argc, char **argv)
     testQuickHiddenBatchCompletesEveryAcceptedRequest();
     testQuickInputIsQueuedToWindow();
     testQueuedQuickInputIsDroppedWhenSinkIsDestroyed();
+    // Last: a real quit ends the process-wide event dispatch, so this case
+    // must not run before the ordinary Quick scenarios.
+    testQuickRunReceiverRetiresAtQtQuit();
 
     HyRemote::detail::resetFactories();
     if (failures != 0)

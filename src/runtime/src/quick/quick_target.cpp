@@ -37,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "detail/gui_run_receiver.hpp"
 #include "detail/input_mailbox_admission.hpp"
 #include "detail/perf_probe.hpp"
 #include "detail/qt_key_mapping.hpp"
@@ -62,39 +63,6 @@
 
 namespace HyRemote::detail {
 namespace {
-
-// The run-owned receiver lives on the GUI thread, while stop() may run on a
-// Core worker. Qt 6.8.3 destroys a QObject's pending metacalls inside
-// ~QObject (qobject.cpp removePostedEvents) and forbids deleting another
-// thread's QObject, so the receiver must die on its own thread but never from
-// inside its own metacall. Post one blocking signal from a short-lived sender
-// on this thread to the application object, which always lives on that GUI
-// thread; the slot then deletes the receiver synchronously, cancelling its
-// queued grab dispatches and owned timers while the Runtime is still mapped.
-// If the application object dies first, Qt cancels the metacall and wakes the
-// caller instead of deleting anything from the wrong thread.
-void destroyRunReceiver(QPointer<QObject> &guard) noexcept
-{
-    QObject *receiver = guard.data();
-    if (!receiver)
-        return;
-    guard.clear();
-    if (receiver->thread() == QThread::currentThread()) {
-        delete receiver;
-        return;
-    }
-    QCoreApplication *app = QCoreApplication::instance();
-    if (!app || receiver->thread() != app->thread())
-        return; // never delete a QObject owned by another thread
-    try {
-        QObject sender;
-        QObject::connect(&sender, &QObject::destroyed, app,
-                         [receiver] { delete receiver; },
-                         Qt::BlockingQueuedConnection);
-        // ~sender emits destroyed() and waits until the slot finished.
-    } catch (...) {
-    }
-}
 
 // Qt Quick output frame geometry is expressed in pixels, while grabToImage's
 // targetSize is NOT the same pixel contract across Qt versions: Qt5 takes it
@@ -144,10 +112,11 @@ public:
     {
         m_state->target = target;
         m_state->logicalPixelsForComposite = logicalPixelsForComposite;
-        m_receiver = new QObject();
-        if (target && m_receiver->thread() != target->thread())
-            m_receiver->moveToThread(target->thread());
     }
+
+    // A run that ended without stop() (a refused composeAndStart, a destroyed
+    // owner) still owns its receiver; retire it here instead of leaking it.
+    ~QuickCaptureSource() override { m_runReceiver.request(); }
 
     hyremote::CaptureCapabilities capabilities() const override
     {
@@ -172,11 +141,35 @@ public:
         if (m_state->target->thread() != app->thread())
             return false;
 
-        if (m_receiver.isNull()) {
-            m_receiver = new QObject();
-            if (m_receiver->thread() != app->thread())
-                m_receiver->moveToThread(app->thread());
-        }
+        // Allocate handlers once per source run. Captures, unavailable
+        // terminal completions and failure events must never copy an
+        // allocating std::function on the GUI callback path: if that copy
+        // throws, the accepted Core request can lose its in-flight credit.
+        // A shared owner can be snapped under the state lock without allocation;
+        // the existing callbacksInFlight counter still drains stop() safely.
+        auto frameHandler =
+            std::make_shared<const hyremote::FrameReadyHandler>(std::move(onFrame));
+        auto eventHandler =
+            std::make_shared<const hyremote::CaptureEventHandler>(std::move(onEvent));
+        // The run receiver exists only while a run does. Its quit hook retires
+        // it synchronously inside aboutToQuit, so a later stop() from a worker
+        // has nothing left to post.
+        if (!m_runReceiver.begin(app->thread(), [state = m_state] {
+                std::unique_lock<std::mutex> guard(state->mutex);
+                state->active = false;
+                ++state->generation;
+                state->pendingRequests.clear();
+                state->singleFlight.reset();
+                state->onFrame = {};
+                state->onEvent = {};
+                // Ready/timer continuations may still exist after stop, but
+                // they all check active before entering a Core callback. A
+                // callback that already entered is drained here.
+                state->callbacksDrained.wait(guard, [&] {
+                    return state->callbacksInFlight == 0;
+                });
+            }))
+            return false;
 
         // Every start/stop is a new capture lifetime. GUI tasks and Qt grab
         // ready/timer callbacks from a prior lifetime must not publish into
@@ -184,42 +177,19 @@ public:
         ++m_state->generation;
         m_state->pendingRequests.clear();
         m_state->singleFlight.reset();
-        // Allocate handlers once per source run. Captures, unavailable
-        // terminal completions and failure events must never copy an
-        // allocating std::function on the GUI callback path: if that copy
-        // throws, the accepted Core request can lose its in-flight credit.
-        // A shared owner can be snapped under the state lock without allocation;
-        // the existing callbacksInFlight counter still drains stop() safely.
-        m_state->onFrame =
-            std::make_shared<const hyremote::FrameReadyHandler>(std::move(onFrame));
-        m_state->onEvent =
-            std::make_shared<const hyremote::CaptureEventHandler>(std::move(onEvent));
-        m_state->dispatcher = m_receiver;
+        m_state->onFrame = std::move(frameHandler);
+        m_state->onEvent = std::move(eventHandler);
+        m_state->dispatcher = m_runReceiver.receiver();
         m_state->active = true;
         return true;
     }
 
     void stop() noexcept override
     {
-        QPointer<QObject> receiver;
-        {
-            std::unique_lock<std::mutex> lock(m_state->mutex);
-            m_state->active = false;
-            ++m_state->generation;
-            m_state->pendingRequests.clear();
-            m_state->singleFlight.reset();
-            m_state->onFrame = {};
-            m_state->onEvent = {};
-            m_state->dispatcher = {};
-            receiver = std::exchange(m_receiver, {});
-
-            // Ready/timer continuations may still exist after stop, but they all check active before
-            // entering a Core callback. A callback that already entered is drained here.
-            m_state->callbacksDrained.wait(lock, [this] { return m_state->callbacksInFlight == 0; });
-        }
-        // Deleting the run-owned receiver also cancels grab dispatches still
-        // queued to the global application object.
-        destroyRunReceiver(receiver);
+        // The retire body closes admission and drains already-entered Core
+        // callbacks on the run receiver's own thread; that thread also deletes
+        // the receiver, cancelling grab dispatches still queued to it.
+        m_runReceiver.request();
     }
 
     bool requestFrame(const hyremote::CaptureRequest &request) override
@@ -769,7 +739,7 @@ private:
     }
 
     std::shared_ptr<State> m_state;
-    QPointer<QObject> m_receiver;
+    GuiRunReceiver m_runReceiver;
 };
 
 class QuickInputSink final : public hyremote::InputSink
@@ -779,11 +749,11 @@ public:
         : m_state(std::make_shared<State>())
     {
         m_state->target = target;
-        m_receiver = new QObject();
         // start() may be invoked from a non-GUI lifecycle thread. All input
-        // delivery and held-state release must run on the window's GUI thread.
-        if (target && m_receiver->thread() != target->thread())
-            m_receiver->moveToThread(target->thread());
+        // delivery and held-state release must run on the window's GUI thread,
+        // so the run receiver lives there and Qt's quit hook retires it.
+        m_runStop.begin(target ? target->thread() : QThread::currentThread(),
+                        [state = m_state] { releaseHeldStateOnGuiThread(state); });
     }
 
     ~QuickInputSink() override { shutdown(); }
@@ -826,9 +796,8 @@ public:
 
             // Keep the admission lock across receiver lookup and queued
             // enqueue. shutdown() takes the same lock before closing the
-            // admission and destroying the receiver, so no post can retain a
-            // dangling receiver after the run is retired.
-            QObject *receiver = m_receiver.data();
+            // admission, so no post can retain a retired receiver.
+            QObject *receiver = m_runStop.receiver();
             if (!receiver) {
                 state->drainScheduled = false;
                 return;
@@ -846,7 +815,6 @@ public:
 
     void shutdown() noexcept override
     {
-        QObject *dispatcher = QCoreApplication::instance();
         const std::shared_ptr<State> state = m_state;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -859,31 +827,12 @@ public:
             state->drainScheduled = false;
         }
 
-        const auto release = [state] { releaseHeldStateOnGuiThread(state); };
-        QObject *receiver = m_receiver.data();
-        if (!receiver) {
-            if (dispatcher && QThread::currentThread() == dispatcher->thread())
-                release();
-            return;
-        }
-        if (QThread::currentThread() == receiver->thread()) {
-            release();
-        } else if (dispatcher
-                   && receiver->thread() == dispatcher->thread()) {
-            // The only blocking hop we accept is onto the real Qt GUI thread,
-            // identified by the application dispatcher, not merely isRunning.
-            if (!QMetaObject::invokeMethod(receiver, release,
-                                           Qt::BlockingQueuedConnection)) {
-                qWarning() << "HYREMOTE_QUICK_INPUT_RELEASE=GUI_HOP_FAILED";
-                return;
-            }
-        } else {
-            qWarning() << "HYREMOTE_QUICK_INPUT_SHUTDOWN=NOT_GUI_THREAD";
-            return;
-        }
-        // Deleting the run-owned receiver also cancels any queued drain that
-        // was posted by a late worker input after stop.
-        destroyRunReceiver(m_receiver);
+        // Held keys/buttons are released on the run receiver's own thread, and
+        // that thread then deletes the receiver, cancelling any drain a late
+        // worker input queued. Qt's quit hook runs the same retirement inside
+        // aboutToQuit; afterwards this returns instead of posting a blocking
+        // call to an application that no longer dispatches events.
+        m_runStop.request();
     }
 
 private:
@@ -1050,7 +999,7 @@ private:
     }
 
     std::shared_ptr<State> m_state;
-    QPointer<QObject> m_receiver;
+    GuiRunReceiver m_runStop;
 };
 
 }  // namespace
