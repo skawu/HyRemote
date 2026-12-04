@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <atomic>
 #include <iostream>
+#include <thread>
 
 namespace {
 using HyRemote::Qpa::Test::RfbTestClient;
@@ -32,7 +33,7 @@ void countNativeFrames(QtMsgType type, const QMessageLogContext &context,
 }
 
 bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expected,
-              bool d3d11)
+              bool d3d11, bool foreignStop)
 {
     if (GetModuleHandleW(L"HyRemoteRemoteAccess.dll"))
         return false;
@@ -83,13 +84,31 @@ bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expect
     }
     frames.stop();
     std::cerr << "SDK_DLL_STAGE=STOP sampled=" << sampled << std::endl;
-    const bool stopped = stop(instance);
-    std::cerr << "SDK_DLL_STAGE=STOPPED result=" << stopped << std::endl;
-    const bool drained = d3d11 || resources() == 2;
-    // Deliberately unload before spinning the GUI queue. If Runtime queued
-    // work survived stop, dispatch and another real render must expose it.
-    std::cerr << "SDK_DLL_STAGE=UNLOAD drained=" << drained << std::endl;
-    const bool unloaded = FreeLibrary(runtime) && !GetModuleHandleW(L"HyRemoteRemoteAccess.dll");
+    bool stopped = false;
+    bool drained = false;
+    bool unloaded = false;
+    auto stopAndUnload = [&] {
+        stopped = stop(instance);
+        std::cerr << "SDK_DLL_STAGE=STOPPED result=" << stopped
+                  << " foreign=" << foreignStop << std::endl;
+        drained = d3d11 || resources() == 2;
+        // No extra GUI drain between stop() and unload. In the foreign
+        // cycle the host GUI remains active while the caller unloads.
+        std::cerr << "SDK_DLL_STAGE=UNLOAD drained=" << drained << std::endl;
+        unloaded = FreeLibrary(runtime) && !GetModuleHandleW(L"HyRemoteRemoteAccess.dll");
+    };
+    if (foreignStop) {
+        std::atomic<bool> done{false};
+        std::thread caller([&] {
+            stopAndUnload();
+            done.store(true, std::memory_order_release);
+        });
+        while (!done.load(std::memory_order_acquire))
+            pumpEvents(5);
+        caller.join();
+    } else {
+        stopAndUnload();
+    }
     std::cerr << "SDK_DLL_STAGE=POST_UNLOAD_RENDER unmapped=" << unloaded << std::endl;
     window.update();
     pumpEvents(250);
@@ -171,8 +190,8 @@ int main(int argc, char **argv)
                   << " ready=" << ready << std::endl;
         if (!ready)
             return 3;
-        if (!runCycle(path.c_str(), window, QColor(215, 36, 57), d3d11)
-            || !runCycle(path.c_str(), window, QColor(37, 212, 66), d3d11))
+        if (!runCycle(path.c_str(), window, QColor(215, 36, 57), d3d11, false)
+            || !runCycle(path.c_str(), window, QColor(37, 212, 66), d3d11, true))
             return 2;
     }
     pumpEvents(100);
