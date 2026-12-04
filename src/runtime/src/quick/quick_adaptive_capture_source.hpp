@@ -51,6 +51,7 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
         bool active = false;
         bool targetLost = false;
         bool nativeEnabled = false;
+        QMetaObject::Connection nativeRenderConnection;
         const bool traceAcceptedFrames =
             qEnvironmentVariableIntValue("HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF") == 1;
         unsigned int consecutiveNativeFailures = 0;
@@ -163,7 +164,7 @@ public:
         if (QCoreApplication *app = QCoreApplication::instance()) {
             m_connections.push_back(QObject::connect(
                 app, &QCoreApplication::aboutToQuit, window,
-                [this] { disconnectNativeRenderConnection(); },
+                [state = m_state] { disconnectNativeRenderConnection(state); },
                 Qt::DirectConnection));
         }
     }
@@ -177,7 +178,7 @@ public:
             return;
         {
             std::lock_guard<std::mutex> lock(m_state->mutex);
-            if (m_nativeRenderConnection)
+            if (m_state->nativeRenderConnection)
                 return;
         }
         auto *window = m_window.data();
@@ -187,18 +188,18 @@ public:
                 bumpSurfaceEpoch(state, true, "scene_graph_invalidated");
             }, Qt::DirectConnection);
         std::lock_guard<std::mutex> lock(m_state->mutex);
-        m_nativeRenderConnection = connection;
+        m_state->nativeRenderConnection = connection;
     }
 
-    void disconnectNativeRenderConnection() noexcept
+    static void disconnectNativeRenderConnection(const std::shared_ptr<State> &state) noexcept
     {
         QMetaObject::Connection connection;
         {
             // The slot runs under Qt's sender lock and takes this mutex; never
             // call QObject::disconnect while holding it.
-            std::lock_guard<std::mutex> lock(m_state->mutex);
-            connection = m_nativeRenderConnection;
-            m_nativeRenderConnection = {};
+            std::lock_guard<std::mutex> lock(state->mutex);
+            connection = state->nativeRenderConnection;
+            state->nativeRenderConnection = {};
         }
         QObject::disconnect(connection);
     }
@@ -208,7 +209,7 @@ public:
         stop();
         for (const auto &connection : m_connections)
             QObject::disconnect(connection);
-        disconnectNativeRenderConnection();
+        disconnectNativeRenderConnection(m_state);
     }
 
     hyremote::CaptureCapabilities capabilities() const override
@@ -317,7 +318,7 @@ public:
         for (const auto &connection : m_connections)
             QObject::disconnect(connection);
         m_connections.clear();
-        disconnectNativeRenderConnection();
+        disconnectNativeRenderConnection(m_state);
         if (m_native)
             m_native->stop();
         if (m_public)
@@ -613,8 +614,6 @@ private:
     QPointer<QQuickWindow> m_window;
     const char *m_nativeRouteToken = "NATIVE";
     std::vector<QMetaObject::Connection> m_connections;
-    // Owned only while a native backend actually runs.
-    QMetaObject::Connection m_nativeRenderConnection;
 };
 
 } // namespace HyRemote::detail
