@@ -352,6 +352,7 @@ void testTargetLossNotifiesStateAndError(QQmlEngine &engine)
     counters.errorChanged.store(0);
     state->captureEventHandler(hyremote::CaptureEvent{hyremote::CaptureEventCode::TargetLost,
                                                       "target destroyed during the run", false});
+    CHECK(access->property("state").toInt() == 2);  // no reentry into a user binding
     CHECK(counters.stateChanged.load() == 0);
     CHECK(counters.errorChanged.load() == 0);
     settle();

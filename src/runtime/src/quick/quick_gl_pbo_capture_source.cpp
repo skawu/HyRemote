@@ -7,6 +7,9 @@
 #include "quick/quick_gl_pbo_map_policy.hpp"
 #include "quick/quick_readback_timing.hpp"
 #include "quick/quick_readback_batch.hpp"
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+#  include "quick/quick_target.hpp"
+#endif
 
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -765,7 +768,7 @@ public:
             if (!consumeNativeStopPostTestRejection(g_quickGlStopPostRejectBudget)) {
                 try {
                     posted = QMetaObject::invokeMethod(
-                        dispatcher, [s] { stopOnGuiThread(s); },
+                        dispatcher, [s] { stopOnGuiThread(s, true); },
                         Qt::QueuedConnection);
                 } catch (...) {
                     // The Qt post allocation can fail; stop() is noexcept.
@@ -790,7 +793,8 @@ public:
         }
     }
 
-    static void stopOnGuiThread(const std::shared_ptr<State> &s) noexcept
+    static void stopOnGuiThread(const std::shared_ptr<State> &s,
+                                [[maybe_unused]] bool foreignStop = false) noexcept
     {
         std::unique_ptr<GlRetireWorker> worker;
         QOffscreenSurface *surface = nullptr;
@@ -822,6 +826,19 @@ public:
             s->idleRelease.clear();
             s->onFrame = {};
             s->onEvent = {};
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+            // The adaptive wrapper has disconnected its render slots before
+            // entering this provider. For a foreign caller the render-loop
+            // barrier must run on this existing GUI teardown path, not on
+            // the calling thread. Never hold State::mutex across Qt's wait.
+            if (foreignStop) {
+                QQuickWindow *window = s->window.data();
+                guard.unlock();
+                if (quickNativeWindowEligible(window))
+                    window->releaseResources();
+                guard.lock();
+            }
+#endif
             s->drained.wait(guard, [&] { return s->renderCallbacksInFlight == 0; });
             worker = std::move(s->retireWorker);
             surface = std::exchange(s->offscreen, nullptr);

@@ -6,6 +6,9 @@
 #include "quick/quick_d3d11_staging_capture_source.hpp"
 #include "quick/quick_readback_timing.hpp"
 #include "quick/quick_readback_batch.hpp"
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+#  include "quick/quick_target.hpp"
+#endif
 
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -274,7 +277,7 @@ public:
             if (!consumeNativeStopPostTestRejection(g_d3dStopPostRejectBudget)) {
                 try {
                     posted = QMetaObject::invokeMethod(
-                        dispatcher, [s] { stopOnGuiThread(s); },
+                        dispatcher, [s] { stopOnGuiThread(s, true); },
                         Qt::QueuedConnection);
                 } catch (...) {
                     // The Qt post allocation can fail; stop() is noexcept.
@@ -299,7 +302,8 @@ public:
         }
     }
 
-    static void stopOnGuiThread(const std::shared_ptr<State> &s) noexcept
+    static void stopOnGuiThread(const std::shared_ptr<State> &s,
+                                [[maybe_unused]] bool foreignStop = false) noexcept
     {
         QObject *dispatcher = nullptr;
         {
@@ -329,6 +333,19 @@ public:
             s->idleRelease.clear();
             s->onFrame = {};
             s->onEvent = {};
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+            // The adaptive wrapper has disconnected its render slots before
+            // entering this provider. For a foreign caller the render-loop
+            // barrier must run on this existing GUI teardown path, not on
+            // the calling thread. Never hold State::mutex across Qt's wait.
+            if (foreignStop) {
+                QQuickWindow *window = s->target.data();
+                lock.unlock();
+                if (quickNativeWindowEligible(window))
+                    window->releaseResources();
+                lock.lock();
+            }
+#endif
             // Prevent any CPU worker from executing after Runtime DLL unload.
             s->drained.wait(lock, [&] {
                 return s->callbacksInFlight == 0

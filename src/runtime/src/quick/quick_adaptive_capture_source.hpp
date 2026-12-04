@@ -257,6 +257,7 @@ public:
         // Disconnect every slot this adapter owns, then stop both providers.
         // Provider stop disconnects their direct render slots and joins their
         // workers before the GUI render-loop barrier runs.
+        const bool hadWindowConnections = !m_connections.empty();
         for (const auto &connection : m_connections)
             QObject::disconnect(connection);
         m_connections.clear();
@@ -265,16 +266,15 @@ public:
         if (m_public)
             m_public->stop();
 #if defined(HYREMOTE_HAS_QUICK_PRIVATE)
-        // The barrier is only proven on the GUI thread. A non-GUI stop is
-        // reported as an explicit boundary instead of blocking on the
-        // long-lived window context or pretending synchronization happened.
-        if (m_window) {
-            if (m_window->thread() == QThread::currentThread()) {
-                m_window->releaseResources();
-            } else {
-                qWarning() << "HYREMOTE_QUICK_STOP_BARRIER=NOT_ON_GUI_THREAD";
-            }
+        // Normal GUI stop owns the window barrier here. A foreign stop
+        // enters the native provider's existing GUI teardown dispatcher.
+        // A repeated stop/destructor must not release host resources again.
+        if (hadWindowConnections && m_window
+            && m_window->thread() == QThread::currentThread()) {
+            m_window->releaseResources();
         }
+#else
+        Q_UNUSED(hadWindowConnections);
 #endif
         // Backend stop() drains THEIR callbacks, not callbacks forwarded
         // to Core by this wrapper. Once inactive, no new wrapper callback

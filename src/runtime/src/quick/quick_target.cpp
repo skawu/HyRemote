@@ -1040,6 +1040,8 @@ private:
     QPointer<QObject> m_receiver;
 };
 
+}  // namespace
+
 bool quickNativeWindowEligible(QQuickWindow *window)
 {
 #if defined(HYREMOTE_HAS_QUICK_PRIVATE)
@@ -1061,8 +1063,6 @@ bool quickNativeWindowEligible(QQuickWindow *window)
     return window != nullptr;
 #endif
 }
-
-}  // namespace
 
 TargetComponents createQuickTargetComponents(
     QObject *target, bool remoteInputEnabled, bool logicalPixelsForComposite)
