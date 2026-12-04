@@ -2636,6 +2636,8 @@ void testQuickRunReceiverRetiresAtQtQuit()
     CHECK(run.retired());
     CHECK(receiver.isNull());
     CHECK(!run.begin(QThread::currentThread(), [] {}));
+    HyRemote::detail::GuiRunReceiver freshRun;
+    CHECK(!freshRun.begin(QThread::currentThread(), [] {}));
     CHECK(queuedRuns.load() == 0);
     CHECK(frames.load() == 0);
 
