@@ -3,7 +3,6 @@
 #include <QGuiApplication>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
-#include <QSurfaceFormat>
 #include <QThread>
 #include <QQuickWindow>
 #include <QTcpServer>
@@ -107,14 +106,6 @@ int main(int argc, char **argv)
 {
     qputenv("QSG_INFO", "1");
     const bool d3d11 = qEnvironmentVariable("QSG_RHI_BACKEND") == QStringLiteral("d3d11");
-    if (!d3d11) {
-        // Exercise the supported native GL route, not Qt's default low-version context.
-        QSurfaceFormat format = QSurfaceFormat::defaultFormat();
-        format.setRenderableType(QSurfaceFormat::OpenGL);
-        format.setVersion(3, 2);
-        format.setProfile(QSurfaceFormat::CoreProfile);
-        QSurfaceFormat::setDefaultFormat(format);
-    }
     QGuiApplication app(argc, argv);
     if (argc != 2)
         return 1;
@@ -136,10 +127,22 @@ int main(int argc, char **argv)
                 if (!context)
                     return;
                 const auto format = context->format();
-                const bool qualified = context->isOpenGLES()
+                const bool syncCore = context->isOpenGLES()
                     ? format.majorVersion() >= 3
                     : format.majorVersion() > 3
                         || (format.majorVersion() == 3 && format.minorVersion() >= 2);
+                const bool syncExtension = !context->isOpenGLES()
+                    && context->hasExtension(QByteArrayLiteral("GL_ARB_sync"));
+                const bool entryPoints = context->getProcAddress("glMapBufferRange")
+                    && context->getProcAddress("glUnmapBuffer")
+                    && context->getProcAddress("glFenceSync")
+                    && context->getProcAddress("glClientWaitSync")
+                    && context->getProcAddress("glDeleteSync");
+                const bool qualified = format.majorVersion() >= 3
+                    && (syncCore || syncExtension) && entryPoints;
+                std::cerr << "SDK_GL_CAPS sync_core=" << syncCore
+                          << " arb_sync=" << syncExtension
+                          << " entry_points=" << entryPoints << std::endl;
                 auto *gl = context->functions();
                 const auto *vendor = gl->glGetString(GL_VENDOR);
                 const auto *renderer = gl->glGetString(GL_RENDERER);
@@ -164,7 +167,7 @@ int main(int argc, char **argv)
                   << " scenegraph=" << window.isSceneGraphInitialized()
                   << " api=" << int(actualApi)
                   << " gl_context_observed=" << contextObserved.load()
-                  << " gl_version_qualified=" << contextQualified.load()
+                  << " gl_pbo_capability_qualified=" << contextQualified.load()
                   << " ready=" << ready << std::endl;
         if (!ready)
             return 3;
