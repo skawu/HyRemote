@@ -5089,7 +5089,7 @@ void testLargeDamageSettleDeadlineIsPerViewer()
                   lateSettledWrite - lateBaselineWrite).count();
     CHECK(lateUpdateReady);
     if (serverWriteGapMs < 185 || serverWriteGapMs >= 500)
-        std::cerr << "per-viewer settle write gap ms=" << serverWriteGapMs << '\\n';
+        std::cerr << "per-viewer settle write gap ms=" << serverWriteGapMs << '\n';
     CHECK(serverWriteGapMs >= 185);
     CHECK(serverWriteGapMs < 500);
     if (lateUpdateReady) {
