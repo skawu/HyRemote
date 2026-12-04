@@ -2447,13 +2447,17 @@ void testQuickGlPboStopFromNonGuiThread(bool requireGl)
     CHECK(source->requestFrame({601, hyremote::Clock::now()}));
     QCoreApplication::processEvents();
 
-    std::atomic<bool> done{false};
-    std::thread caller([&] {
+    const auto before = HyRemote::detail::quickGlPboStopPostEvidence();
+    HyRemote::detail::quickGlPboRejectNextStopPostForTest(1);
+    std::atomic<unsigned> done{0};
+    auto stop = [&] {
         source->stop();
-        done.store(true);
-    });
+        ++done;
+    };
+    std::thread caller(stop);
+    std::thread secondCaller(stop);
     const auto startedAt = std::chrono::steady_clock::now();
-    while (!done.load()) {
+    while (done.load() != 2) {
         QCoreApplication::processEvents();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (std::chrono::duration<double, std::milli>(
@@ -2461,8 +2465,12 @@ void testQuickGlPboStopFromNonGuiThread(bool requireGl)
             break;
     }
     caller.join();
-    CHECK(done.load());
-    std::cerr << "WIN962_NONGUI_STOP=" << (done.load() ? "PASS" : "TIMEOUT")
+    secondCaller.join();
+    const auto after = HyRemote::detail::quickGlPboStopPostEvidence();
+    CHECK(done.load() == 2);
+    CHECK(after.failures == before.failures + 1);
+    CHECK(after.accepted == before.accepted + 1);
+    std::cerr << "WIN962_NONGUI_STOP=" << (done.load() == 2 ? "PASS" : "TIMEOUT")
               << std::endl;
 }
 
