@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QSurfaceFormat>
 #include <QThread>
 #include <QQuickWindow>
 #include <QTcpServer>
@@ -105,11 +106,19 @@ bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expect
 int main(int argc, char **argv)
 {
     qputenv("QSG_INFO", "1");
+    const bool d3d11 = qEnvironmentVariable("QSG_RHI_BACKEND") == QStringLiteral("d3d11");
+    if (!d3d11) {
+        // Exercise the supported native GL route, not Qt's default low-version context.
+        QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+        format.setRenderableType(QSurfaceFormat::OpenGL);
+        format.setVersion(3, 2);
+        format.setProfile(QSurfaceFormat::CoreProfile);
+        QSurfaceFormat::setDefaultFormat(format);
+    }
     QGuiApplication app(argc, argv);
     if (argc != 2)
         return 1;
     const auto path = QString::fromLocal8Bit(argv[1]).toStdWString();
-    const bool d3d11 = qEnvironmentVariable("QSG_RHI_BACKEND") == QStringLiteral("d3d11");
     previousMessageHandler = qInstallMessageHandler(countNativeFrames);
     qputenv("HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF", "1");
     QQuickWindow::setGraphicsApi(d3d11 ? QSGRendererInterface::Direct3D11
