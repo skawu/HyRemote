@@ -218,6 +218,8 @@ GOVERNANCE_PREFIXES = (
 # governance.
 GOVERNANCE_ONLY_PATHS = (
     *PROSE_ONLY_GOVERNANCE_PATHS,
+    # The Git Flow topology job executes this validator and its self-test; it is not a Qt build input.
+    ".github/scripts/release_correction.py",
     ".github/scripts/check_source_naming.py",
     "tests/release-readiness/release_scope.cmake",
     "tests/release-readiness/check_release_authority_policy.cmake",
@@ -543,6 +545,12 @@ def self_test() -> int:
          [".github/scripts/check_source_naming.py", "src/runtime/src/access_instance.cpp"], False,
          {"governance": "true", "product": "true", "qt5_scope": "true"}),
         # Release authority is governance: no Qt SDK, no Windows runner, no product matrix.
+        ("release correction validator is governance only", "pull_request",
+         [".github/scripts/release_correction.py"], False,
+         {"governance": "true", "product": "false", "qt5_scope": "false"}),
+        ("release correction plus runtime remains product", "pull_request",
+         [".github/scripts/release_correction.py", "src/runtime/src/access_instance.cpp"], False,
+         {"governance": "true", "product": "true", "qt5_scope": "true"}),
         ("release authority is governance, not product", "pull_request",
          [".github/release/release-trains.json"], False,
          {"governance": "true", "product": "false"}),
