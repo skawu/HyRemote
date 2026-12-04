@@ -26,14 +26,13 @@ Per CodeBuddy docs, project-level Rules load only from the current workspace's
 
 | Rule | Applies when |
 |---|---|
-| `session-anchor.md` | **every turn** (`alwaysApply: true`), deliberately short |
+| `session-anchor.md` | **every turn** (`alwaysApply: true`), local CodeBuddy |
+| `lean-engineering.md` | **every turn** (`alwaysApply: true`), relevant engineering constraints |
 | `build-and-test-authority.md` | touching `build.cmd`, `build.yml`, CMake files or CI workflows |
 | `evidence-and-workspace-discipline.md` | writing evidence/logs, creating scripts, one-off compiles, `git status` |
 | `test-governance.md` | adding/modifying/executing tests, physical scenarios or CI waits |
 
-Exactly one rule is always-on. It is short on purpose: a long always-on rule
-recreates the context dilution it is meant to fix. The other three are
-conditional so they cost no context on unrelated turns. Broad generic wording
+Two rules are currently always-on (session-anchor and lean-engineering); keep both short and avoid duplicate requirements. Other rules are conditional. Broad generic wording
 without an identified, previously observed failure mode is not accepted.
 
 ### Why the enforcement lives here, not in a document
@@ -178,15 +177,7 @@ Maintenance rules:
   `%USERPROFILE%/.codebuddy/projects/<workspace-id>/memory/`, which is what is
   auto-loaded into agent context. After editing durable memory here, mirror it
   and reconcile; when the two disagree, prefer the git-tracked copy.
-  One-shot sync from the repository root (PowerShell):
-
-  ```powershell
-  $src = '.codebuddy/memory'; $dst = Join-Path $env:USERPROFILE '.codebuddy/projects/f-workspace-hyremote-HyRemote/memory'
-  Get-ChildItem -LiteralPath $src -File -Filter '*.md' | Copy-Item -Destination $dst -Force
-  ```
-
-  Then verify both indexes match their topic files (19 hooks / 19 topics as of
-  2026-11-10). Do not automate this as a hook or background task.
+  Reconcile the actual active workspace's runtime memory only when the tracked memory changes. Remove retired hooks from the active index and archive obsolete runtime topics; do not infer the workspace ID from an old absolute path. Preserve unrelated user data. Verify actual loading in the next local task.
 - **Daily notes are never committed.** `.codebuddy/.gitignore` excludes dated
   files, `daily/`, the 160 KB pre-distill chronicle dump, plus local scratch.
   They remain usable on this machine only. The superseded durable index in

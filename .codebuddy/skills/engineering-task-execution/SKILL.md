@@ -5,11 +5,11 @@ description: Use for non-trivial HyRemote implementation, debugging, refactoring
 
 # HyRemote engineering task execution
 
-Root `AGENTS.md` is the single CodeBuddy entry and outranks this Skill.
+Root `AGENTS.md` defines the role and authority. Use this method only for the relevant task; local checkout/build/IDE steps apply to the executor with that environment, not Cloud chat.
 
 ## 1. Establish the task contract
 
-- Read root `AGENTS.md` and `CONTRIBUTING.md`; for unspecified continuation follow the #768 current dispatch and claim the task. Read the target Issue and latest authoritative comments before editing. Apply the existing lean-engineering rule; reuse a suitable mature skill before writing a new one.
+- Read root `AGENTS.md` and applicable `CONTRIBUTING.md` once per new task; for unspecified continuation follow #768 and resume your own unfinished task before claiming a new one. Read the target Issue and latest authoritative comments before editing. Apply the existing lean-engineering rule; reuse a suitable mature skill before writing a new one.
 - Refresh current `develop`, inspect relevant code/tests/docs, and search for overlapping open Issue/PR ownership. Confirm the task has not been superseded or reclassified.
 - 开工读取现行 `docs/internal/naming-conventions.md`，按新增与既有文件分别处理：新增自研源码/头文件/测试源码/技术文档使用小写 `hy` 前缀（固定路径、Qt 模块类型及已发布兼容面按实际约束说明例外）；自有 C++ 类型、函数、成员和宏遵守现行约定，新增实现沿用所在模块 Qt/C++ 风格，不将 #969 未批准的旧类型迁移当作现行规则。新普通 feature/hotfix 分支使用语义化主题，不带 Issue/PR 编号；旧编号分支和受保护 release-preparation 例外不作为新普通分支的先例。
 - For non-trivial work, state a compact contract in the working plan/PR: **user outcome, non-goals, affected routes/layers, API/Qt/platform implications, acceptance criteria, risks, and required evidence**. Separate confirmed facts from hypotheses.

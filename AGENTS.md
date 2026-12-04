@@ -2,19 +2,15 @@
 
 This file is the repository-visible starting point for ChatGPT, CodeBuddy and local/AI agents working on HyRemote.
 
-**Operational role/handoff authority:** [Cloud Owner ↔ Local Owner ↔ Human contract](docs/internal/cloud-local-human-operating-contract.md) (#768).
-Cloud creates and verifies approved machine work orders; an actually running Local Owner Worker
-pulls/ACKs and performs qualified Windows tasks; Human only grants exceptional permissions,
-answers exceptional product decisions or performs unavoidable physical operations. Human must **not**
-be asked to relay each task or ask for instructions. Issue comments are not deliveries, and
-neither a Cloud nor Local ChatGPT conversation automatically runs in the background.
-The [Local Owner inbox setup](tools/local-owner/README.md) is opt-in once per authorized Windows
-environment; until the first real ACK, report `RECORDED_UNDELIVERED` rather than "已下发".
+## 角色与任务接续
 
-## Human-triggered continuation (mandatory)
+Cloud Owner 负责产品设计、版本/WBS、可实施合同、独立审查及集成；在已有授权且工具具备能力时直接实施其负责的仓库变更。Local Owner 负责工程实施、必要测试、PR 与真实本地证据。Work 模式按实际任务承担相应 Owner 职责，不形成第三个等待中的负责人。Human 仅处理重大决策及不可替代的操作。无人值守 Worker 仅适用于已批准的固定机器任务，不是普通研发 Agent。
 
-On “继续工作” or an otherwise unspecified continuation request, read the current upstream [#768 Owner dispatch entry](https://github.com/skawu/HyRemote/issues/768) and its latest applicable dispatch comment, plus [#594 version authority](https://github.com/skawu/HyRemote/issues/594). Read the latest results in the selected owning Issue/PR. Do not execute a historical snapshot or rely on chat memory. Check existing work, claim the highest-priority authorized unclaimed task, and post a short receipt to its owning Issue (task/dispatch comment ID, target version, exact starting SHA, Owner); then implement and report there. If the task is already claimed or finished, continue the next independent authorized task. If GitHub cannot be read, report the actual access blocker rather than guessing. This is a Human-started interactive Agent path, not an unattended executable order; the reviewed machine inbox and its security requirements remain unchanged. Human need not forward task text. A recorded dispatch is not a verified receipt.
+新会话或新任务读取本文件、[#768 当前调度及 Human 约定](https://github.com/skawu/HyRemote/issues/768)、[#594 版本权威](https://github.com/skawu/HyRemote/issues/594)及所属任务的最新实际结果。先恢复自己尚未完成且仍有效的最高优先级工作，再领取独立 READY 任务；其他 Owner 的有效在办切片不重复实施。会话结束不等于任务完成或持续运行。若原领取者不再执行，依据实际结果、分支和明确交接重新分配，不能仅凭历史 CLAIMED 永久占有，也不能在未确认交接时并行写同一分支。新领取或交接在原工作单简短记录 Owner、任务、版本、基线；同一任务接续不重复 ACK。普通交互式回执与机器 Worker ACK 分开。
 
+在当前会话的可用执行范围内持续实施、验证和集成；局部阻塞后推进独立任务。只在真正需要 Human 决策/权限/物理动作时请求其参与。会话能力耗尽或外部依赖未就绪时保留未完成状态、实际成果和下一具体动作，不伪称完成、自动唤醒或后台执行。不因状态汇报停止仍可进行的工作。CI 仅在有意义的集成节点检查。
+
+现行协作细则见 [Owner 协作协议](docs/internal/cloud-local-human-operating-contract.md)。产品目标与版本以当前路线图、#594、`.github/release/release-trains.json` 和实际证据为准，历史任务快照仅查 Git 历史，不参与调度。
 
 ## Design and verification contract (mandatory)
 
@@ -22,7 +18,7 @@ Before assigning a nontrivial implementation slice, the Cloud Owner must define 
 
 ## Implementation economy (mandatory for agents)
 
-Read `.codebuddy/rules/lean-engineering.md` before designing or reviewing a code change. For nontrivial engineering use the existing `engineering-task-execution` Skill via actual client discovery; for scripts also use `script-planning`. If discovery fails, read the tracked Skill directly and report `NOT_LOADED`, not an invented invocation. Favor the smallest correct implementation, existing Qt/runtime mechanisms, and reused risk-selected tests. No extra abstraction/test executable/CI workflow without a concrete uncovered product risk; do not invent a Human approval step for routine testing. This does **not** reduce current protected security/ABI/release gates. PRs must explain any new test identity and show actual product evidence, not test counts. This section is an execution constraint, not authorization to change approved V15/V8 architecture.
+For implementation and code review, apply `.codebuddy/rules/lean-engineering.md` once per task; local IDE rules and local filesystem operations apply only to the capable local execution environment. For nontrivial engineering use the existing `engineering-task-execution` Skill via actual client discovery; for scripts also use `script-planning`. If discovery fails, read the tracked Skill directly and report `NOT_LOADED`, not an invented invocation. Favor the smallest correct implementation, existing Qt/runtime mechanisms, and reused risk-selected tests. No extra abstraction/test executable/CI workflow without a concrete uncovered product risk; do not invent a Human approval step for routine testing. This does **not** reduce current protected security/ABI/release gates. PRs must explain any new test identity and show actual product evidence, not test counts. This section is an execution constraint, not authorization to change approved V15/V8 architecture.
 
 ## Authority order
 
@@ -45,85 +41,7 @@ Do not infer project status from chat memory alone.
 - If Issue prose conflicts with current machine/code/product facts, resolve the governance truth before implementation.
 - Keep one focused Issue/PR/root-cause owner; do not duplicate another Agent's active fix.
 
-## Stop / continuation contract (hard)
-
-Ending a work turn is an explicit state transition, not a normal way to report progress. An Agent may
-end a turn only when one of these is true:
-
-```text
-1. the requested outcome is complete;
-2. a Human must make a product/version/security decision;
-3. a Human must perform a GitHub administrator action;
-4. a required credential or environment is unavailable and no local substitute exists;
-5. an external dependency is genuinely unavailable after the Agent has exhausted safe alternatives.
-```
-
-Before ending any turn, the Agent must record and satisfy this self-check:
-
-```text
-BLOCKER_TYPE=None | HumanDecision | HumanAdmin | Credential | Environment | External
-WHAT_EXACTLY_IS_NEEDED=
-WHY_AGENT_CANNOT_DO_IT=
-ALTERNATIVES_ATTEMPTED=
-NEXT_NONBLOCKED_TASK=
-```
-
-Rules:
-
-- If `BLOCKER_TYPE=None`, the Agent must not end while any nonblocked task remains. It must continue with
-  implementation, evidence collection, a different WBS item, or the next queued action in the same turn.
-- `NOT_RUN`, `NOT_CONFIRMED`, a failed experiment, a red test, a failing review gate, or a pending CI job
-  is an evidence/action gap, not a legal stop condition. Record it and continue with an alternative, a fix,
-  or another nonblocked task.
-- A physical Human action is a legal blocker only after the Agent has exhausted automatable alternatives;
-  state the exact checklist instead of treating a failed automation attempt as Human-required.
-- A status summary or "next steps" paragraph is not a terminal action while a nonblocked task exists.
-- CI polling is not work: inspect checks only at meaningful milestones and use the interval for code,
-  failure remediation, evidence, or another WBS item.
-
-## Product-phase historical snapshot (2026-10-26; not the current work queue)
-
-**当前产品与发行状态（2026-12-04；优先于下方历史记录）：**
-
-- 最新正式发行：`V0.3.5.1`，正式标签 `v0.3.5.1` 指向 `main@3cbc1cdcf6b6d2f9156ab139d7f88ed0225529de`，发行形式为源码发行。
-- `V0.3.5.2` 客户维护 train 已激活（未发布）；以 #790 优先、#567 归因后收口；#567/#790 仍开放，不得宣称客户现场问题已解决。
-- Human 2026-12-04 方案 B：V0.3.6.0 为 #609 原生采集完整产品化；Tool H-T01=B 完整范围迁 V0.3.7.0，Docker 条件计划迁 V0.3.8.0。
-- 旧 Tool 候选 #1076 禁止晋升；#586 已接受 `62223df8` 的安装工作流证据，#581 四项静态检查差额已领取；新候选须独立精确 SHA 验收与完整发行门禁。
-- HyRemote 是独立开源 SDK/Runtime 产品；HyRemoteView 是独立客户端仓库。HyRemote 仓库不得加入高级功能或商业功能描述/实现；View 的功能、G3/G4/Gate-D/Gate-I 状态不得混作 HyRemote 发行事实。
-- Windows x86_64 是当前必须完成真实资格验证的平台；Qt 6.8.3 是四种接入方式的参考资格单元，Qt 5.15.2 仅保留 C++/Widgets Limited 路径。Linux、ARM64、嵌入式 Linux、Wayland/EGLFS 仍为用户验证待完成，不得推导为 Supported。Qt 6.5/6.12 在 V1.0 GA 后另行准入。
-- 当前任务、版本激活、mandatory children 与候选选择以本文件引用的[唯一产品路线图](docs/internal/product-version-delivery-roadmap-2026-10-23.md)、#594 和 `.github/release/release-trains.json` 为准；历史 charter、旧 Issue 正文和旧 PR 描述不能覆盖当前事实。
-
-**下方 2026-10-26 的 V0.3.4.0 charter 与执行顺序仅保留为历史审计记录，不是当前任务队列。**
-2026-10-26 V0.3.4.0 execution order (historical; **do not execute without a new reviewed order**):
-
-```text
-verify latest develop + merged roadmap + machine train + Issue ownership + exact-SHA evidence
- -> implement the current **V0.3.4.0** Windows Qt5.15.2/Qt6.8.3 SDK/Runtime product breadth (#603/#265/#566), with one Core and one Shared Runtime
- -> use focused diagnostics for iteration, then canonical build.cmd build/test/install and current-head PR CI/review; do not assemble a parallel acceptance route in shell snippets
- -> preserve truthful per-cell Qt/Widgets/Quick/C++/QML/Generic/QPA/deploy/Viewer claims; Linux/embedded evidence remains nonblocking for first Windows GA
- -> plan V0.3.5.0 Host config/text watermark, V0.3.6.0 Tool S1 and conditional V0.3.7.0 Docker per merged roadmap, not as active V0.4 work
- -> enter V0.4 qualification-only RC only after explicit Owner/machine activation and accepted pre-GA Windows product scope
- -> promote a qualified V0.4 RC to V1.0 GA through the release authority; post-GA Qt6.5/Qt6.12 are planned under #605
-```
-
-**Latest Owner decision #563 (supersedes #558's platform-validation gate):** Windows x86_64 is the *only mandatory physical/runtime qualification platform* for V0.3.3/V0.4/V1. Linux desktop, Wayland, ARM64/EGLFS and embedded are Qt-based user/community-validation paths; no absent Linux runner, maintained GUI viewer, cross-toolchain or board may block Windows development, candidate freeze or release. Never label an unverified cell Supported. Handle reproducible user-reported port defects through Issue -> bounded fix/maintenance/hotfix with truthful exact-cell evidence and notes. Keep Windows #144/#175/#370 Viewer/SLO and same-SHA L2 hard gates; **Qt5.15 and Qt6.8** exact applicable cells are the only first-GA LTS families. Qt6.5/Qt6.12 must wait until **after V1 GA #605**.  The exact active Feature, planned maintenance targets and activation status must always be read from the canonical roadmap and `.github/release/release-trains.json`; never hardcode an old current-version claim in this execution entry. See [platform validation policy](docs/internal/windows-first-platform-validation-policy-2026-10-22.md).
-
-Qt 6.5 LTS and Qt 6.12 LTS are both **post-V1.0.0.0 GA** support projects #605 (not pre-GA qualification gates); optional historical preflight is not a support claim. Changing GA scope, security promises or the machine release map requires an explicit Product Owner decision and reviewed authority updates.
-
-Cross-cutting test-system work under #393/#394 may progress independently when it does not overlap the active product-path owner; it must not block unrelated V0.3 implementation work merely because its PR is open.
-
-## Requirement classes
-
-### V0.3.0 accepted self-service baseline (historical)
-
-Owned by #234/#333; already released, not the active V0.3.3 task list:
-
-- #264: clean self-service SDK/install/deploy for C++ / QML / Generic / QPA;
-- #240: task-oriented docs and runnable learning paths;
-- #335: minimum self-service diagnostics;
-- exact release-truth obligations and admitted usability defects that block self-service.
-
-### Mandatory pre-GA baseline
+## Mandatory pre-GA baseline
 
 Windows-qualified #343 capability baseline before V0.4 entry; **Linux/embedded evidence listed below is aspirational/user-validation only**, not a release gate (Owner #563):
 
@@ -138,7 +56,7 @@ Windows-qualified #343 capability baseline before V0.4 entry; **Linux/embedded e
 
 A planned or registered V0.3.x version does not weaken any accepted product qualification obligation.
 
-### Evidence-driven optional SDK capabilities
+## Evidence-driven optional SDK capabilities
 
 Only extensions that directly belong to the open-source SDK/Runtime contract may be considered. Do not enumerate or describe product scope outside this repository here. Any SDK/Runtime extension requires a concrete user outcome, owning Issue, reviewed design, Product Owner decision, and verifiable evidence; speculative items do not receive roadmap slots.
 
@@ -244,7 +162,7 @@ When a real viewer/device/environment is required, use **Agent-primary / Human-a
 
 ## Shared engineering conventions
 
-Cloud Owner maintains the task/roadmap and execution rules; Local Owner implements the authorized product scope. Reuse mature, suitable Skills before adapting or creating one; verify actual availability, license and safety. New project-owned source files and technical documents use a hy prefix, except established fixed filenames and compatibility-required paths. Use Chinese logical commits. New ordinary feature/hotfix branches use semantic lowercase kebab-case topics without Issue/PR numbers; put exactly one `Issue: #N` in the PR body. Existing numbered branches remain compatible; protected release-preparation and older protected base policies keep their required format until migrated. Preserve existing protection and avoid bulk renaming. Use the always-applied lean-engineering rule for minimum implementation, affected-test reuse and short actual efficiency review; customer maintenance is prioritized and receives its own incremental Maintenance version under the existing release authority.
+Owner responsibilities follow the role section above. Reuse mature, suitable Skills before adapting or creating one; verify actual availability, license and safety. New project-owned source files and technical documents use a hy prefix, except established fixed filenames and compatibility-required paths. Use Chinese logical commits. New ordinary feature/hotfix branches use semantic lowercase kebab-case topics without Issue/PR numbers; put exactly one `Issue: #N` in the PR body. Existing numbered branches remain compatible; protected release-preparation and older protected base policies keep their required format until migrated. Preserve existing protection and avoid bulk renaming. Use the always-applied lean-engineering rule for minimum implementation, affected-test reuse and short actual efficiency review; customer maintenance is prioritized and receives its own incremental Maintenance version under the existing release authority.
 
 ## Scope discipline
 
