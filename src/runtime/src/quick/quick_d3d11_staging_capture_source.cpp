@@ -54,7 +54,6 @@ namespace HyRemote::detail {
 namespace {
 using Microsoft::WRL::ComPtr;
 constexpr int kNormalOpportunityMs = QuickReadbackTiming::normalFrameOpportunityMs;
-constexpr int kMaxExtraRenders = QuickReadbackTiming::maxExtraRenders;
 constexpr int kRequestDeadlineMs = 750;
 std::atomic<unsigned> g_d3dStopPostRejectBudget{0};
 std::atomic<unsigned> g_d3dStopPostsFailed{0};
@@ -956,7 +955,8 @@ private:
 
     // Shared by two render-thread edges: afterRendering submits a new staging
     // copy, while afterFrameEnd (post-Present) only retires an already
-    // submitted readback.
+    // submitted readback. The last bounded retirement frame decides at its own
+    // frame end, because afterRendering of that frame still precedes Present.
     static void onAfterRender(const std::shared_ptr<State> &s,
                               QQuickWindow *window, bool frameEnded = false)
     {
@@ -978,10 +978,6 @@ private:
             std::lock_guard<std::mutex> lock(s->mutex);
             if (!s->active)
                 return;
-            // A new copy needs this frame's render pass; the frame-end edge
-            // may only observe a readback that was already submitted.
-            if (frameEnded && !s->staging)
-                return;
             // Deadline completion may have retired an entire submitted
             // batch before the GPU made the staging texture mappable.
             // Discard the orphaned readback on Qt's render thread instead
@@ -990,6 +986,10 @@ private:
                 releaseActiveReadback(*s);
                 maybeReleaseIdleStaging(*s);
             }
+            // The post-Present edge only observes a readback that was already
+            // submitted by afterRendering of a frame.
+            if (frameEnded && !s->staging)
+                return;
             if (!s->staging && s->queued.empty())
                 s->capturedTarget.Reset();
             generation = s->generation;
@@ -1020,11 +1020,20 @@ private:
                     const HRESULT hr = context->Map(s->staging.Get(), 0,
                         D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
                     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-                        if (s->retirementGate.forcedRenders() < kMaxExtraRenders) pump = true;
-                        else {
+                        switch (quickReadbackNotReadyAction(
+                            frameEnded, s->retirementGate.forcedRenders())) {
+                        case QuickReadbackNotReady::PumpNextRender:
+                            pump = true;
+                            break;
+                        case QuickReadbackNotReady::AwaitFrameEnd:
+                            // The bounded retirement budget is spent; this
+                            // frame's post-Present edge owns the last attempt.
+                            break;
+                        case QuickReadbackNotReady::Fail:
                             failed.swap(s->submitted);
                             failure = "D3D11 staging Map not ready after bounded renders";
                             releaseNative(*s);
+                            break;
                         }
                     } else if (FAILED(hr)) {
                         failed.swap(s->submitted);
@@ -1086,7 +1095,10 @@ private:
                         tryNext = !s->queued.empty() && !s->cpuConversionPending;
                     }
                 }
-            } else if (s->capturedTarget && !s->queued.empty()) {
+            } else if (!frameEnded && s->capturedTarget && !s->queued.empty()) {
+                // A new copy needs the render pass of the frame whose target
+                // onRenderPass borrowed, so the post-Present edge only ever
+                // retires an already submitted readback.
                 D3D11_TEXTURE2D_DESC desc{};
                 s->capturedTarget->GetDesc(&desc);
                 desc.Usage = D3D11_USAGE_STAGING;
