@@ -37,7 +37,7 @@
 #include <utility>
 #include <vector>
 
-#include "detail/gui_run_receiver.hpp"
+#include "detail/hy_gui_run_receiver.hpp"
 #include "detail/input_mailbox_admission.hpp"
 #include "detail/perf_probe.hpp"
 #include "detail/qt_key_mapping.hpp"

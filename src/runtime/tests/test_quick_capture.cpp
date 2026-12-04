@@ -47,7 +47,7 @@
 #include <vector>
 
 #include "detail/component_factories.hpp"
-#include "detail/gui_run_receiver.hpp"
+#include "detail/hy_gui_run_receiver.hpp"
 #include "detail/readback_frame_storage.hpp"
 #include "detail/cursor_mapping.hpp"
 #include "quick/quick_capture_backend.hpp"

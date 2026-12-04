@@ -45,7 +45,7 @@
 
 #include "detail/component_factories.hpp"
 #include "detail/cursor_mapping.hpp"
-#include "detail/gui_run_receiver.hpp"
+#include "detail/hy_gui_run_receiver.hpp"
 #include "detail/host_paths.hpp"
 #include "detail/listener_binding.hpp"
 #include "detail/security_descriptor.hpp"
