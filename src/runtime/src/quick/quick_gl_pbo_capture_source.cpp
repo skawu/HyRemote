@@ -135,13 +135,19 @@ inline bool hasRequiredPboFenceApi(const QOpenGLContext *ctx) noexcept
     if (!ctx)
         return false;
     const auto version = ctx->format();
-    // GLES 3.0 provides PBO, mapBufferRange and GLsync in core.
-    // Desktop GLsync is only core as of OpenGL 3.2; advertising GL 3.0
-    // alone is NOT sufficient for glFenceSync or a safe async provider.
-    if (ctx->isOpenGLES())
-        return version.majorVersion() >= 3;
-    return version.majorVersion() > 3
-        || (version.majorVersion() == 3 && version.minorVersion() >= 2);
+    // GL 3.0 supplies the buffer/map operations; ARB_sync can supply
+    // the remaining fence operations without a 3.2 core context.
+    if (version.majorVersion() < 3)
+        return false;
+    if (!ctx->isOpenGLES() && version.majorVersion() == 3
+        && version.minorVersion() < 2
+        && !ctx->hasExtension(QByteArrayLiteral("GL_ARB_sync")))
+        return false;
+    return ctx->getProcAddress("glMapBufferRange")
+        && ctx->getProcAddress("glUnmapBuffer")
+        && ctx->getProcAddress("glFenceSync")
+        && ctx->getProcAddress("glClientWaitSync")
+        && ctx->getProcAddress("glDeleteSync");
 }
 
 inline qreal captureWindowDpr(QQuickWindow *window) noexcept
@@ -270,6 +276,13 @@ protected:
     {
         if (!m_context || !m_surface || !m_context->makeCurrent(m_surface)) {
             failQueued("GL shared context worker could not become current");
+            delete m_context;
+            m_context = nullptr;
+            return;
+        }
+        if (!hasRequiredPboFenceApi(m_context)) {
+            failQueued("GL shared context lacks required PBO/fence operations");
+            m_context->doneCurrent();
             delete m_context;
             m_context = nullptr;
             return;
