@@ -14,6 +14,7 @@ Root `AGENTS.md` is the single CodeBuddy entry and outranks this Skill.
 - 开工读取现行 `docs/internal/naming-conventions.md`，按新增与既有文件分别处理：新增自研源码/头文件/测试源码/技术文档使用小写 `hy` 前缀（固定路径、Qt 模块类型及已发布兼容面按实际约束说明例外）；自有 C++ 类型、函数、成员和宏遵守现行约定，新增实现沿用所在模块 Qt/C++ 风格，不将 #969 未批准的旧类型迁移当作现行规则。新普通 feature/hotfix 分支使用语义化主题，不带 Issue/PR 编号；旧编号分支和受保护 release-preparation 例外不作为新普通分支的先例。
 - For non-trivial work, state a compact contract in the working plan/PR: **user outcome, non-goals, affected routes/layers, API/Qt/platform implications, acceptance criteria, risks, and required evidence**. Separate confirmed facts from hypotheses.
 - 开工从已批准的产品/WBS 验收合同反向确定完整成果，逐项对应已满足的源码及实际证据、剩余实施、真实资格和正式交付；在原任务内维护差额而非另造清单。局部 PR、实验、单项性能提升或 CI PASS 只结算其覆盖的条款，不得缩小原目标或替代产品化。每个切片结束立即按原合同实施下一未满足项；无法证明的适用能力保持未完成，禁止用回退或环境不足伪装完成，亦不扩大到未授权后端。
+- 技术方案及测试设计必须在实施前明确被测能力的实际环境前提，并指定可复用的确认手段与判定标准；涉及图形、硬件、网络或平台特性的任务，按实际需要确认 OS/CPU、Qt Kit/ABI、实际渲染后端与 render loop、驱动/设备及上下文能力、硬件或软件实现、真实运行路径，而非仅依据环境变量、构建开关或平台默认值。Cloud 负责设计阶段核实技术与环境适用性，执行者在首次验证前确认实际环境；不满足或未证实的条件分别记录，不执行无资格的性能/功能验证，不凭失败推断产品缺陷或环境缺陷，不通过跳过必要检查获得 PASS。复用既有诊断和验证入口，缺少条件时继续独立已授权任务；不新增通用门禁或重复测试。
 - When a task is sufficiently bounded, resolve ordinary implementation details from current code and contracts and proceed. Ask Human only when an unresolved choice changes product scope/semantics, public API, architecture, security promises, release scope, or requires an irreversible action.
 
 ## 2. Continue through implementation and validation
