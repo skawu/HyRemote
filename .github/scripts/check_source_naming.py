@@ -74,7 +74,7 @@ def check_repo(root: Path, added_files: set[str] | None = None) -> list[str]:
                 added_files is not None
                 and relative in added_files
                 and relative not in GRANDFATHERED
-                and suffix in {".cpp", ".hpp"}
+                and suffix in {".cpp", ".hpp", ".h"}
                 and path.stem not in FIXED_SOURCE_STEMS
                 and not path.stem.startswith("hy")
             ):
@@ -105,6 +105,8 @@ def self_test() -> int:
             "src/runtime/src/transport/new_file.cpp": "",
             "src/runtime/src/transport/hy_new_file.cpp": "",
             "tools/hyremote-tool/new_tool_file.cpp": "",
+            "src/runtime/src/transport/new_private.h": "#pragma once\n",
+            "src/runtime/src/transport/hy_new_private.h": "#pragma once\n",
         }
         for relative, text in files.items():
             target = root / relative
@@ -115,6 +117,8 @@ def self_test() -> int:
             "src/runtime/src/transport/new_file.cpp",
             "src/runtime/src/transport/hy_new_file.cpp",
             "tools/hyremote-tool/new_tool_file.cpp",
+            "src/runtime/src/transport/new_private.h",
+            "src/runtime/src/transport/hy_new_private.h",
         }
         findings = check_repo(root, added_files)
         expected = {
@@ -124,6 +128,7 @@ def self_test() -> int:
             "tests/BadTest.cpp",
             "src/runtime/src/transport/new_file.cpp",
             "tools/hyremote-tool/new_tool_file.cpp",
+            "src/runtime/src/transport/new_private.h",
         }
         actual = {finding.split(":", 1)[0] for finding in findings}
         if actual != expected:
