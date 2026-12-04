@@ -6,6 +6,9 @@
 #include "quick/quick_d3d11_staging_capture_source.hpp"
 #include "quick/quick_readback_timing.hpp"
 #include "quick/quick_readback_batch.hpp"
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+#  include "quick/quick_target.hpp"
+#endif
 
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -92,6 +95,8 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         bool active = false;
         bool stopComplete = true;
         bool stopInProgress = false;
+        bool foreignStopInFlight = false;
+        QObject *stopDispatcher = nullptr;
         bool connected = false;
         bool guiKickPosted = false;
         bool fallbackTimerArmed = false;
@@ -170,6 +175,10 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
     };
 
 public:
+    // Which lifecycle edge reached the GUI teardown. Only the target's own
+    // destruction is exempt from the render-loop barrier.
+    enum class StopOrigin : unsigned char { Gui, Foreign, TargetDestroyed };
+
     explicit D3d11StagingCaptureSource(QQuickWindow *window)
         : m_state(std::make_shared<State>())
     {
@@ -199,8 +208,12 @@ public:
         auto eventHandler = std::make_shared<const hyremote::CaptureEventHandler>(
             std::move(event));
         std::lock_guard<std::mutex> lock(s->mutex);
-        if (s->active || !s->target || s->target->thread() != app->thread())
+        if (!s->stopComplete || s->foreignStopInFlight || s->active || !s->target || s->target->thread() != app->thread())
             return false;
+        s->stopDispatcher = QObject::staticMetaObject.newInstance();
+        if (!s->stopDispatcher)
+            return false;
+        s->stopDispatcher->setParent(app);
         s->stopComplete = false;
         s->dispatcher = new QObject;
         s->workers.setMaxThreadCount(1);
@@ -220,7 +233,7 @@ public:
         // by stopOnGuiThread() before releasing COM staging resources.
         s->targetDestroyedConnection = QObject::connect(
             s->target.data(), &QObject::destroyed, s->target.data(),
-            [s] { stopOnGuiThread(s); }, Qt::DirectConnection);
+            [s] { stopOnGuiThread(s, StopOrigin::TargetDestroyed); }, Qt::DirectConnection);
         s->appQuitConnection = QObject::connect(
             app, &QCoreApplication::aboutToQuit, app,
             [s] { stopOnGuiThread(s); }, Qt::DirectConnection);
@@ -230,76 +243,71 @@ public:
     void stop() noexcept override
     {
         auto s = m_state;
-        bool onGuiThread = false;
-        {
-            std::unique_lock<std::mutex> lock(s->mutex);
-            if (s->stopComplete)
-                return;
-            if (s->stopInProgress) {
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
-            }
-            auto *app = QCoreApplication::instance();
-            if (!app)
-                return; // Qt must outlive an active native CaptureSource
-            onGuiThread = QThread::currentThread() == app->thread();
-        }
-        if (onGuiThread) {
+        auto *app = QCoreApplication::instance();
+        if (app && QThread::currentThread() == app->thread()) {
             stopOnGuiThread(s);
             return;
         }
 
         for (;;) {
-            std::unique_lock<std::mutex> lock(s->mutex);
-            if (s->stopComplete)
-                return;
-            if (s->stopInProgress) {
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
-            }
-            // Hold State::mutex from reading the Qt receiver to the END of
-            // the QUEUED invoke. aboutToQuit() must first acquire this same
-            // lock inside stopOnGuiThread(); thus it cannot complete teardown
-            // and destroy QCoreApplication between our check and Qt post.
-            // Do not cache the QObject* across retry sleeps. Qt::QueuedConnection
-            // posts asynchronously, so the GUI lambda cannot reenter this
-            // mutex while invokeMethod itself is running.
-            auto *app = QCoreApplication::instance();
-            if (!app)
-                return; // abnormal owner-first destruction cannot use Qt
-
-            bool posted = false;
-            if (!consumeNativeStopPostTestRejection(g_d3dStopPostRejectBudget)) {
-                try {
-                    posted = QMetaObject::invokeMethod(
-                        app, [s] { stopOnGuiThread(s); },
-                        Qt::QueuedConnection);
-                } catch (...) {
-                    // The Qt post allocation can fail; stop() is noexcept.
-                    // Retry after a bounded backoff, not a terminal wait.
+            bool admitted = false;
+            {
+                // A short-lived sender on the calling thread supplies a Qt
+                // blocking signal. Unlike a raw blocking invoke on a pointer,
+                // Qt serializes posting against receiver disconnection/deletion.
+                QObject request;
+                std::unique_lock<std::mutex> lock(s->mutex);
+                if (s->foreignStopInFlight || s->stopInProgress) {
+                    s->drained.wait(lock, [&] {
+                        return s->stopComplete && !s->foreignStopInFlight;
+                    });
+                    return;
                 }
-            }
-            if (posted)
+                if (s->stopComplete)
+                    return;
+                if (!s->stopDispatcher)
+                    return; // Qt must outlive the active source
+
+                if (!consumeNativeStopPostTestRejection(g_d3dStopPostRejectBudget)) {
+                    try {
+                        admitted = bool(QObject::connect(
+                            &request, &QObject::destroyed, s->stopDispatcher,
+                            [s] { stopOnGuiThread(s, StopOrigin::Foreign); },
+                            Qt::BlockingQueuedConnection));
+                    } catch (...) {
+                        // Connection allocation failed; retry while the run is live.
+                    }
+                }
+                if (!admitted) {
+                    ++g_d3dStopPostsFailed;
+                    s->drained.wait_for(lock, std::chrono::milliseconds(20),
+                                        [&] { return s->stopComplete; });
+                    continue;
+                }
+                s->foreignStopInFlight = true;
                 ++g_d3dStopPostsAccepted;
-            else
-                ++g_d3dStopPostsFailed;
-            if (posted) {
-                // An accepted GUI post (or Qt's direct lifecycle hook)
-                // owns the actual worker/GPU quiescence. Do not return before
-                // the source's terminal stop state has been published.
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
+                lock.unlock();
+                // request's destructor emits destroyed() after the state lock
+                // is released. Qt waits for the metacall event to be destroyed,
+                // or cancels delivery if the direct GUI shutdown won the race.
             }
-            s->drained.wait_for(lock, std::chrono::milliseconds(20),
-                                [&] { return s->stopComplete; });
-            if (s->stopComplete)
-                return;
+
+            {
+                std::unique_lock<std::mutex> lock(s->mutex);
+                s->drained.wait(lock, [&] { return s->stopComplete; });
+                s->foreignStopInFlight = false;
+            }
+            s->drained.notify_all();
+            return;
         }
     }
 
-    static void stopOnGuiThread(const std::shared_ptr<State> &s) noexcept
+    static void stopOnGuiThread(const std::shared_ptr<State> &s,
+                                StopOrigin origin = StopOrigin::Gui) noexcept
     {
+        const bool foreignStop = origin == StopOrigin::Foreign;
         QObject *dispatcher = nullptr;
+        QObject *stopDispatcher = nullptr;
         {
             std::unique_lock<std::mutex> lock(s->mutex);
             if (s->stopComplete || s->stopInProgress)
@@ -327,6 +335,21 @@ public:
             s->idleRelease.clear();
             s->onFrame = {};
             s->onEvent = {};
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+            // This provider owns its render slots, so it also owns the barrier
+            // between disconnect and resource release. A direct GUI stop and a
+            // Qt quit (aboutToQuit handler) both arrive here on the GUI thread;
+            // a foreign stop arrives through stopDispatcher. A target being
+            // destroyed is already joined by Qt inside its own render loop and
+            // must never be touched. Never hold State::mutex across Qt's wait.
+            if (origin != StopOrigin::TargetDestroyed) {
+                QQuickWindow *window = s->target.data();
+                lock.unlock();
+                if (quickNativeWindowEligible(window))
+                    window->releaseResources();
+                lock.lock();
+            }
+#endif
             // Prevent any CPU worker from executing after Runtime DLL unload.
             s->drained.wait(lock, [&] {
                 return s->callbacksInFlight == 0
@@ -334,12 +357,29 @@ public:
                     && s->cpuWorkersInFlight == 0;
             });
             dispatcher = std::exchange(s->dispatcher, nullptr);
+            stopDispatcher = std::exchange(s->stopDispatcher, nullptr);
             // Only release owned COM references, after the last user.
             // The D3D immediate context remains render-thread-only.
             releaseNative(*s);
         }
         s->workers.waitForDone(); // includes runnable destruction, not just its callback
         delete dispatcher;
+        // The ordinary receiver has no stop event executing on it. The
+        // separate stop receiver is a plain Qt QObject with no timers or
+        // other Runtime work. Never delete it inside its own metacall.
+        if (stopDispatcher) {
+            if (foreignStop) {
+                // The stop receiver is constructed by Qt's own metaobject
+                // (QObject's Q_INVOKABLE constructor), not by Runtime code.
+                // Its deferred deletion contains only Qt code. The blocking
+                // metacall and the short-lived sender retire every Runtime
+                // closure before the foreign caller returns. A destroyed()
+                // observer is not an after-destructor barrier.
+                stopDispatcher->deleteLater();
+            } else {
+                delete stopDispatcher;
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(s->mutex);
             s->stopComplete = true;

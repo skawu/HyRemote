@@ -17,6 +17,11 @@
 #include <QtQuick/QQuickWindow>
 #include <QtQuick/QSGRendererInterface>
 
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+#  include <private/qquickwindow_p.h>
+#  include <private/qsgrenderloop_p.h>
+#endif
+
 #include <algorithm>
 #include <condition_variable>
 #include <cmath>
@@ -32,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "detail/hy_gui_run_receiver.hpp"
 #include "detail/input_mailbox_admission.hpp"
 #include "detail/perf_probe.hpp"
 #include "detail/qt_key_mapping.hpp"
@@ -108,6 +114,10 @@ public:
         m_state->logicalPixelsForComposite = logicalPixelsForComposite;
     }
 
+    // A run that ended without stop() (a refused composeAndStart, a destroyed
+    // owner) still owns its receiver; retire it here instead of leaking it.
+    ~QuickCaptureSource() override { m_runReceiver.request(); }
+
     hyremote::CaptureCapabilities capabilities() const override
     {
         hyremote::CaptureCapabilities result;
@@ -131,50 +141,72 @@ public:
         if (m_state->target->thread() != app->thread())
             return false;
 
-        // Every start/stop is a new capture lifetime. GUI tasks and Qt grab
-        // ready/timer callbacks from a prior lifetime must not publish into
-        // new handlers even if the same CaptureSource is started again.
-        ++m_state->generation;
-        m_state->pendingRequests.clear();
-        m_state->singleFlight.reset();
         // Allocate handlers once per source run. Captures, unavailable
         // terminal completions and failure events must never copy an
         // allocating std::function on the GUI callback path: if that copy
         // throws, the accepted Core request can lose its in-flight credit.
         // A shared owner can be snapped under the state lock without allocation;
         // the existing callbacksInFlight counter still drains stop() safely.
-        m_state->onFrame =
+        auto frameHandler =
             std::make_shared<const hyremote::FrameReadyHandler>(std::move(onFrame));
-        m_state->onEvent =
+        auto eventHandler =
             std::make_shared<const hyremote::CaptureEventHandler>(std::move(onEvent));
+        // The run receiver exists only while a run does. Its quit hook retires
+        // it synchronously inside aboutToQuit, so a later stop() from a worker
+        // has nothing left to post.
+        if (!m_runReceiver.begin(app->thread(), [state = m_state] {
+                std::unique_lock<std::mutex> guard(state->mutex);
+                state->active = false;
+                ++state->generation;
+                state->pendingRequests.clear();
+                state->singleFlight.reset();
+                state->onFrame = {};
+                state->onEvent = {};
+                // Ready/timer continuations may still exist after stop, but
+                // they all check active before entering a Core callback. A
+                // callback that already entered is drained here.
+                state->callbacksDrained.wait(guard, [&] {
+                    return state->callbacksInFlight == 0;
+                });
+            }))
+            return false;
+
+        // begin() can race a Qt quit: it then reports success for a run its own
+        // quit hook already retired. A run without a dispatcher accepts no
+        // request, so refuse the start instead of publishing a dead capture.
+        QObject *dispatcher = m_runReceiver.receiver();
+        if (!dispatcher)
+            return false;
+
+        // Every start/stop is a new capture lifetime. GUI tasks and Qt grab
+        // ready/timer callbacks from a prior lifetime must not publish into
+        // new handlers even if the same CaptureSource is started again.
+        ++m_state->generation;
+        m_state->pendingRequests.clear();
+        m_state->singleFlight.reset();
+        m_state->onFrame = std::move(frameHandler);
+        m_state->onEvent = std::move(eventHandler);
+        m_state->dispatcher = dispatcher;
         m_state->active = true;
         return true;
     }
 
     void stop() noexcept override
     {
-        std::unique_lock<std::mutex> lock(m_state->mutex);
-        m_state->active = false;
-        ++m_state->generation;
-        m_state->pendingRequests.clear();
-        m_state->singleFlight.reset();
-        m_state->onFrame = {};
-        m_state->onEvent = {};
-
-        // Ready/timer continuations may still exist after stop, but they all check active before
-        // entering a Core callback. A callback that already entered is drained here.
-        m_state->callbacksDrained.wait(lock, [this] { return m_state->callbacksInFlight == 0; });
+        // The retire body closes admission and drains already-entered Core
+        // callbacks on the run receiver's own thread; that thread also deletes
+        // the receiver, cancelling grab dispatches still queued to it.
+        m_runReceiver.request();
     }
 
     bool requestFrame(const hyremote::CaptureRequest &request) override
     {
-        QObject *dispatcher = QCoreApplication::instance();
-        if (!dispatcher)
-            return false;
-
         const std::shared_ptr<State> state = m_state;
         std::lock_guard<std::mutex> lock(state->mutex);
         if (!state->active)
+            return false;
+        QObject *dispatcher = state->dispatcher.data();
+        if (!dispatcher)
             return false;
 
         // Core can issue two requests before the GUI queue is serviced.
@@ -207,6 +239,7 @@ private:
         std::mutex mutex;
         std::condition_variable callbacksDrained;
         QPointer<QQuickWindow> target;
+        QPointer<QObject> dispatcher;
         bool logicalPixelsForComposite = false; // immutable source identity
         bool active = false;
         std::uint64_t generation = 0;
@@ -331,7 +364,7 @@ private:
                 // Deferred requests are never satisfied from the previous
                 // grab. Schedule one fresh GUI batch only AFTER the previous
                 // callback has fully published every accepted identity.
-                QObject *dispatcher = QCoreApplication::instance();
+                QObject *dispatcher = state->dispatcher.data();
                 if (dispatcher && QMetaObject::invokeMethod(
                         dispatcher, [state, generation] {
                             dispatchQueuedBatchOnGuiThread(state, generation);
@@ -378,7 +411,7 @@ private:
                            unsigned int attempt,
                            int delayMs)
     {
-        QObject *dispatcher = QCoreApplication::instance();
+        QObject *dispatcher = state->dispatcher.data();
         if (!dispatcher || !isActive(state, batch->generation))
             return;
 
@@ -639,7 +672,7 @@ private:
             HYREMOTE_P1_TRACE_REQUEST(QuickGrabReturned, request);
 #endif
 
-        QObject *dispatcher = QCoreApplication::instance();
+        QObject *dispatcher = state->dispatcher.data();
         if (!dispatcher)
             return;
 
@@ -713,6 +746,7 @@ private:
     }
 
     std::shared_ptr<State> m_state;
+    GuiRunReceiver m_runReceiver;
 };
 
 class QuickInputSink final : public hyremote::InputSink
@@ -722,9 +756,19 @@ public:
         : m_state(std::make_shared<State>())
     {
         m_state->target = target;
+        // start() may be invoked from a non-GUI lifecycle thread. All input
+        // delivery and held-state release must run on the window's GUI thread,
+        // so the run receiver lives there and Qt's quit hook retires it.
+        m_started = m_runStop.begin(target ? target->thread() : QThread::currentThread(),
+                                    [state = m_state] {
+                                        closeAdmission(state);
+                                        releaseHeldStateOnGuiThread(state);
+                                    });
     }
 
     ~QuickInputSink() override { shutdown(); }
+
+    bool started() const noexcept { return m_started; }
 
     void post(const hyremote::InputEvent &event) override
     {
@@ -759,42 +803,38 @@ public:
                 state->drainScheduled = true;
                 scheduleDrain = true;
             }
-        }
+            if (!scheduleDrain)
+                return;
 
-        if (!scheduleDrain)
-            return;
-
-        if (!QMetaObject::invokeMethod(dispatcher, [state] { drainOnGuiThread(state); }, Qt::QueuedConnection)) {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->drainScheduled = false;
-            throw std::runtime_error("failed to queue remote input drain to the Qt Quick GUI thread");
+            // Keep the admission lock across receiver lookup and queued
+            // enqueue. shutdown() takes the same lock before closing the
+            // admission, so no post can retain a retired receiver.
+            QObject *receiver = m_runStop.receiver();
+            if (!receiver) {
+                state->drainScheduled = false;
+                return;
+            }
+            if (!QMetaObject::invokeMethod(
+                    receiver, [state] { drainOnGuiThread(state); },
+                    Qt::QueuedConnection)) {
+                state->drainScheduled = false;
+                if (!state->shutdownRequested)
+                    throw std::runtime_error(
+                        "failed to queue remote input drain to the Qt Quick GUI thread");
+            }
         }
     }
 
     void shutdown() noexcept override
     {
-        QObject *dispatcher = QCoreApplication::instance();
-        const std::shared_ptr<State> state = m_state;
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            if (state->shutdownRequested)
-                return;
-            state->shutdownRequested = true;
-            state->active = false;
-            state->pending.clear();
-            state->admission.resetAll();
-            state->drainScheduled = false;
-        }
-
-        if (!dispatcher)
-            return;
-
-        const auto release = [state] { releaseHeldStateOnGuiThread(state); };
-        if (QThread::currentThread() == dispatcher->thread()) {
-            release();
-            return;
-        }
-        (void)QMetaObject::invokeMethod(dispatcher, release, Qt::QueuedConnection);
+        // Admission closes here, on the caller's thread, before the run
+        // receiver is retired. Held keys/buttons are then released on that
+        // receiver's own thread, and the same thread deletes the receiver,
+        // cancelling any drain a late worker input queued. Qt's quit hook runs
+        // both steps inside aboutToQuit; afterwards this returns instead of
+        // posting a blocking call to an application that no longer dispatches.
+        closeAdmission(m_state);
+        m_runStop.request();
     }
 
 private:
@@ -876,6 +916,22 @@ private:
         inputMethod.setCommitString(QString::fromUtf8(event.textUtf8.data(),
                                                       static_cast<qsizetype>(event.textUtf8.size())));
         QCoreApplication::sendEvent(window, &inputMethod);
+    }
+
+    // Closes input admission before anything is released, so no worker can
+    // enqueue a drain between the close and the receiver's retirement. Called
+    // from shutdown() on the caller's thread and again from the Qt quit retire
+    // body on the GUI thread; the second call is a no-op.
+    static void closeAdmission(const std::shared_ptr<State> &state) noexcept
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->shutdownRequested)
+            return;
+        state->shutdownRequested = true;
+        state->active = false;
+        state->pending.clear();
+        state->admission.resetAll();
+        state->drainScheduled = false;
     }
 
     static void releaseHeldStateOnGuiThread(const std::shared_ptr<State> &state)
@@ -961,9 +1017,33 @@ private:
     }
 
     std::shared_ptr<State> m_state;
+    GuiRunReceiver m_runStop;
+    bool m_started = false;
 };
 
 }  // namespace
+
+bool quickNativeWindowEligible(QQuickWindow *window)
+{
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+    if (!window || window->thread() != QThread::currentThread())
+        return false;
+    const QQuickWindowPrivate *priv = QQuickWindowPrivate::get(window);
+    if (!priv || priv->renderControl || !priv->windowManager)
+        return false;
+    // Qt 6.8.3's ordinary basic loop is QSGGuiThreadRenderLoop. Use the
+    // actual render-loop object identity; RenderControl and custom loops have
+    // no ordinary windowManager release barrier we can prove.
+    const QByteArray loopClass =
+        priv->windowManager->metaObject()->className();
+    return loopClass == QByteArrayLiteral("QSGGuiThreadRenderLoop")
+        || loopClass == QByteArrayLiteral("QSGThreadedRenderLoop");
+#else
+    // Qt5 / non-private build keeps its existing native route; this exception
+    // is deliberately limited to exact Qt 6.8.3.
+    return window != nullptr;
+#endif
+}
 
 TargetComponents createQuickTargetComponents(
     QObject *target, bool remoteInputEnabled, bool logicalPixelsForComposite)
@@ -984,6 +1064,7 @@ TargetComponents createQuickTargetComponents(
         || qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_NATIVE_CAPTURE");
     const bool disableGl = qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_GL_PBO");
     const bool disableD3d11 = qEnvironmentVariableIsSet("HYREMOTE_QUICK_DISABLE_D3D11");
+    const bool nativeWindowEligible = quickNativeWindowEligible(window);
     const auto *ri = window->rendererInterface();
     const auto selection = selectQuickCaptureRoute(
         ri ? ri->graphicsApi() : QSGRendererInterface::Unknown,
@@ -1004,7 +1085,8 @@ TargetComponents createQuickTargetComponents(
 #endif
     );
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
-    if (selection.route == QuickCaptureRoute::ExperimentalOpenGlPbo) {
+    if (nativeWindowEligible
+        && selection.route == QuickCaptureRoute::ExperimentalOpenGlPbo) {
         // Compatibility token for existing qualification evidence; the effective
         // HYREMOTE_QUICK_CAPTURE token is emitted by AdaptiveQuickCaptureSource::start().
         qInfo() << "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=GL_RHI_PBO_SOURCE";
@@ -1015,7 +1097,8 @@ TargetComponents createQuickTargetComponents(
     }
 #endif
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
-    if (selection.route == QuickCaptureRoute::ExperimentalD3d11Staging) {
+    if (nativeWindowEligible
+        && selection.route == QuickCaptureRoute::ExperimentalD3d11Staging) {
         qInfo() << "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE=D3D11_STAGING_SOURCE";
         result.capture = std::make_unique<AdaptiveQuickCaptureSource>(
             window, createExperimentalQuickD3d11StagingCaptureSource(window),
@@ -1035,8 +1118,15 @@ TargetComponents createQuickTargetComponents(
     result.capture = std::make_unique<QuickCaptureSource>(
         window, logicalPixelsForComposite);
 #endif
-    if (remoteInputEnabled)
-        result.input = std::make_shared<QuickInputSink>(window);
+    if (remoteInputEnabled) {
+        auto input = std::make_shared<QuickInputSink>(window);
+        if (!input->started()) {
+            result.supported = false;
+            result.error = QStringLiteral("could not initialize the Qt Quick input receiver");
+            return result;
+        }
+        result.input = std::move(input);
+    }
     return result;
 }
 

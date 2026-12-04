@@ -210,22 +210,32 @@ if(HYREMOTE_BUILD_WIDGETS_ADAPTER)
     endif()
 endif()
 
-# Qualified Qt6.8.3 OpenGL-RHI PBO/Fence capture is a product path, but it is
-# enabled only by an explicit qualified-build opt-in. The public grabToImage
-# route remains the default everywhere so an unqualified GL environment cannot
-# silently inherit a backend that has not been qualified on that host.
+# 开发产品默认启用现有原生采集实现；正式发行资格仍需独立验收。
+# 保留旧 CMake 选项名和显式 OFF，避免破坏已有构建配置。
+# 未适配 Qt Kit、图形后端和 surface 继续使用公共 Qt 回退。
+set(HYREMOTE_QUICK_GL_PBO_DEFAULT OFF)
+set(HYREMOTE_QUICK_D3D11_DEFAULT OFF)
+if(HYREMOTE_BUILD_QUICK_ADAPTER AND NOT HYREMOTE_QT_MAJOR STREQUAL "5"
+   AND Qt6Core_VERSION VERSION_EQUAL 6.8.3)
+    set(HYREMOTE_QUICK_GL_PBO_DEFAULT ON)
+    if(WIN32)
+        set(HYREMOTE_QUICK_D3D11_DEFAULT ON)
+    endif()
+endif()
 set(HYREMOTE_QUICK_GL_PBO_EXPLICIT FALSE)
 if(DEFINED HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
     set(HYREMOTE_QUICK_GL_PBO_EXPLICIT TRUE)
 endif()
 option(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
-    "Opt in to qualified Qt6.8.3 OpenGL RHI PBO capture (public fallback retained)" OFF)
+    "Enable Qt6.8.3 OpenGL RHI PBO capture (public fallback retained)"
+    ${HYREMOTE_QUICK_GL_PBO_DEFAULT})
 set(HYREMOTE_QUICK_D3D11_EXPLICIT FALSE)
 if(DEFINED HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
     set(HYREMOTE_QUICK_D3D11_EXPLICIT TRUE)
 endif()
 option(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING
-    "Opt in to qualified Windows Qt6.8.3 D3D11 staging capture (public fallback retained)" OFF)
+    "Enable Windows Qt6.8.3 D3D11 staging capture (public fallback retained)"
+    ${HYREMOTE_QUICK_D3D11_DEFAULT})
 option(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE
     "TEST ONLY: compile Qt5/Qt6 activity-driven capture; HYREMOTE_QUICK_ACTIVITY_WAKE=1 opts in at runtime" OFF)
 
@@ -266,7 +276,7 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
                     "Enable qualified Qt6.8.3 OpenGL RHI PBO CaptureSource (public fallback retained)" FORCE)
                 message(STATUS "  Qualified GL PBO capture unavailable on this Qt Kit; public fallback retained")
             else()
-                message(STATUS "  Qualified Qt6.8.3 OpenGL PBO capture enabled; public fallback retained")
+                message(STATUS "  Qt6.8.3 OpenGL PBO capture enabled; public fallback retained")
             endif()
             if(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
                 target_sources(hyremote-remoteaccess PRIVATE
@@ -285,7 +295,24 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
             target_link_libraries(hyremote-remoteaccess PRIVATE d3d11 dxgi)
             target_compile_definitions(hyremote-remoteaccess PRIVATE
                 HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING=1)
-            message(STATUS "  Qualified Windows Qt6.8.3 D3D11 staging capture enabled; public fallback retained")
+            message(STATUS "  Windows Qt6.8.3 D3D11 staging capture enabled; public fallback retained")
+        endif()
+        if(NOT HYREMOTE_QT_MAJOR STREQUAL "5"
+           AND Qt6Core_VERSION VERSION_EQUAL 6.8.3
+           AND (HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
+                OR HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING))
+            # AR-04 minimal exception: native Quick capture may read the real
+            # window's renderControl/windowManager and synchronize ordinary
+            # basic/threaded loops. Private types never leave this Runtime
+            # translation unit and never enter the public Qt dependency surface.
+            find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS QuickPrivate)
+            if(NOT TARGET Qt6::QuickPrivate)
+                message(FATAL_ERROR
+                    "Native Quick capture requires the exact Qt 6.8.3 QuickPrivate development target")
+            endif()
+            target_link_libraries(hyremote-remoteaccess PRIVATE Qt6::QuickPrivate)
+            target_compile_definitions(hyremote-remoteaccess PRIVATE
+                HYREMOTE_HAS_QUICK_PRIVATE=1)
         endif()
         set(HYREMOTE_REMOTEACCESS_WITH_QUICK TRUE CACHE INTERNAL
             "Common runtime was built with the Qt Quick target adapter" FORCE)

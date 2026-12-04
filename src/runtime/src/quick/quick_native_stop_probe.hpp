@@ -2,8 +2,8 @@
 
 // Repository-internal test seam for experimental Qt Quick native providers.
 // Never part of the public SDK: stop() is a slow lifecycle transition, not
-// the capture hot path. The counters prove a real Core worker attempted Qt
-// queued notification BEFORE aboutToQuit() closes the GUI event loop.
+// the capture hot path. The counters report admission of a blocking Qt
+// stop connection, not proof that its metacall was posted or delivered.
 #include <atomic>
 
 namespace HyRemote::detail {
