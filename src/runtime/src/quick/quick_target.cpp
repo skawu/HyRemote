@@ -421,7 +421,7 @@ private:
                            unsigned int attempt,
                            int delayMs)
     {
-        QObject *dispatcher = QCoreApplication::instance();
+        QObject *dispatcher = state->dispatcher.data();
         if (!dispatcher || !isActive(state, batch->generation))
             return;
 
@@ -682,7 +682,7 @@ private:
             HYREMOTE_P1_TRACE_REQUEST(QuickGrabReturned, request);
 #endif
 
-        QObject *dispatcher = QCoreApplication::instance();
+        QObject *dispatcher = state->dispatcher.data();
         if (!dispatcher)
             return;
 
@@ -758,26 +758,6 @@ private:
     std::shared_ptr<State> m_state;
     QPointer<QObject> m_receiver;
 };
-
-void destroyRunReceiver(QPointer<QObject> &guard) noexcept
-{
-    QObject *receiver = guard.data();
-    if (!receiver)
-        return;
-    guard.clear();
-    if (receiver->thread() == QThread::currentThread()) {
-        delete receiver;
-        return;
-    }
-    if (receiver->thread() && receiver->thread()->isRunning()) {
-        if (QMetaObject::invokeMethod(receiver,
-                                      [receiver] { delete receiver; },
-                                      Qt::BlockingQueuedConnection)) {
-            return;
-        }
-    }
-    delete receiver;
-}
 
 class QuickInputSink final : public hyremote::InputSink
 {
