@@ -759,14 +759,16 @@ public:
         // start() may be invoked from a non-GUI lifecycle thread. All input
         // delivery and held-state release must run on the window's GUI thread,
         // so the run receiver lives there and Qt's quit hook retires it.
-        m_runStop.begin(target ? target->thread() : QThread::currentThread(),
-                        [state = m_state] {
-                            closeAdmission(state);
-                            releaseHeldStateOnGuiThread(state);
-                        });
+        m_started = m_runStop.begin(target ? target->thread() : QThread::currentThread(),
+                                    [state = m_state] {
+                                        closeAdmission(state);
+                                        releaseHeldStateOnGuiThread(state);
+                                    });
     }
 
     ~QuickInputSink() override { shutdown(); }
+
+    bool started() const noexcept { return m_started; }
 
     void post(const hyremote::InputEvent &event) override
     {
@@ -1016,6 +1018,7 @@ private:
 
     std::shared_ptr<State> m_state;
     GuiRunReceiver m_runStop;
+    bool m_started = false;
 };
 
 }  // namespace
@@ -1115,8 +1118,15 @@ TargetComponents createQuickTargetComponents(
     result.capture = std::make_unique<QuickCaptureSource>(
         window, logicalPixelsForComposite);
 #endif
-    if (remoteInputEnabled)
-        result.input = std::make_shared<QuickInputSink>(window);
+    if (remoteInputEnabled) {
+        auto input = std::make_shared<QuickInputSink>(window);
+        if (!input->started()) {
+            result.supported = false;
+            result.error = QStringLiteral("could not initialize the Qt Quick input receiver");
+            return result;
+        }
+        result.input = std::move(input);
+    }
     return result;
 }
 
