@@ -6,6 +6,10 @@
 #include <QPointer>
 #include <QThread>
 
+#if defined(HYREMOTE_HAS_QUICK_ADAPTER) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+#include <QtCore/private/qcoreapplication_p.h>
+#endif
+
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -55,6 +59,18 @@ public:
         QThread *current = QThread::currentThread();
         QThread *thread = receiverThread ? receiverThread : current;
         const bool hooked = app && thread == app->thread();
+#if defined(HYREMOTE_HAS_QUICK_ADAPTER) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        // The Quick runtime already uses the matching Qt private kit. Only
+        // the application thread may read its non-atomic exec state. On that
+        // thread, Qt 6.8 distinguishes pre-exec from a completed application
+        // loop even when this module missed aboutToQuit.
+        if (hooked && current == thread) {
+            const auto *appState =
+                static_cast<const QCoreApplicationPrivate *>(QObjectPrivate::get(app));
+            if (appState->aboutToQuitEmitted && !appState->in_exec)
+                return false;
+        }
+#endif
         auto &application = applicationQuitState();
         std::unique_lock<std::mutex> applicationLock(application.mutex, std::defer_lock);
         if (hooked) {
