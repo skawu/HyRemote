@@ -742,15 +742,17 @@ public:
             // Do not cache the QObject* across retry sleeps. Qt::QueuedConnection
             // posts asynchronously, so the GUI lambda cannot reenter this
             // mutex while invokeMethod itself is running.
-            auto *app = QCoreApplication::instance();
-            if (!app)
-                return; // abnormal owner-first destruction cannot use Qt
+            QObject *dispatcher = s->dispatcher;
+            if (!dispatcher) {
+                s->stopComplete = true;
+                return; // GUI stop already retired the run
+            }
 
             bool posted = false;
             if (!consumeNativeStopPostTestRejection(g_quickGlStopPostRejectBudget)) {
                 try {
                     posted = QMetaObject::invokeMethod(
-                        app, [s] { stopOnGuiThread(s); },
+                        dispatcher, [s] { stopOnGuiThread(s); },
                         Qt::QueuedConnection);
                 } catch (...) {
                     // The Qt post allocation can fail; stop() is noexcept.

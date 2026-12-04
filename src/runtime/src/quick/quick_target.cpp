@@ -808,19 +808,26 @@ public:
                 state->drainScheduled = true;
                 scheduleDrain = true;
             }
-        }
+            if (!scheduleDrain)
+                return;
 
-        if (!scheduleDrain)
-            return;
-
-        QObject *receiver = m_receiver.data();
-        if (!receiver)
-            return;
-        if (!QMetaObject::invokeMethod(receiver, [state] { drainOnGuiThread(state); }, Qt::QueuedConnection)) {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->drainScheduled = false;
-            if (!state->shutdownRequested)
-                throw std::runtime_error("failed to queue remote input drain to the Qt Quick GUI thread");
+            // Keep the admission lock across receiver lookup and queued
+            // enqueue. shutdown() takes the same lock before closing the
+            // admission and destroying the receiver, so no post can retain a
+            // dangling receiver after the run is retired.
+            QObject *receiver = m_receiver.data();
+            if (!receiver) {
+                state->drainScheduled = false;
+                return;
+            }
+            if (!QMetaObject::invokeMethod(
+                    receiver, [state] { drainOnGuiThread(state); },
+                    Qt::QueuedConnection)) {
+                state->drainScheduled = false;
+                if (!state->shutdownRequested)
+                    throw std::runtime_error(
+                        "failed to queue remote input drain to the Qt Quick GUI thread");
+            }
         }
     }
 
@@ -848,13 +855,18 @@ public:
         }
         if (QThread::currentThread() == receiver->thread()) {
             release();
-        } else if (receiver->thread() && receiver->thread()->isRunning()) {
-            const bool invoked = QMetaObject::invokeMethod(
-                receiver, release, Qt::BlockingQueuedConnection);
-            if (!invoked)
-                release();
+        } else if (dispatcher
+                   && receiver->thread() == dispatcher->thread()) {
+            // The only blocking hop we accept is onto the real Qt GUI thread,
+            // identified by the application dispatcher, not merely isRunning.
+            if (!QMetaObject::invokeMethod(receiver, release,
+                                           Qt::BlockingQueuedConnection)) {
+                qWarning() << "HYREMOTE_QUICK_INPUT_RELEASE=GUI_HOP_FAILED";
+                return;
+            }
         } else {
-            release();
+            qWarning() << "HYREMOTE_QUICK_INPUT_SHUTDOWN=NOT_GUI_THREAD";
+            return;
         }
         // Deleting the run-owned receiver also cancels any queued drain that
         // was posted by a late worker input after stop.
@@ -1031,16 +1043,17 @@ private:
 bool quickNativeWindowEligible(QQuickWindow *window)
 {
 #if defined(HYREMOTE_HAS_QUICK_PRIVATE)
-    if (!window)
+    if (!window || window->thread() != QThread::currentThread())
         return false;
     const QQuickWindowPrivate *priv = QQuickWindowPrivate::get(window);
     if (!priv || priv->renderControl || !priv->windowManager)
         return false;
-    // Use Qt's actual render-loop object identity. RenderControl and custom
-    // loops have no ordinary windowManager release barrier we can prove.
+    // Qt 6.8.3's ordinary basic loop is QSGGuiThreadRenderLoop. Use the
+    // actual render-loop object identity; RenderControl and custom loops have
+    // no ordinary windowManager release barrier we can prove.
     const QByteArray loopClass =
         priv->windowManager->metaObject()->className();
-    return loopClass == QByteArrayLiteral("QSGBasicRenderLoop")
+    return loopClass == QByteArrayLiteral("QSGGuiThreadRenderLoop")
         || loopClass == QByteArrayLiteral("QSGThreadedRenderLoop");
 #else
     // Qt5 / non-private build keeps its existing native route; this exception

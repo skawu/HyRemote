@@ -18,6 +18,7 @@ using HyRemote::Qpa::Test::pumpEvents;
 
 std::atomic<unsigned> nativeFrames{0};
 std::atomic<unsigned> publicFrames{0};
+QtMessageHandler previousMessageHandler = nullptr;
 
 void countNativeFrames(QtMsgType type, const QMessageLogContext &context,
                        const QString &message)
@@ -26,7 +27,8 @@ void countNativeFrames(QtMsgType type, const QMessageLogContext &context,
         ++nativeFrames;
     else if (message == QStringLiteral("HYREMOTE_QUICK_ACCEPTED_FRAME=PUBLIC"))
         ++publicFrames;
-    qDefaultMessageHandler(type, context, message);
+    if (previousMessageHandler)
+        previousMessageHandler(type, context, message);
 }
 
 bool runCycle(const wchar_t *dllPath, QQuickWindow &window, const QColor &expected,
@@ -108,7 +110,7 @@ int main(int argc, char **argv)
         return 1;
     const auto path = QString::fromLocal8Bit(argv[1]).toStdWString();
     const bool d3d11 = qEnvironmentVariable("QSG_RHI_BACKEND") == QStringLiteral("d3d11");
-    const auto previousHandler = qInstallMessageHandler(countNativeFrames);
+    previousMessageHandler = qInstallMessageHandler(countNativeFrames);
     qputenv("HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF", "1");
     QQuickWindow::setGraphicsApi(d3d11 ? QSGRendererInterface::Direct3D11
                                        : QSGRendererInterface::OpenGL);
@@ -162,7 +164,7 @@ int main(int argc, char **argv)
             return 2;
     }
     pumpEvents(100);
-    qInstallMessageHandler(previousHandler);
+    qInstallMessageHandler(previousMessageHandler);
     std::cerr << "SDK_DLL_TWO_CYCLES=PASS" << std::endl;
     return 0;
 }

@@ -102,49 +102,55 @@ public:
         , m_window(window)
         , m_nativeRouteToken(nativeRouteToken ? nativeRouteToken : "NATIVE")
     {
-        if (window) {
-            // These signals describe Qt's actual Surface, not a GPU model.
-            // A callback can be queued on the GUI or render thread; only the
-            // small epoch counter is shared with the capture scheduler.
-            auto bump = [state = m_state](bool nativeResourceInvalidated,
-                                           const char *signalReason) {
-                bool disabled = false;
-                {
-                    std::lock_guard<std::mutex> lock(state->mutex);
-                    ++state->surfaceEpoch;
-                    state->newestContentPts = {};
-                    if (nativeResourceInvalidated && state->nativeEnabled) {
-                        state->nativeEnabled = false;
-                        HYREMOTE_P1_COUNT(QuickNativeFallback);
-                        disabled = true;
-                    }
-                    state->consecutiveNativeFailures = 0;
+        installWindowConnections();
+    }
+
+    void installWindowConnections()
+    {
+        if (!m_window || !m_connections.empty())
+            return;
+        auto *window = m_window.data();
+        // These signals describe Qt's actual Surface, not a GPU model.
+        // A callback can be queued on the GUI or render thread; only the
+        // small epoch counter is shared with the capture scheduler.
+        auto bump = [state = m_state](bool nativeResourceInvalidated,
+                                       const char *signalReason) {
+            bool disabled = false;
+            {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                ++state->surfaceEpoch;
+                state->newestContentPts = {};
+                if (nativeResourceInvalidated && state->nativeEnabled) {
+                    state->nativeEnabled = false;
+                    HYREMOTE_P1_COUNT(QuickNativeFallback);
+                    disabled = true;
                 }
-                if (disabled)
-                    logNativeFallback(signalReason, {});
-            };
-            m_connections.push_back(QObject::connect(
-                window, &QWindow::widthChanged, window,
-                [bump](int) { bump(false, "window_size_changed"); }, Qt::DirectConnection));
-            m_connections.push_back(QObject::connect(
-                window, &QWindow::heightChanged, window,
-                [bump](int) { bump(false, "window_size_changed"); }, Qt::DirectConnection));
-            m_connections.push_back(QObject::connect(
-                window, &QWindow::screenChanged, window,
-                [bump](QScreen *) { bump(true, "screen_changed"); }, Qt::DirectConnection));
-            m_connections.push_back(QObject::connect(
-                window, &QQuickWindow::sceneGraphInvalidated, window,
-                [bump] { bump(true, "scene_graph_invalidated"); }, Qt::DirectConnection));
-            // 两个原生 provider 销毁窗口时同步停止并撤销请求；
-            // 由统一适配层通知 Core，避免会话永远停在 Running。
-            m_connections.push_back(QObject::connect(
-                window, &QObject::destroyed, window,
-                [state = m_state] {
-                    deliverEvent(state, currentGeneration(state), Route::Native,
-                        {hyremote::CaptureEventCode::TargetLost,
-                         "the QQuickWindow target was destroyed", false});
-                }, Qt::DirectConnection));
-        }
+                state->consecutiveNativeFailures = 0;
+            }
+            if (disabled)
+                logNativeFallback(signalReason, {});
+        };
+        m_connections.push_back(QObject::connect(
+            window, &QWindow::widthChanged, window,
+            [bump](int) { bump(false, "window_size_changed"); }, Qt::DirectConnection));
+        m_connections.push_back(QObject::connect(
+            window, &QWindow::heightChanged, window,
+            [bump](int) { bump(false, "window_size_changed"); }, Qt::DirectConnection));
+        m_connections.push_back(QObject::connect(
+            window, &QWindow::screenChanged, window,
+            [bump](QScreen *) { bump(true, "screen_changed"); }, Qt::DirectConnection));
+        m_connections.push_back(QObject::connect(
+            window, &QQuickWindow::sceneGraphInvalidated, window,
+            [bump] { bump(true, "scene_graph_invalidated"); }, Qt::DirectConnection));
+        // 两个原生 provider 销毁窗口时同步停止并撤销请求；
+        // 由统一适配层通知 Core，避免会话永远停在 Running。
+        m_connections.push_back(QObject::connect(
+            window, &QObject::destroyed, window,
+            [state = m_state] {
+                deliverEvent(state, currentGeneration(state), Route::Native,
+                    {hyremote::CaptureEventCode::TargetLost,
+                     "the QQuickWindow target was destroyed", false});
+            }, Qt::DirectConnection));
     }
 
     ~AdaptiveQuickCaptureSource() override
@@ -162,6 +168,7 @@ public:
     bool start(hyremote::FrameReadyHandler onFrame,
                hyremote::CaptureEventHandler onEvent) override
     {
+        installWindowConnections();
         // Allocate before publishing an active run or accepting a request.
         auto frameHandler = std::make_shared<const hyremote::FrameReadyHandler>(
             std::move(onFrame));
@@ -247,36 +254,28 @@ public:
             state->onEvent = {};
             state->nativeEnabled = false;
         }
-        // Disconnect every native/Adaptive cross-thread slot before the GUI
-        // render-loop barrier. Then synchronize ordinary basic/threaded loops
-        // on the GUI thread through Qt's own releaseResources(), without any
-        // State lock or waiting for a future frame.
+        // Disconnect every slot this adapter owns, then stop both providers.
+        // Provider stop disconnects their direct render slots and joins their
+        // workers before the GUI render-loop barrier runs.
         for (const auto &connection : m_connections)
             QObject::disconnect(connection);
         m_connections.clear();
-#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
-        if (m_window) {
-            if (m_window->thread() == QThread::currentThread()) {
-                m_window->releaseResources();
-            } else if (m_window->thread()
-                       && m_window->thread()->isRunning()) {
-                QMetaObject::invokeMethod(
-                    m_window,
-                    [window = m_window.data()] {
-                        if (window)
-                            window->releaseResources();
-                    },
-                    Qt::BlockingQueuedConnection);
-            }
-        }
-#endif
-
-        // Backend stop() is the callback quiescence contract. Never call it
-        // from a backend's own onFrame/onEvent callback (would deadlock).
         if (m_native)
             m_native->stop();
         if (m_public)
             m_public->stop();
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+        // The barrier is only proven on the GUI thread. A non-GUI stop is
+        // reported as an explicit boundary instead of blocking on the
+        // long-lived window context or pretending synchronization happened.
+        if (m_window) {
+            if (m_window->thread() == QThread::currentThread()) {
+                m_window->releaseResources();
+            } else {
+                qWarning() << "HYREMOTE_QUICK_STOP_BARRIER=NOT_ON_GUI_THREAD";
+            }
+        }
+#endif
         // Backend stop() drains THEIR callbacks, not callbacks forwarded
         // to Core by this wrapper. Once inactive, no new wrapper callback
         // can enter; wait for every already-admitted callback to exit.
@@ -535,6 +534,7 @@ private:
             if (!callback || !*callback)
                 return;
             ++state->callbacksInFlight;
+            ++state->callbacksByThread[std::this_thread::get_id()];
             drain.admitted = true;
         }
         if (fallback) {
