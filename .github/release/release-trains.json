@@ -21,7 +21,6 @@
     362,
     371,
     372,
-    374,
     565,
     569,
     576,
@@ -402,7 +401,7 @@
       ],
       "notes": {
         "567": "Customer display defect remains open unless actually resolved.",
-        "586": "The independent V0.3.6.0 candidate must not block this maintenance train.",
+        "586": "The independent V0.3.7.0 Tool candidate must not block this maintenance train.",
         "609": "Existing implementation and agreed verification plan; not a closeable version-wide prerequisite.",
         "789": "Customer CPU defect remains open unless actually resolved.",
         "790": "Customer memory/resource defect remains open unless actually resolved.",
@@ -444,7 +443,7 @@
       ],
       "notes": {
         "567": "Customer display defect remains open unless actually resolved; do not attribute it to a third-party Viewer without evidence.",
-        "586": "The independent V0.3.6.0 candidate must not block this maintenance train.",
+        "586": "The independent V0.3.7.0 Tool candidate must not block this maintenance train.",
         "609": "Existing implementation and agreed verification plan; not a closeable version-wide prerequisite.",
         "789": "Customer CPU defect remains open unless actually resolved; the accepted static single-Viewer CPU subgoal is not retested.",
         "790": "Customer memory/resource defect remains open unless actually resolved; resident-page retention is not a proven leak.",
@@ -455,8 +454,47 @@
     },
     "0.3.6.0": {
       "authority_parent": 594,
+      "candidate_freeze_authority": 609,
+      "lineage_parent": "0.3.5.2",
+      "mandatory_children": [
+        609
+      ],
+      "candidate_prerequisites": [],
+      "required_evidence": [
+        "accepted-v0.3.5.2-lineage",
+        "qualified-default-native-capture-with-public-qt-fallback-and-correct-pixels",
+        "same-sha-installed-windows-qt6.8.3-applicable-backend-lifecycle-and-resource-evidence",
+        "same-sha-maintained-viewer-1080p-physical-presentation-and-end-to-end-latency-no-regression",
+        "current-head-ci-l2-and-independent-review"
+      ],
+      "cross_version_references": [
+        57,
+        95,
+        144,
+        175,
+        370,
+        374,
+        1016
+      ],
+      "conditional_items": [],
+      "non_blockers": [
+        581,
+        586,
+        592,
+        605
+      ],
+      "notes": {
+        "586": "Tool acceptance moved to V0.3.7.0; not a native release gate.",
+        "592": "Docker remains conditional V0.3.8.0 roadmap only.",
+        "609": "Complete native productization, not a diagnostic-only or opt-in result. Default promotion requires the existing accepted performance and correctness contract; unqualified cells retain truthful fallback/support claims."
+      },
+      "rule": "Human 2026-12-04 option B: V0.3.6.0 is the native capture productization Feature. Registration does not authorize candidate freeze, default promotion, tag or release. Preserve existing Qt scope, public fallback, exact-candidate gates and maintenance lineage; old Tool candidate is superseded."
+    },
+
+    "0.3.7.0": {
+      "authority_parent": 594,
       "candidate_freeze_authority": 586,
-      "lineage_parent": "0.3.5.0",
+      "lineage_parent": "0.3.6.0",
       "mandatory_children": [
         581,
         582,
@@ -468,7 +506,7 @@
       ],
       "candidate_prerequisites": [],
       "required_evidence": [
-        "accepted-v0.3.5.0-lineage",
+        "accepted-v0.3.6.0-lineage",
         "tool-task-first-workspace-and-bilingual-responsive-layout",
         "single-session-explicit-view-only-control-input-release-and-reconnect",
         "local-device-profile-persistence-and-no-secret-no-autoconnect",
@@ -500,7 +538,7 @@
         "586": "Same-SHA installed developer workflow and legacy compatibility acceptance; retain all six implementation children and prior safety/compatibility evidence.",
         "592": "Docker is a separate conditional outcome."
       },
-      "rule": "V0.3.6.0 is the admitted Feature on the accepted V0.3.5.0 lineage, with Human-approved H-T01=B scope: SDK developer and diagnostics workspace, static SDK/Qt Kit checks, four integration guidance, explicit protocol/frame observations, redacted reports and language. Existing RFB access/profile/viewport/control remain compatibility-only; no new remote client features. Full #586 exact-candidate acceptance and all current gates remain required. Registration enables implementation, not release approval; no platform scope expansion. V0.4 remains inactive qualification-only."
+      "rule": "V0.3.7.0 is the admitted Feature on the accepted V0.3.6.0 lineage, with Human-approved H-T01=B scope: SDK developer and diagnostics workspace, static SDK/Qt Kit checks, four integration guidance, explicit protocol/frame observations, redacted reports and language. Existing RFB access/profile/viewport/control remain compatibility-only; no new remote client features. Full #586 exact-candidate acceptance and all current gates remain required. Registration enables implementation, not release approval; no platform scope expansion. V0.4 remains inactive qualification-only."
     },
 
     "1.0.0.0": {

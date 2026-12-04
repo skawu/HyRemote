@@ -53,7 +53,7 @@ Branches are temporary work cursors. Follow [`docs/internal/branch-lifecycle.md`
 
 HyRemote 产品版本由用户可见结果和明确支持范围决定，不由内部实现阶段决定。版本语义见 [`docs/versioning.md`](docs/versioning.md)，当前计划与激活状态以唯一[产品路线图](docs/internal/product-version-delivery-roadmap-2026-10-23.md)和 `.github/release/release-trains.json` 为准。
 
-当前最新正式发行是 **V0.3.5.1**（源码发行）。V0.3.5.2 客户维护 train 已激活但未发布；V0.3.6.0 是已登记的开发诊断工作台 Feature，仍须完成 #586 新范围验收和发行门禁。`develop` 上存在实现不代表已经发布；不得把 PLANNED 版次写成当前正式版本。
+当前最新正式发行是 **V0.3.5.1**（源码发行）。V0.3.5.2 客户维护 train 已激活但未发布；V0.3.6.0 为原生采集产品化，V0.3.7.0 为开发诊断工作台，均须完成各自精确候选验收及发行门禁。`develop` 上存在实现不代表已经发布；不得把 PLANNED 版次写成当前正式版本。
 
 Core、采集、传输、RemoteFrame、DMA-BUF、硬件编码、CI 和安全工作都应归属其实际支持的产品版本/WBS，不得脱离用户结果单独创建平行产品路线。
 

@@ -218,6 +218,7 @@ GOVERNANCE_PREFIXES = (
 # governance.
 GOVERNANCE_ONLY_PATHS = (
     *PROSE_ONLY_GOVERNANCE_PATHS,
+    ".github/scripts/check_source_naming.py",
     "tests/release-readiness/release_scope.cmake",
     "tests/release-readiness/check_release_authority_policy.cmake",
     "tests/release-readiness/check_compatibility_cells.cmake",
@@ -535,6 +536,12 @@ def self_test() -> int:
          {"product": "true"}),
         ("logo documentation does not select product", "pull_request", ["logo/README.md"], False,
          {"product": "false"}),
+        ("source naming audit is governance, not product", "pull_request",
+         [".github/scripts/check_source_naming.py"], False,
+         {"governance": "true", "product": "false", "qt5_scope": "false"}),
+        ("source naming plus product change still selects product", "pull_request",
+         [".github/scripts/check_source_naming.py", "src/runtime/src/access_instance.cpp"], False,
+         {"governance": "true", "product": "true", "qt5_scope": "true"}),
         # Release authority is governance: no Qt SDK, no Windows runner, no product matrix.
         ("release authority is governance, not product", "pull_request",
          [".github/release/release-trains.json"], False,
