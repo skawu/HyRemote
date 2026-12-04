@@ -500,7 +500,9 @@ if(HYREMOTE_REMOTEACCESS_WITH_QUICK)
             Qt6::Core
             Qt6::Gui
             Qt6::Quick
+            Qt6::GuiPrivate
     )
+    target_compile_definitions(hyremote-quick-capture-test PRIVATE HYREMOTE_HAS_QUICK_ADAPTER=1)
     target_include_directories(hyremote-quick-capture-test PRIVATE ../src)
     if(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
         # The GL PBO session hooks only exist when the experimental provider
