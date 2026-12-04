@@ -499,9 +499,6 @@ public:
         bool stopInProgress = false;
         bool foreignStopInFlight = false;
         QObject *stopDispatcher = nullptr;
-        // False while a foreign stop has handed the stop dispatcher to a
-        // deferred Qt deletion that has not run yet.
-        bool stopDispatcherDeleted = true;
         bool windowBound = false;
         bool connected = false;
         bool kickPosted = false;
@@ -675,7 +672,7 @@ public:
         auto eventHandler = std::make_shared<const hyremote::CaptureEventHandler>(
             std::move(event));
         std::lock_guard<std::mutex> guard(s->mutex);
-        if (!s->stopComplete || !s->stopDispatcherDeleted || s->foreignStopInFlight || s->active || s->window.isNull() || !QCoreApplication::instance())
+        if (!s->stopComplete || s->foreignStopInFlight || s->active || s->window.isNull() || !QCoreApplication::instance())
             return false;
         if (s->window->thread() != QCoreApplication::instance()->thread())
             return false;
@@ -684,8 +681,10 @@ public:
         // calling thread, not just the window's affinity.
         if (QThread::currentThread() != QCoreApplication::instance()->thread())
             return false;
-        s->stopDispatcher = new QObject(QCoreApplication::instance());
-        s->stopDispatcherDeleted = true;
+        s->stopDispatcher = QObject::staticMetaObject.newInstance();
+        if (!s->stopDispatcher)
+            return false;
+        s->stopDispatcher->setParent(QCoreApplication::instance());
         s->stopComplete = false; // includes partially-started GUI objects
         ++s->generation;
         s->queued.clear();
@@ -758,17 +757,12 @@ public:
                 std::unique_lock<std::mutex> lock(s->mutex);
                 if (s->foreignStopInFlight || s->stopInProgress) {
                     s->drained.wait(lock, [&] {
-                        return s->stopComplete && !s->foreignStopInFlight
-                            && s->stopDispatcherDeleted;
+                        return s->stopComplete && !s->foreignStopInFlight;
                     });
                     return;
                 }
-                if (s->stopComplete) {
-                    // Another caller retired this run already; its deferred
-                    // stop-dispatcher deletion may still be pending.
-                    s->drained.wait(lock, [&] { return s->stopDispatcherDeleted; });
+                if (s->stopComplete)
                     return;
-                }
                 if (!s->stopDispatcher)
                     return; // Qt must outlive the active source
 
@@ -798,11 +792,7 @@ public:
 
             {
                 std::unique_lock<std::mutex> lock(s->mutex);
-                // stopComplete is set here, but the stop dispatcher handed to
-                // Qt's deferred deletion is not gone yet.
-                s->drained.wait(lock, [&] {
-                    return s->stopComplete && s->stopDispatcherDeleted;
-                });
+                s->drained.wait(lock, [&] { return s->stopComplete; });
                 s->foreignStopInFlight = false;
             }
             s->drained.notify_all();
@@ -884,34 +874,13 @@ public:
         // other Runtime work. Never delete it inside its own metacall.
         if (stopDispatcher) {
             if (foreignStop) {
-                // Qt must not delete the receiver of the metacall that is
-                // running right now; it defers the deletion to this thread's
-                // next posted-event pass. The foreign caller waits for that
-                // deletion before it returns, because the host may unload the
-                // Runtime module as soon as stop() returns and a pending
-                // DeferredDelete would then reach an unmapped vtable.
-                bool watched = false;
-                try {
-                    watched = bool(QObject::connect(
-                        stopDispatcher, &QObject::destroyed, stopDispatcher,
-                        [s] {
-                            {
-                                std::lock_guard<std::mutex> lock(s->mutex);
-                                s->stopDispatcherDeleted = true;
-                            }
-                            s->drained.notify_all();
-                        }));
-                } catch (...) {
-                }
-                if (watched) {
-                    {
-                        std::lock_guard<std::mutex> lock(s->mutex);
-                        s->stopDispatcherDeleted = false;
-                    }
-                    stopDispatcher->deleteLater();
-                } else {
-                    delete stopDispatcher;
-                }
+                // The stop receiver is constructed by Qt's own metaobject
+                // (QObject's Q_INVOKABLE constructor), not by Runtime code.
+                // Its deferred deletion contains only Qt code. The blocking
+                // metacall and the short-lived sender retire every Runtime
+                // closure before the foreign caller returns. A destroyed()
+                // observer is not an after-destructor barrier.
+                stopDispatcher->deleteLater();
             } else {
                 delete stopDispatcher;
             }

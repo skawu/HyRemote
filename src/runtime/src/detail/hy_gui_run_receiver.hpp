@@ -61,8 +61,11 @@ public:
         QObject *receiver = nullptr;
         try {
             body = std::make_shared<const std::function<void()>>(std::move(retire));
-            if (hooked)
-                dispatcher = new QObject;
+            if (hooked) {
+                dispatcher = QObject::staticMetaObject.newInstance();
+                if (!dispatcher)
+                    return false;
+            }
             receiver = new QObject;
         } catch (...) {
         }
@@ -92,7 +95,6 @@ public:
             m_state->retired = false;
             m_state->stopInProgress = false;
             m_state->foreignStopInFlight = false;
-            m_state->stopDispatcherDeleted = true;
         }
         if (!hooked)
             return true;
@@ -207,20 +209,12 @@ public:
                 std::unique_lock<std::mutex> lock(state->mutex);
                 if (state->foreignStopInFlight || state->stopInProgress) {
                     state->drained.wait(lock, [&] {
-                        return state->retired && !state->foreignStopInFlight
-                            && state->stopDispatcherDeleted;
+                        return state->retired && !state->foreignStopInFlight;
                     });
                     return;
                 }
-                if (state->retired) {
-                    // Another caller already retired this run. Its deferred
-                    // dispatch-object deletion may still be pending, and this
-                    // caller must not unload the module under it either.
-                    state->drained.wait(lock, [&] {
-                        return state->stopDispatcherDeleted;
-                    });
+                if (state->retired)
                     return;
-                }
                 if (!state->stopDispatcher)
                     return; // the quit hook already retired this run
                 try {
@@ -243,13 +237,7 @@ public:
 
             {
                 std::unique_lock<std::mutex> lock(state->mutex);
-                // The run is retired here, but the dispatch object handed to
-                // Qt's deferred deletion is not gone yet; returning before it
-                // is would let the caller unload the module under a pending
-                // posted event.
-                state->drained.wait(lock, [&] {
-                    return state->retired && state->stopDispatcherDeleted;
-                });
+                state->drained.wait(lock, [&] { return state->retired; });
                 state->foreignStopInFlight = false;
             }
             state->drained.notify_all();
@@ -271,9 +259,6 @@ private:
         bool retired = true;
         bool stopInProgress = false;
         bool foreignStopInFlight = false;
-        // False while a foreign retirement has handed the dispatch object to a
-        // deferred Qt deletion that has not run yet.
-        bool stopDispatcherDeleted = true;
     };
 
     static void retireOnGuiThread(const std::shared_ptr<State> &state,
@@ -303,38 +288,13 @@ private:
         delete receiver; // cancels every queued metacall and owned timer
         if (dispatcher) {
             if (foreign) {
-                // Qt must not delete the receiver of the metacall that is
-                // running right now; it defers the deletion to this thread's
-                // next posted-event pass. That deferral is a lifetime problem
-                // for a host that unloads the Runtime module as soon as the
-                // foreign stop() returns: the pending DeferredDelete would be
-                // dispatched to an object whose module-local vtable is already
-                // unmapped. The caller therefore waits for this flag.
-                bool watched = false;
-                try {
-                    watched = bool(QObject::connect(
-                        dispatcher, &QObject::destroyed, dispatcher,
-                        [state] {
-                            {
-                                std::lock_guard<std::mutex> lock(state->mutex);
-                                state->stopDispatcherDeleted = true;
-                            }
-                            state->drained.notify_all();
-                        }));
-                } catch (...) {
-                }
-                if (watched) {
-                    {
-                        std::lock_guard<std::mutex> lock(state->mutex);
-                        state->stopDispatcherDeleted = false;
-                    }
-                    dispatcher->deleteLater();
-                } else {
-                    // Without the observer a deferred delete could outlive the
-                    // module; deleting here is the lesser risk and keeps the
-                    // stop contract intact.
-                    delete dispatcher;
-                }
+                // The stop receiver is constructed by Qt's own metaobject
+                // (QObject's Q_INVOKABLE constructor), not by Runtime code.
+                // Its deferred deletion contains only Qt code. The blocking
+                // metacall and the short-lived sender retire every Runtime
+                // closure before the foreign caller returns. A destroyed()
+                // observer is not an after-destructor barrier.
+                dispatcher->deleteLater();
             } else {
                 delete dispatcher; // cancels a stop that has not arrived yet
             }
