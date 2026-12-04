@@ -2635,6 +2635,7 @@ void testQuickRunReceiverRetiresAtQtQuit()
     CHECK(QCoreApplication::exec() == 0);
     CHECK(run.retired());
     CHECK(receiver.isNull());
+    CHECK(!run.begin(QThread::currentThread(), [] {}));
     CHECK(queuedRuns.load() == 0);
     CHECK(frames.load() == 0);
 
