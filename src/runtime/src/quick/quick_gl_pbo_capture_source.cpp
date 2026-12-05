@@ -1200,6 +1200,10 @@ private:
             if (sceneGraph)
                 ++g_quickGlPboInvalidations;
             s->gpuPending = false;
+            // The revoked batch owned the conversion slot. Leaving it set
+            // makes onRender() skip a newly queued request until its 750ms
+            // deadline.
+            s->cpuConversionPending = false;
             s->pbo = 0;
             s->fence = nullptr;
             s->pboCapacityBytes = 0;

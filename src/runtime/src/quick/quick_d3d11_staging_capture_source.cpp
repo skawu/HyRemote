@@ -821,6 +821,10 @@ private:
                 // worker still drains its memory before CaptureSource stop.
                 lost.insert(lost.end(), s->converting.begin(), s->converting.end());
                 s->converting.clear();
+                // The cancelling batch owned the conversion slot. Leaving it
+                // set makes onRenderPass() skip a newly queued request until
+                // its 750ms deadline.
+                s->cpuConversionPending = false;
             }
             releaseNative(*s);
         }
