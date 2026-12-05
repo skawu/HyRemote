@@ -215,6 +215,7 @@ struct Session::Impl
     // `runGeneration` identifies the run that start() is establishing. Every claim (start() run
     // claim, teardown claim) increments it, so an in-progress start() can tell at its next boundary
     // that its run was cancelled by a concurrent stop().
+    bool capabilityQueryActive = false;
     bool teardownStarted = false;
     std::uint64_t runGeneration = 0;
 
@@ -254,7 +255,7 @@ struct Session::Impl
         return true;
     }
 
-    static void setFaultedLocked(Impl &impl, SessionErrorCode code, const std::string &message)
+    static void setFaultedLocked(Impl &impl, SessionErrorCode code, std::string_view message)
     {
         impl.state = SessionState::Faulted;
         impl.lastError = SessionError{code, {}, false};
@@ -672,11 +673,13 @@ struct Session::Impl
     static void markStartCancelledLocked(Impl &impl)
     {
         if (impl.state != SessionState::Running) {
-            impl.lastError =
-                SessionError{SessionErrorCode::StartCancelled,
-                             "Session::start() was cancelled by a concurrent stop(); the Session "
-                             "is Stopped",
-                             false};
+            impl.lastError = SessionError{SessionErrorCode::StartCancelled, {}, false};
+            try {
+                impl.lastError->message =
+                    "Session::start() was cancelled by a concurrent stop(); the Session is Stopped";
+            } catch (...) {
+                // Preserve the cancellation code even when diagnostic storage is unavailable.
+            }
         }
     }
 
@@ -691,7 +694,7 @@ struct Session::Impl
     // publishes `Faulted` (for a startup failure) or `Stopped` (when called from stop()), so that
     // the observable sequence of ADR-0003 is preserved:
     //   Starting -> Faulted -> (stop) -> Stopping -> Stopped
-    static void teardownRun(Impl &impl, bool faulted, SessionErrorCode code, const std::string &message)
+    static void teardownRun(Impl &impl, bool faulted, SessionErrorCode code, std::string_view message)
     {
         CaptureSource *source = nullptr;
         Transport *transport = nullptr;
@@ -890,11 +893,10 @@ bool Session::start()
         return false;
     }
 
-    // Prepare failure diagnostics before claiming a run, so a bad_alloc during
-    // component or worker startup cannot prevent ordered cleanup.
-    const std::string sourceFailure = "capture source threw from start()";
-    const std::string workerFailure = "failed to create a Core worker thread";
-    const std::string transportFailure = "transport threw from start()";
+    // Non-owning failure diagnostics cannot allocate before ordered cleanup.
+    constexpr std::string_view sourceFailure = "capture source threw from start()";
+    constexpr std::string_view workerFailure = "failed to create a Core worker thread";
+    constexpr std::string_view transportFailure = "transport threw from start()";
 
     // A Core-owned callback gate makes late adapter callbacks harmless: the callbacks capture the
     // gate, not `&impl`, and closing the gate invalidates the target before Impl is destroyed. It is
@@ -905,6 +907,8 @@ bool Session::start()
 
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
+        if (impl.capabilityQueryActive)
+            return false;
         if (impl.state != SessionState::Stopped) {
             impl.lastError = SessionError{SessionErrorCode::InvalidConfiguration,
                                           std::string("Session::start() requires the Stopped state "
@@ -929,6 +933,7 @@ bool Session::start()
         sourcePin = impl.source;
         transportPin = impl.transport;
         generation = impl.runGeneration;
+        impl.capabilityQueryActive = true;
     }
 
     CompatibilityResult compatibility;
@@ -942,7 +947,8 @@ bool Session::start()
 
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
-        // A concurrent start or setter may have changed the configuration while querying.
+        impl.capabilityQueryActive = false;
+        // A concurrent stop or setter may have changed the configuration while querying.
         if (impl.state != SessionState::Stopped || impl.runGeneration != generation
             || impl.source != sourcePin || impl.transport != transportPin)
             return false;
@@ -984,8 +990,6 @@ bool Session::start()
         generation = ++impl.runGeneration;
         impl.gate = gate;
         impl.state = SessionState::Starting;
-
-
     }
     impl.cv.notify_all();
 
@@ -1236,8 +1240,11 @@ void Session::stop() noexcept
     // Fast path: this run is already down.
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
-        if (impl.state == SessionState::Stopped)
+        if (impl.state == SessionState::Stopped) {
+            if (impl.capabilityQueryActive)
+                ++impl.runGeneration;
             return;
+        }
     }
 
     // Take the teardown claim atomically. A concurrent stop() (or an in-progress start() that is
