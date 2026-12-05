@@ -698,7 +698,8 @@ private:
             || s->queued.empty())
             return;
         s->fallbackTimerArmed = true;
-        QTimer::singleShot(kNormalOpportunityMs, s->dispatcher,
+        try {
+            QTimer::singleShot(kNormalOpportunityMs, s->dispatcher,
             [s, window, generation] {
                 bool shouldUpdate = false;
                 {
@@ -714,6 +715,10 @@ private:
                     window->update();
                 }
             });
+        } catch (...) {
+            // No timer owns this arm if Qt cannot allocate its event.
+            s->fallbackTimerArmed = false;
+        }
     }
 
     static void requestRetirementRender(const std::shared_ptr<State> &s,
