@@ -58,7 +58,27 @@ constexpr qint64 kPostInitUsefulnessDeadlineMs = 10000;
 using OccupancyClock = std::chrono::steady_clock;
 // How long a failing handshake waits for its final SecurityResult to reach the client before the socket is aborted.
 constexpr int kHandshakeFlushMs = 1000;
+// #567: after a large ContinuousUpdates paint, hold immediately following large
+// damage for this bounded window so a page transition is delivered as a small
+// number of coalesced FBUs rather than one narrow band per captured frame.
+// Default 0 keeps existing interaction latency unchanged until field evidence
+// proves the window helps; the env override is clamped to keep the delay bounded.
+constexpr int kLargeDamageSettleDefaultMs = 0;
+constexpr int kLargeDamageSettleMaxMs = 200;
+constexpr std::uint64_t kLargeDamageSettlePercent = 25;
 constexpr qsizetype kMaxClientInputBytes = 256 * 1024;
+
+int largeDamageSettleMsFromEnv()
+{
+    const char *value = std::getenv("HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS");
+    if (!value || !*value)
+        return kLargeDamageSettleDefaultMs;
+    char *end = nullptr;
+    const long parsed = std::strtol(value, &end, 10);
+    if (end == value || parsed < 0)
+        return kLargeDamageSettleDefaultMs;
+    return static_cast<int>(std::min<long>(parsed, kLargeDamageSettleMaxMs));
+}
 constexpr std::uint16_t kMaxEncodings = 1024;
 constexpr std::uint32_t kMaxCutTextBytes = 64 * 1024;
 constexpr std::size_t kMaxHeldKeys = 64;
@@ -432,6 +452,8 @@ struct ClientState
     RfbRect continuousRegion;
     ClientEncoding preferredEncoding = ClientEncoding::Raw;
     RfbUpdateState delivery;
+    std::chrono::steady_clock::time_point lastUpdateSentAt{};
+    bool settleDeferred = false;
     std::uint16_t framebufferWidth = 0;
     std::uint16_t framebufferHeight = 0;
     std::uint8_t buttonMask = 0;
@@ -479,12 +501,16 @@ public:
         , m_onInput(std::move(onInput))
         , m_onEvent(std::move(onEvent))
     {
+        m_largeDamageSettleMs = largeDamageSettleMsFromEnv();
     }
 
     bool startServer()
     {
         if (m_server)
             return false;
+        m_settleTimer = new QTimer(this);
+        m_settleTimer->setSingleShot(true);
+        connect(m_settleTimer, &QTimer::timeout, this, [this] { flushSettledUpdates(); });
         m_server = new QTcpServer(this);
         m_server->setMaxPendingConnections(kMaxClients);
         connect(m_server, &QTcpServer::newConnection, this, [this] { acceptPendingClients(); });
@@ -500,6 +526,8 @@ public:
     void shutdown()
     {
         m_stopping = true;
+        if (m_settleTimer)
+            m_settleTimer->stop();
         if (m_occupancySweep)
             m_occupancySweep->stop();
         if (m_server)
@@ -654,10 +682,24 @@ public:
             if (client.phase != ClientPhase::Normal)
                 continue;
 
-            if (geometryChanged)
+            if (geometryChanged) {
                 client.delivery.invalidateFull(served->geometry.size.width, served->geometry.size.height);
-            else if (damage)
+                client.settleDeferred = false;
+            } else if (damage) {
                 client.delivery.accumulate(*damage);
+            }
+            // #567: after a recent large ContinuousUpdates paint, hold the next
+            // large damage briefly so a page transition coalesces instead of
+            // becoming one narrow FBU per captured frame. Small/local updates
+            // and the first large frame remain immediate.
+            if (shouldDeferSettledUpdate(client, served->geometry.size.width,
+                                         served->geometry.size.height, geometryChanged)) {
+                client.settleDeferred = true;
+                if (m_settleTimer && !m_settleTimer->isActive())
+                    m_settleTimer->start(m_largeDamageSettleMs);
+                continue;
+            }
+            client.settleDeferred = false;
             // #567: encode the exact frame the damage was computed from.
             trySendUpdate(client, &*served);
         }
@@ -1823,6 +1865,42 @@ private:
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 
+    bool shouldDeferSettledUpdate(const ClientState &client, int width, int height,
+                                  bool geometryChanged) const
+    {
+        if (m_largeDamageSettleMs <= 0 || geometryChanged
+            || !client.continuousEnabled
+            || client.lastUpdateSentAt.time_since_epoch().count() == 0)
+            return false;
+
+        const auto now = std::chrono::steady_clock::now();
+        if (now - client.lastUpdateSentAt
+            >= std::chrono::milliseconds(m_largeDamageSettleMs))
+            return false;
+
+        const auto frameArea = static_cast<std::uint64_t>(width)
+            * static_cast<std::uint64_t>(height);
+        if (frameArea == 0)
+            return false;
+        return rfbDamageCoversPercent(
+            client.delivery.pendingDamage().intersected(client.continuousRegion),
+            frameArea,
+            kLargeDamageSettlePercent);
+    }
+
+    void flushSettledUpdates()
+    {
+        if (m_stopping)
+            return;
+        for (auto &entry : m_clients) {
+            ClientState &client = *entry.second;
+            if (!client.settleDeferred)
+                continue;
+            client.settleDeferred = false;
+            trySendUpdate(client);
+        }
+    }
+
     void trySendUpdate(ClientState &client,
                        const hyremote::RemoteFrame *frameSnapshot = nullptr)
     {
@@ -1917,6 +1995,7 @@ private:
             protocolFailure(client, "RFB socket write failed");
             return;
         }
+        client.lastUpdateSentAt = std::chrono::steady_clock::now();
         client.delivery.commitDelivered(selected);
         client.continuousRequestArmed = false;
         // A continuously enabled viewer keeps one outstanding incremental
@@ -1935,6 +2014,8 @@ private:
     hyremote::TransportEventHandler m_onEvent;
     QTcpServer *m_server = nullptr;
     QTimer *m_occupancySweep = nullptr;
+    QTimer *m_settleTimer = nullptr;
+    int m_largeDamageSettleMs = kLargeDamageSettleDefaultMs;
     std::unordered_map<QTcpSocket *, std::unique_ptr<ClientState>> m_clients;
     std::optional<hyremote::RemoteFrame> m_observedFrame;
     bool m_lastComparedFrameUnchanged = false; // worker-thread-only static hint

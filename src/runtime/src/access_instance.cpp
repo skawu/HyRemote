@@ -37,6 +37,7 @@
 #include <thread>
 #include <utility>
 
+
 #include "detail/component_factories.hpp"
 #include "detail/cursor_mapping.hpp"
 #include "detail/host_paths.hpp"
@@ -49,6 +50,7 @@
 
 namespace HyRemote::Runtime {
 namespace {
+
 
 QPolygon polygonFrom(std::initializer_list<QPoint> points)
 {
