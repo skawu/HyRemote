@@ -1552,6 +1552,34 @@ private:
                 state.drained.notify_all();
             }
         } drain{*s};
+        // A throwing callback must not leave this worker's requests waiting for
+        // the 750ms deadline: they belong to this epoch's converting batch.
+        struct FailureRevoke {
+            const std::shared_ptr<State> &s;
+            std::uint64_t generation;
+            std::uint64_t contextEpoch;
+            ~FailureRevoke() noexcept
+            {
+                if (std::uncaught_exceptions() == 0)
+                    return;
+                try {
+                    std::vector<hyremote::CaptureRequest> revoked;
+                    {
+                        std::lock_guard<std::mutex> guard(s->mutex);
+                        if (!s->active || s->generation != generation
+                            || s->contextEpoch != contextEpoch)
+                            return;
+                        s->gpuPending = false;
+                        s->cpuConversionPending = false;
+                        revoked.swap(s->converting);
+                    }
+                    if (!revoked.empty())
+                        reportUnavailable(s, generation, std::move(revoked),
+                                          "GL PBO readback completion failed");
+                } catch (...) {
+                }
+            }
+        } failure{s, result.job.generation, result.job.contextEpoch};
         std::vector<hyremote::CaptureRequest> revoked;
         {
             std::lock_guard<std::mutex> guard(s->mutex);
