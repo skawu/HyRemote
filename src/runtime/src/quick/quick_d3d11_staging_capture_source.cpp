@@ -91,6 +91,7 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         QObject *dispatcher = nullptr;
         QThreadPool workers;
         std::uint64_t generation = 0;
+        std::uint64_t surfaceEpoch = 0;
         bool active = false;
         bool stopComplete = true;
         bool stopInProgress = false;
@@ -610,7 +611,9 @@ private:
                         std::shared_ptr<const hyremote::FrameStorage> storage,
                         int width, int height, float dpr,
                         hyremote::TimePoint renderPts,
-                        const char *error = nullptr)
+                        const char *error = nullptr,
+                        std::uint64_t surfaceEpoch = 0,
+                        bool notifyEvent = true)
     {
         if (requests.empty())
             return;
@@ -621,15 +624,22 @@ private:
             return;
         }
         if (!postToDispatcher(s,
-            [s, generation, batch,
+            [s, generation, batch, surfaceEpoch, notifyEvent,
              storage = std::move(storage), width, height, dpr, renderPts, error] {
                 std::shared_ptr<const hyremote::FrameReadyHandler> frameCallback;
                 std::shared_ptr<const hyremote::CaptureEventHandler> eventCallback;
                 CallbackDrain drain{s};
+                bool current = false;
                 {
                     std::lock_guard<std::mutex> lock(s->mutex);
                     if (!s->active || s->generation != generation)
                         return;
+                    auto *window = s->target.data();
+                    const auto actualDpr = window ? window->effectiveDevicePixelRatio() : 0;
+                    current = storage && s->surfaceEpoch == surfaceEpoch && window
+                        && window->isVisible() && qRound(window->width() * actualDpr) == width
+                        && qRound(window->height() * actualDpr) == height
+                        && float(actualDpr) == dpr;
                     frameCallback = s->onFrame;
                     eventCallback = s->onEvent;
                     if (batch->claimed.exchange(true, std::memory_order_acq_rel))
@@ -637,7 +647,7 @@ private:
                     ++s->callbacksInFlight;
                     drain.admitted = true;
                 }
-                if (!storage && eventCallback && *eventCallback) {
+                if (notifyEvent && !storage && eventCallback && *eventCallback) {
                     try {
                         hyremote::CaptureEvent event;
                         event.code = hyremote::CaptureEventCode::TemporarilyUnavailable;
@@ -654,7 +664,7 @@ private:
                             frame.timing.requestTime = request.requestTime;
                             frame.timing.completionTime = hyremote::Clock::now();
                             frame.timing.ptsSource = hyremote::PtsSource::Completion;
-                            if (storage) {
+                            if (current) {
                                 frame.geometry.size = {
                                     static_cast<std::uint32_t>(width),
                                     static_cast<std::uint32_t>(height)};
@@ -802,35 +812,45 @@ private:
         state.cpuReadback.reset();
     }
 
+    // Detach accepted IDs without allocating after the first queue is moved.
+    // Notify only one unavailable episode for all three independent batches.
+    static void deliverRevoked(const std::shared_ptr<State> &s,
+                               std::uint64_t generation, const char *reason,
+                               std::vector<hyremote::CaptureRequest> &queued,
+                               std::vector<hyremote::CaptureRequest> &submitted,
+                               std::vector<hyremote::CaptureRequest> &converting)
+    {
+        bool notifyEvent = true;
+        for (auto *batch : {&queued, &submitted, &converting}) {
+            if (batch->empty())
+                continue;
+            deliver(s, generation, std::move(*batch), {}, 0, 0, 1.f, {},
+                    reason, 0, notifyEvent);
+            notifyEvent = false;
+        }
+    }
+
     static void onInvalidated(const std::shared_ptr<State> &s)
     {
         RenderDrain drain(*s);
         if (!drain.admitted)
             return;
-        std::vector<hyremote::CaptureRequest> lost;
+        std::vector<hyremote::CaptureRequest> queued, submitted, converting;
         std::uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> lock(s->mutex);
             generation = s->generation;
+            ++s->surfaceEpoch;
             if (s->active) {
-                lost.swap(s->queued);
-                lost.insert(lost.end(), s->submitted.begin(), s->submitted.end());
-                s->submitted.clear();
-                // Conversion uses CPU-owned bytes but the pixels belong to
-                // the invalidated Surface. Cancel their delivery now; the
-                // worker still drains its memory before CaptureSource stop.
-                lost.insert(lost.end(), s->converting.begin(), s->converting.end());
-                s->converting.clear();
-                // The cancelling batch owned the conversion slot. Leaving it
-                // set makes onRenderPass() skip a newly queued request until
-                // its 750ms deadline.
+                queued.swap(s->queued);
+                submitted.swap(s->submitted);
+                converting.swap(s->converting);
                 s->cpuConversionPending = false;
             }
             releaseNative(*s);
         }
-        if (!lost.empty())
-            deliver(s, generation, std::move(lost), {}, 0, 0, 1.f, {},
-                    "D3D11 scenegraph was invalidated");
+        deliverRevoked(s, generation, "D3D11 scenegraph was invalidated",
+                       queued, submitted, converting);
     }
 
     static void onRenderPass(const std::shared_ptr<State> &s,
@@ -840,7 +860,7 @@ private:
         if (!drain.admitted)
             return;
         std::uint64_t generation = 0;
-        std::vector<hyremote::CaptureRequest> unsupported;
+        std::vector<hyremote::CaptureRequest> unsupported, submitted, converting;
         const char *unsupportedReason = nullptr;
         {
             QuickD3d11SurfaceFacts facts;
@@ -903,21 +923,21 @@ private:
             // existing controlled fallback policy decide the route.
             generation = s->generation;
             unsupportedReason = admission.reason;
-            const std::size_t revokedCount = collectUnsupportedRequests(
-                s->queued, s->submitted, s->converting, unsupported);
-            if (revokedCount == 0)
-                return; // contained allocation failure: the deadline retires
+            ++s->surfaceEpoch;
+            unsupported.swap(s->queued);
+            submitted.swap(s->submitted);
+            converting.swap(s->converting);
+            s->cpuConversionPending = false;
             releaseNative(*s);
         }
         // deliver() takes the state lock and posts to the GUI dispatcher, so it
         // is never called while holding the mutex.
-        if (!unsupported.empty())
-            deliver(s, generation, std::move(unsupported), {}, 0, 0, 1.f, {},
-                    unsupportedReason);
+        deliverRevoked(s, generation, unsupportedReason,
+                       unsupported, submitted, converting);
     }
 
     static void finishCpu(const std::shared_ptr<State> &s,
-                          std::uint64_t generation,
+                          std::uint64_t generation, std::uint64_t surfaceEpoch,
                           std::shared_ptr<std::byte> raw, std::size_t bytes,
                           std::size_t pitch, std::size_t rowBytes,
                           int width, int height, float dpr, DXGI_FORMAT format,
@@ -935,8 +955,11 @@ private:
             // The CPU worker has finished with the acquired destination;
             // whether adoption succeeded or not, only this exact generation's
             // buffer may release the in-flight guard.
+            if (!s->active || s->generation != generation
+                || s->surfaceEpoch != surfaceEpoch)
+                return;
             s->cpuReadback.complete(readbackBytes);
-            if (!s->active || s->generation != generation)
+            if (!s->cpuConversionPending)
                 return;
             s->cpuConversionPending = false;
             requests.swap(s->converting);
@@ -944,7 +967,7 @@ private:
         if (!requests.empty())
             deliver(s, generation, std::move(requests), storage,
                     width, height, dpr, pts,
-                    storage ? nullptr : "D3D11 CPU frame conversion failed");
+                    storage ? nullptr : "D3D11 CPU frame conversion failed", surfaceEpoch);
 
         postToDispatcher(s, [s, generation] {
                 QPointer<QQuickWindow> window;
@@ -971,6 +994,7 @@ private:
         std::vector<hyremote::CaptureRequest> failed;
         const char *failure = "D3D11 staging readback failed";
         std::uint64_t generation = 0;
+        std::uint64_t surfaceEpoch = 0;
         std::size_t bytes = 0, pitch = 0, rowBytes = 0;
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         int width = 0, height = 0;
@@ -997,6 +1021,7 @@ private:
             if (!s->staging && s->queued.empty())
                 s->capturedTarget.Reset();
             generation = s->generation;
+            surfaceEpoch = s->surfaceEpoch;
             if (!s->staging && (s->queued.empty() || s->cpuConversionPending))
                 return;
             auto *iface = window->rendererInterface();
@@ -1018,6 +1043,7 @@ private:
                 if (s->stagingDevice.Get() != device) {
                     failed.swap(s->submitted);
                     failure = "D3D11 device changed during readback";
+                    ++s->surfaceEpoch;
                     releaseNative(*s);
                 } else {
                     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1160,17 +1186,19 @@ private:
         if (raw) {
             try {
                 s->workers.start(
-                    [s, generation, raw = std::move(raw), bytes, pitch, rowBytes,
+                    [s, generation, surfaceEpoch, raw = std::move(raw), bytes, pitch, rowBytes,
                      width, height, dpr, format, pts] {
                         WorkerDrain drain{s};
                         try {
-                            finishCpu(s, generation, raw, bytes, pitch, rowBytes,
+                            finishCpu(s, generation, surfaceEpoch, raw, bytes, pitch, rowBytes,
                                       width, height, dpr, format, pts);
                         } catch (...) {
                             std::vector<hyremote::CaptureRequest> abandoned;
                             {
                                 std::lock_guard<std::mutex> lock(s->mutex);
-                                if (s->active && s->generation == generation) {
+                                if (s->active && s->generation == generation
+                                    && s->surfaceEpoch == surfaceEpoch) {
+                                    s->cpuReadback.complete(raw.get());
                                     s->cpuConversionPending = false;
                                     abandoned.swap(s->converting);
                                 }
@@ -1187,7 +1215,9 @@ private:
                 std::vector<hyremote::CaptureRequest> unscheduled;
                 {
                     std::lock_guard<std::mutex> lock(s->mutex);
-                    if (s->active && s->generation == generation) {
+                    if (s->active && s->generation == generation
+                        && s->surfaceEpoch == surfaceEpoch) {
+                        s->cpuReadback.reset();
                         s->cpuConversionPending = false;
                         unscheduled.swap(s->converting);
                     }
