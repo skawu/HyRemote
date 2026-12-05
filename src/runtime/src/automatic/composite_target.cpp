@@ -375,13 +375,14 @@ private:
                              quint64 generation, std::optional<quint64> layoutEpoch = std::nullopt)
     {
         std::shared_ptr<const hyremote::FrameReadyHandler> callback;
+        std::shared_ptr<const hyremote::FrameStorage> discardedStorage;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             if (!state->active || state->generation != generation
                 || !state->onFrame || !*state->onFrame)
                 return;
             if (layoutEpoch && *layoutEpoch != state->layoutEpoch) {
-                frame.storage.reset();
+                discardedStorage = std::move(frame.storage);
                 frame.geometry = {};
                 frame.damage = {};
             }
@@ -396,6 +397,7 @@ private:
             ++state->parentCallbacksInFlight;
         }
 
+        discardedStorage.reset(); // release old pixel ownership outside State::mutex
         HYREMOTE_P1_TRACE_FRAME(CompositeCompleted, frame, 0);
         try {
             (*callback)(std::move(frame));
