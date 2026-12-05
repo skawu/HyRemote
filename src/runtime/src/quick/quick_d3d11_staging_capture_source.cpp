@@ -54,7 +54,6 @@ namespace HyRemote::detail {
 namespace {
 using Microsoft::WRL::ComPtr;
 constexpr int kNormalOpportunityMs = QuickReadbackTiming::normalFrameOpportunityMs;
-constexpr int kMaxExtraRenders = QuickReadbackTiming::maxExtraRenders;
 constexpr int kRequestDeadlineMs = 750;
 std::atomic<unsigned> g_d3dStopPostRejectBudget{0};
 std::atomic<unsigned> g_d3dStopPostsFailed{0};
@@ -113,6 +112,7 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         QMetaObject::Connection passConnection;
         QMetaObject::Connection renderConnection;
         QMetaObject::Connection invalidationConnection;
+        QMetaObject::Connection frameEndConnection;
         // Qt shutdown and target deletion must quiesce before a later
         // ~CaptureSource can no longer queue to the stopped GUI loop.
         QMetaObject::Connection targetDestroyedConnection;
@@ -318,8 +318,10 @@ public:
             QObject::disconnect(s->passConnection);
             QObject::disconnect(s->renderConnection);
             QObject::disconnect(s->invalidationConnection);
+            QObject::disconnect(s->frameEndConnection);
             QObject::disconnect(s->targetDestroyedConnection);
             QObject::disconnect(s->appQuitConnection);
+            s->frameEndConnection = {};
             s->targetDestroyedConnection = {};
             s->appQuitConnection = {};
             s->passConnection = {};
@@ -460,6 +462,19 @@ public:
                     s->invalidationConnection = QObject::connect(
                         window, &QQuickWindow::sceneGraphInvalidated,
                         window, [s] { onInvalidated(s); },
+                        Qt::DirectConnection);
+                    // #609: a staged copy of the frame's render target can
+                    // only be mapped after that frame's Present has been
+                    // submitted. afterFrameEnd is emitted on the render
+                    // thread after endFrame/Present, so a non-blocking Map
+                    // there turns a completed readback around one frame
+                    // earlier than the next frame's afterRendering and can
+                    // drop the extra retirement render entirely. Outside a
+                    // frame beginExternalCommands() is a no-op, so the same
+                    // retire path is reused without raw command recording.
+                    s->frameEndConnection = QObject::connect(
+                        window, &QQuickWindow::afterFrameEnd,
+                        window, [s, window] { onAfterRender(s, window, true); },
                         Qt::DirectConnection);
                 }
                 if (!window->isVisible()) {
@@ -938,8 +953,12 @@ private:
             });
     }
 
+    // Shared by two render-thread edges: afterRendering submits a new staging
+    // copy, while afterFrameEnd (post-Present) only retires an already
+    // submitted readback. The last bounded retirement frame decides at its own
+    // frame end, because afterRendering of that frame still precedes Present.
     static void onAfterRender(const std::shared_ptr<State> &s,
-                              QQuickWindow *window)
+                              QQuickWindow *window, bool frameEnded = false)
     {
         RenderDrain drain(*s);
         if (!drain.admitted)
@@ -967,6 +986,10 @@ private:
                 releaseActiveReadback(*s);
                 maybeReleaseIdleStaging(*s);
             }
+            // The post-Present edge only observes a readback that was already
+            // submitted by afterRendering of a frame.
+            if (frameEnded && !s->staging)
+                return;
             if (!s->staging && s->queued.empty())
                 s->capturedTarget.Reset();
             generation = s->generation;
@@ -997,11 +1020,20 @@ private:
                     const HRESULT hr = context->Map(s->staging.Get(), 0,
                         D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
                     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-                        if (s->retirementGate.forcedRenders() < kMaxExtraRenders) pump = true;
-                        else {
+                        switch (quickReadbackNotReadyAction(
+                            frameEnded, s->retirementGate.forcedRenders())) {
+                        case QuickReadbackNotReady::PumpNextRender:
+                            pump = true;
+                            break;
+                        case QuickReadbackNotReady::AwaitFrameEnd:
+                            // The bounded retirement budget is spent; this
+                            // frame's post-Present edge owns the last attempt.
+                            break;
+                        case QuickReadbackNotReady::Fail:
                             failed.swap(s->submitted);
                             failure = "D3D11 staging Map not ready after bounded renders";
                             releaseNative(*s);
+                            break;
                         }
                     } else if (FAILED(hr)) {
                         failed.swap(s->submitted);
@@ -1063,7 +1095,10 @@ private:
                         tryNext = !s->queued.empty() && !s->cpuConversionPending;
                     }
                 }
-            } else if (s->capturedTarget && !s->queued.empty()) {
+            } else if (!frameEnded && s->capturedTarget && !s->queued.empty()) {
+                // A new copy needs the render pass of the frame whose target
+                // onRenderPass borrowed, so the post-Present edge only ever
+                // retires an already submitted readback.
                 D3D11_TEXTURE2D_DESC desc{};
                 s->capturedTarget->GetDesc(&desc);
                 desc.Usage = D3D11_USAGE_STAGING;

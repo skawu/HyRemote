@@ -31,6 +31,23 @@ struct QuickReadbackTiming final {
     static constexpr int maxExtraRenders = 2;
 };
 
+// One non-blocking D3D11 staging Map that reported DXGI_ERROR_WAS_STILL_DRAWING.
+// afterRendering of the retirement frame runs before that frame's Present, so
+// the same frame's afterFrameEnd is its last observation point: the final
+// bounded retirement frame must decide there, not at afterRendering, or a
+// readback that becomes mappable one submission later is destroyed early.
+// With budget remaining either edge may request the next bounded render.
+enum class QuickReadbackNotReady { PumpNextRender, AwaitFrameEnd, Fail };
+
+inline QuickReadbackNotReady quickReadbackNotReadyAction(bool frameEnded,
+                                                         int forcedRenders) noexcept
+{
+    if (forcedRenders < QuickReadbackTiming::maxExtraRenders)
+        return QuickReadbackNotReady::PumpNextRender;
+    return frameEnded ? QuickReadbackNotReady::Fail
+                      : QuickReadbackNotReady::AwaitFrameEnd;
+}
+
 // A Qt natural render may arrive repeatedly while ONE D3D11 staging Map is
 // outstanding. Its retirement attempt has one bounded GUI timer per batch
 // epoch; the timer is never a general paint/poll loop. Plain C++ state is
