@@ -2347,6 +2347,10 @@ private:
             return;
         }
 
+        const bool largeDamage = m_largeDamageSettleMs > 0 && !resized
+            && rfbDamageCoversPercent(selected, static_cast<std::uint64_t>(width) * height,
+                                      kLargeDamageSettlePercent);
+
         // A viewer can request the same Core FrameId multiple times. Trace
         // each FBU separately; do not mispair one encode with another write.
         const std::uint64_t traceUpdateId = client.traceUpdateSeq + 1;
@@ -2422,9 +2426,6 @@ private:
             client.tracePendingBytes = update.size();
             client.traceBytesWritten = 0;
         }
-        const bool largeDamage = m_largeDamageSettleMs > 0 && !resized
-            && rfbDamageCoversPercent(selected, static_cast<std::uint64_t>(width) * height,
-                                      kLargeDamageSettlePercent);
         qint64 writeAccepted = 0;
         qint64 pendingAfterWrite = -1;
         {
