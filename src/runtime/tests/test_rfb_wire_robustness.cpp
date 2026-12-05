@@ -4932,6 +4932,7 @@ void testLargeDamageSettleDeadlineIsPerViewer()
     struct WriteRecord {
         std::uint64_t viewer = 0;
         std::uint64_t seq = 0;
+        std::uint64_t frame = 0;
         std::chrono::steady_clock::time_point at{};
     };
     std::mutex writeMutex;
@@ -4943,10 +4944,10 @@ void testLargeDamageSettleDeadlineIsPerViewer()
                 ++changedFrames;
         },
         {}, {},
-        [&](std::uint64_t viewer, std::uint64_t, std::uint64_t seq,
+        [&](std::uint64_t viewer, std::uint64_t frame, std::uint64_t seq,
             std::chrono::steady_clock::time_point at) {
             std::lock_guard<std::mutex> lock(writeMutex);
-            writes.push_back(WriteRecord{viewer, seq, at});
+            writes.push_back(WriteRecord{viewer, seq, frame, at});
         });
     CHECK(transport != nullptr);
     if (!transport)
@@ -4962,7 +4963,8 @@ void testLargeDamageSettleDeadlineIsPerViewer()
         transport->stop();
         return;
     }
-    CHECK(sendSetEncodings(earlyViewer, {-313, 0}));
+    CHECK(sendSetEncodings(earlyViewer, {-312, -313, 0}));
+    CHECK(readFence(earlyViewer) == makeFence(0U));
     CHECK(readExact(earlyViewer, 1) == QByteArray(1, char(150)));
     TestFramebuffer earlyFrame;
     earlyFrame.resize(width, height);
@@ -4970,6 +4972,15 @@ void testLargeDamageSettleDeadlineIsPerViewer()
     CHECK(sendUpdateRequest(earlyViewer, false, 0, 0, width, height));
     CHECK(readFramebufferUpdate(earlyViewer, earlyFrame, earlyRects));
     CHECK(sendContinuousUpdates(earlyViewer, true, 0, 0, width, height));
+    // Same-socket Fence confirms Enable was parsed before cross-thread damage.
+    const QByteArray earlyBarrier("early-enable");
+    const bool earlyEnabled = writeAll(earlyViewer, makeFence(0x80000000U, earlyBarrier))
+        && readFence(earlyViewer) == makeFence(0U, earlyBarrier);
+    CHECK(earlyEnabled);
+    if (!earlyEnabled) {
+        transport->stop();
+        return;
+    }
 
     const auto waitForChanged = [&](int expected) {
         QElapsedTimer timer;
@@ -4980,7 +4991,9 @@ void testLargeDamageSettleDeadlineIsPerViewer()
     };
 
     const int beforeEarlyDamage = changedFrames.load();
-    transport->enqueueFrame(makeFrame(width, height, 0x202020U));
+    auto earlyDamage = makeFrame(width, height, 0x202020U);
+    earlyDamage.id = 2;
+    transport->enqueueFrame(std::move(earlyDamage));
     CHECK(waitForChanged(beforeEarlyDamage + 1));
     // Let the first Viewer arm the shared timer before the second Viewer joins.
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
@@ -4995,14 +5008,25 @@ void testLargeDamageSettleDeadlineIsPerViewer()
         transport->stop();
         return;
     }
-    CHECK(sendSetEncodings(lateViewer, {-313, 0}));
+    CHECK(sendSetEncodings(lateViewer, {-312, -313, 0}));
+    CHECK(readFence(lateViewer) == makeFence(0U));
     CHECK(readExact(lateViewer, 1) == QByteArray(1, char(150)));
     TestFramebuffer lateFrame;
     lateFrame.resize(width, height);
     std::vector<UpdateRect> lateRects;
     CHECK(sendUpdateRequest(lateViewer, false, 0, 0, width, height));
     CHECK(readFramebufferUpdate(lateViewer, lateFrame, lateRects));
+    CHECK(lateFrame.get(0, 0) == 0x202020U);
     CHECK(sendContinuousUpdates(lateViewer, true, 0, 0, width, height));
+    // Same-socket Fence confirms Enable was parsed before cross-thread damage.
+    const QByteArray lateBarrier("late-enable");
+    const bool lateEnabled = writeAll(lateViewer, makeFence(0x80000000U, lateBarrier))
+        && readFence(lateViewer) == makeFence(0U, lateBarrier);
+    CHECK(lateEnabled);
+    if (!lateEnabled) {
+        transport->stop();
+        return;
+    }
 
     // Measure the real server write identities: a client-side baseline after
     // parsing the first FBU is a different clock origin and can be 15ms late.
@@ -5011,7 +5035,7 @@ void testLargeDamageSettleDeadlineIsPerViewer()
     {
         std::lock_guard<std::mutex> lock(writeMutex);
         for (const WriteRecord &record : writes) {
-            if (record.viewer == 2 && record.seq > lateBaselineSeq) {
+            if (record.viewer == 2 && record.frame == 2 && record.seq > lateBaselineSeq) {
                 lateBaselineSeq = record.seq;
                 lateBaselineWrite = record.at;
             }
@@ -5030,7 +5054,9 @@ void testLargeDamageSettleDeadlineIsPerViewer()
     // The late Viewer has a newer lastUpdateSentAt than the early Viewer's
     // already-active timer. Its own 200ms settle deadline must still be honored.
     const int beforeLateDamage = changedFrames.load();
-    transport->enqueueFrame(makeFrame(width, height, 0x303030U));
+    auto lateDamage = makeFrame(width, height, 0x303030U);
+    lateDamage.id = 3;
+    transport->enqueueFrame(std::move(lateDamage));
     CHECK(waitForChanged(beforeLateDamage + 1));
 
     QElapsedTimer arrivalWait;
@@ -5042,6 +5068,7 @@ void testLargeDamageSettleDeadlineIsPerViewer()
             std::lock_guard<std::mutex> lock(writeMutex);
             for (const WriteRecord &record : writes) {
                 if (record.viewer == 2 && record.seq > lateBaselineSeq) {
+                    CHECK(record.frame == 3);
                     lateSettledWrite = record.at;
                     break;
                 }
@@ -5061,10 +5088,14 @@ void testLargeDamageSettleDeadlineIsPerViewer()
             : std::chrono::duration_cast<std::chrono::milliseconds>(
                   lateSettledWrite - lateBaselineWrite).count();
     CHECK(lateUpdateReady);
+    if (serverWriteGapMs < 185 || serverWriteGapMs >= 500)
+        std::cerr << "per-viewer settle write gap ms=" << serverWriteGapMs << '\n';
     CHECK(serverWriteGapMs >= 185);
     CHECK(serverWriteGapMs < 500);
-    if (lateUpdateReady)
+    if (lateUpdateReady) {
         CHECK(readFramebufferUpdate(lateViewer, lateFrame, lateRects));
+        CHECK(lateFrame.get(0, 0) == 0x303030U);
+    }
 
     lateViewer.disconnectFromHost();
     waitForDisconnected(lateViewer);
