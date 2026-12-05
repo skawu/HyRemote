@@ -1216,12 +1216,23 @@ private:
         const char *failureReason = reason ? reason
             : (sceneGraph ? "Qt GL Scene Graph surface invalidated"
                           : "Qt GL render target is not qualified for direct readback");
+        reportRevokedBatches(s, generation, failureReason,
+                             revokedQueued, revokedInFlight, revokedConverting);
+    }
+
+    template<typename... Batches>
+    static void reportRevokedBatches(const std::shared_ptr<State> &s,
+                                     std::uint64_t generation,
+                                     const char *reason,
+                                     Batches &...batches)
+    {
         bool notifyEvent = true;
-        // Preserve one provider failure episode across all revoked request IDs.
-        for (auto *batch : {&revokedQueued, &revokedInFlight, &revokedConverting}) {
+        // Keep the existing queue storage. Merging would allocate after the
+        // first queue was detached and could lose accepted request IDs.
+        for (auto *batch : {&batches...}) {
             if (batch->empty())
                 continue;
-            reportUnavailable(s, generation, std::move(*batch), failureReason, notifyEvent);
+            reportUnavailable(s, generation, std::move(*batch), reason, notifyEvent);
             notifyEvent = false;
         }
     }
@@ -1465,6 +1476,7 @@ private:
             [s, identity, generation] {
                 std::unique_ptr<GlRetireWorker> finished;
                 std::vector<hyremote::CaptureRequest> revoked;
+                std::vector<hyremote::CaptureRequest> converting;
                 {
                     std::lock_guard<std::mutex> lock(s->mutex);
                     if (!s->active || s->generation != generation || s->retireWorker.get() != identity)
@@ -1473,8 +1485,7 @@ private:
                         s->workerFailed = true;
                         revoked.swap(s->queued);
                     }
-                    revoked.insert(revoked.end(), s->converting.begin(), s->converting.end());
-                    s->converting.clear();
+                    converting.swap(s->converting);
                     s->cpuConversionPending = false;
                     finished = std::move(s->retireWorker);
                     s->workerRenderContext.clear();
@@ -1484,9 +1495,8 @@ private:
                 finished->wait(); // already finished, on the GUI thread only
                 finished.reset();
                 ++g_quickGlPboWorkersRetired;
-                if (!revoked.empty())
-                    reportUnavailable(s, generation, std::move(revoked),
-                                      "Qt GL worker generation retired");
+                reportRevokedBatches(s, generation, "Qt GL worker generation retired",
+                                     revoked, converting);
                 requestFallbackRenderIfNoNormalFrame(s, s->window, generation);
             }, Qt::QueuedConnection);
         identity->moveToThread(s->dispatcher->thread());
@@ -1621,6 +1631,7 @@ private:
             return;
         if (entryAdmission.verdict != QuickCaptureVerdict::Admitted) {
             std::vector<hyremote::CaptureRequest> unsupported;
+            std::vector<hyremote::CaptureRequest> inFlight;
             std::uint64_t generation = 0;
             {
                 std::lock_guard<std::mutex> guard(s->mutex);
@@ -1628,9 +1639,7 @@ private:
                     return;
                 generation = s->generation;
                 unsupported.swap(s->queued);
-                unsupported.insert(unsupported.end(),
-                                   s->inFlight.begin(), s->inFlight.end());
-                s->inFlight.clear();
+                inFlight.swap(s->inFlight);
                 // No GL resource operations are safe without the qualified
                 // context. Retire stale PBO/fence objects ONLY when the
                 // next valid GL context enters this render callback.
@@ -1641,9 +1650,8 @@ private:
                     s->retireWorker->requestStop();
                 }
             }
-            if (!unsupported.empty())
-                reportUnavailable(s, generation, std::move(unsupported),
-                                  glReasonText(entryAdmission.reason));
+            reportRevokedBatches(s, generation, glReasonText(entryAdmission.reason),
+                                 unsupported, inFlight);
             return;
         }
         auto *gl = ctx->extraFunctions();
@@ -1687,6 +1695,8 @@ private:
             return;
         if (workerAdmission == WorkerAdmission::Unavailable) {
             std::vector<hyremote::CaptureRequest> unsupported;
+            std::vector<hyremote::CaptureRequest> inFlight;
+            std::vector<hyremote::CaptureRequest> converting;
             std::uint64_t generation = 0;
             {
                 std::lock_guard<std::mutex> guard(s->mutex);
@@ -1694,18 +1704,13 @@ private:
                     return;
                 generation = s->generation;
                 unsupported.swap(s->queued);
-                unsupported.insert(unsupported.end(),
-                                   s->inFlight.begin(), s->inFlight.end());
-                unsupported.insert(unsupported.end(),
-                                   s->converting.begin(), s->converting.end());
-                s->inFlight.clear();
-                s->converting.clear();
+                inFlight.swap(s->inFlight);
+                converting.swap(s->converting);
                 s->gpuPending = false;
                 s->cpuConversionPending = false;
             }
-            if (!unsupported.empty())
-                reportUnavailable(s, generation, std::move(unsupported),
-                                  "Qt shared OpenGL retire context unavailable");
+            reportRevokedBatches(s, generation, "Qt shared OpenGL retire context unavailable",
+                                 unsupported, inFlight, converting);
             return;
         }
         std::vector<hyremote::CaptureRequest> failed;
