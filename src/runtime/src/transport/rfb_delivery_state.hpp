@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -328,6 +329,18 @@ inline bool rfbDamageCoversPercent(const RfbDamageRegion &damage,
         }
     }
     return !overlaps || exactRfbUnionArea(rects) * 100U >= frameArea * percent;
+}
+
+// Record only a successfully queued pixel update covering the large-damage threshold.
+// A resize invalidates the old geometry's timing; its actual pixels may start a new window.
+inline void recordRfbLargeUpdateWrite(std::chrono::steady_clock::time_point &lastLargeWrite,
+                                      bool largeDamage, bool geometryChanged,
+                                      std::chrono::steady_clock::time_point writtenAt) noexcept
+{
+    if (geometryChanged)
+        lastLargeWrite = {};
+    if (largeDamage)
+        lastLargeWrite = writtenAt;
 }
 
 inline RfbDamageRegion coalesceRfbDamageForPaint(RfbDamageRegion damage,

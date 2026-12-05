@@ -452,7 +452,7 @@ struct ClientState
     RfbRect continuousRegion;
     ClientEncoding preferredEncoding = ClientEncoding::Raw;
     RfbUpdateState delivery;
-    std::chrono::steady_clock::time_point lastUpdateSentAt{};
+    std::chrono::steady_clock::time_point lastLargeUpdateSentAt{};
     bool settleDeferred = false;
     std::uint16_t framebufferWidth = 0;
     std::uint16_t framebufferHeight = 0;
@@ -685,6 +685,7 @@ public:
             if (geometryChanged) {
                 client.delivery.invalidateFull(served->geometry.size.width, served->geometry.size.height);
                 client.settleDeferred = false;
+                client.lastLargeUpdateSentAt = {};
             } else if (damage) {
                 client.delivery.accumulate(*damage);
             }
@@ -1870,11 +1871,11 @@ private:
     {
         if (m_largeDamageSettleMs <= 0 || geometryChanged
             || !client.continuousEnabled
-            || client.lastUpdateSentAt.time_since_epoch().count() == 0)
+            || client.lastLargeUpdateSentAt.time_since_epoch().count() == 0)
             return false;
 
         const auto now = std::chrono::steady_clock::now();
-        if (now - client.lastUpdateSentAt
+        if (now - client.lastLargeUpdateSentAt
             >= std::chrono::milliseconds(m_largeDamageSettleMs))
             return false;
 
@@ -1961,6 +1962,10 @@ private:
             return;
         }
 
+        const bool largeDamage = m_largeDamageSettleMs > 0
+            && rfbDamageCoversPercent(selected, static_cast<std::uint64_t>(width) * height,
+                                      kLargeDamageSettlePercent);
+
         // Keep the GUI/Core capture scheduler out of an already saturated
         // single-viewer encoding interval; the worker itself is non-reentrant.
         m_encodingSocket = client.socket;
@@ -1995,7 +2000,8 @@ private:
             protocolFailure(client, "RFB socket write failed");
             return;
         }
-        client.lastUpdateSentAt = std::chrono::steady_clock::now();
+        recordRfbLargeUpdateWrite(client.lastLargeUpdateSentAt, largeDamage, resized,
+                                  std::chrono::steady_clock::now());
         client.delivery.commitDelivered(selected);
         client.continuousRequestArmed = false;
         // A continuously enabled viewer keeps one outstanding incremental
