@@ -78,7 +78,8 @@ public:
         // drains all callbacks before releasing this per-run owner.
         m_state->onFrame =
             std::make_shared<const hyremote::FrameReadyHandler>(std::move(onFrame));
-        m_state->onEvent = std::move(onEvent);
+        m_state->onEvent =
+            std::make_shared<const hyremote::CaptureEventHandler>(std::move(onEvent));
         ++m_state->generation;
         m_state->active = true;
 
@@ -315,7 +316,7 @@ private:
         std::size_t parentCallbacksInFlight = 0;
         quint64 surfaceUnavailableHandler = 0;
         std::shared_ptr<const hyremote::FrameReadyHandler> onFrame;
-        hyremote::CaptureEventHandler onEvent;
+        std::shared_ptr<const hyremote::CaptureEventHandler> onEvent;
         std::unordered_map<SurfaceId, std::shared_ptr<ChildRuntime>> children;
         std::unordered_map<hyremote::CaptureRequestId, PendingRequest> pending;
         // #790: the previously published canvas SIZE, never its pixels. Keeping
@@ -369,10 +370,10 @@ private:
                              std::optional<SurfaceId> childId = std::nullopt,
                              const std::weak_ptr<ChildRuntime> &source = {})
     {
-        hyremote::CaptureEventHandler callback;
+        std::shared_ptr<const hyremote::CaptureEventHandler> callback;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
-            if (!state->active || !state->onEvent
+            if (!state->active || !state->onEvent || !*state->onEvent
                 || (childId && !isCurrentChildLocked(*state, *childId, source)))
                 return;
             callback = state->onEvent;
@@ -387,7 +388,7 @@ private:
             // application target, so the default is recoverable. Callers that forward a child's own
             // event pass its recoverability through instead of overriding it.
             event.recoverable = recoverable;
-            callback(event);
+            (*callback)(event);
         } catch (...) {
         }
 

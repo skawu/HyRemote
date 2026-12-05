@@ -167,6 +167,26 @@ struct ThrowOnCopyFrameHandler
     std::vector<hyremote::RemoteFrame> *frames;
 };
 
+// Arm after start: publication must retain the immutable callback handle,
+// not copy the user-provided std::function while retiring a child.
+struct ThrowOnCopyEventHandler
+{
+    int *events;
+    const bool *armed;
+
+    ThrowOnCopyEventHandler(int *events, const bool *armed)
+        : events(events), armed(armed) {}
+    ThrowOnCopyEventHandler(const ThrowOnCopyEventHandler &other)
+        : events(other.events), armed(other.armed)
+    {
+        if (*armed)
+            throw std::bad_alloc{};
+    }
+    ThrowOnCopyEventHandler(ThrowOnCopyEventHandler &&) noexcept = default;
+
+    void operator()(const hyremote::CaptureEvent &) const { ++*events; }
+};
+
 // Hold one child's completion while another child is removed. This exercises
 // a real accepted composite request, not a synthetic call to the model.
 class DeferredSolidCapture final : public hyremote::CaptureSource
@@ -977,13 +997,14 @@ int main(int argc, char **argv)
     auto retirementComponents = retired.createTargetComponents(false, retirementResolver);
     std::vector<hyremote::RemoteFrame> retirementFrames;
     int retirementEvents = 0;
+    bool eventCopyThrows = false;
     if (!check(retirementComponents.supported && retirementComponents.capture,
                "retired child test available")
         || !check(retirementComponents.capture->start(
                       [&](hyremote::RemoteFrame frame) {
                           retirementFrames.push_back(std::move(frame));
                       },
-                      [&](const hyremote::CaptureEvent &) { ++retirementEvents; }),
+                      ThrowOnCopyEventHandler(&retirementEvents, &eventCopyThrows)),
                   "retired child test starts")
         || !check(retirementComponents.capture->requestFrame({60, hyremote::Clock::now()}),
                   "retired child initial request")
@@ -992,8 +1013,9 @@ int main(int argc, char **argv)
         return 29;
     if (!check(static_cast<bool>(emitLateError), "initial adapter exposes its event callback"))
         return 32;
+    eventCopyThrows = true;
     emitLateError();
-    if (!check(retirementEvents == 1, "current child diagnostics reach the parent"))
+    if (!check(retirementEvents == 1, "current child diagnostics reach the parent without copying"))
         return 33;
     retired.upsertSurface(30, &newQtWindow, QRect(0, 0, 4, 4), true);
     if (!check(static_cast<bool>(emitLateError), "old adapter still present before next request"))

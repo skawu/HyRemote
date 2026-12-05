@@ -116,6 +116,7 @@ class ControlledQuickSource final : public hyremote::CaptureSource
 public:
     bool running = false;
     bool startsSuccessfully = true;
+    std::optional<hyremote::CaptureEvent> eventOnStart;
     bool acceptsRequests = true;
     int releaseCalls = 0; // #790 zero-viewer idle-resource releases
     std::vector<hyremote::CaptureRequestId> accepted;
@@ -136,11 +137,15 @@ public:
     {
         if (!startsSuccessfully)
             return false;
-        std::lock_guard<std::mutex> lock(callbackMutex);
-        running = true;
-        accepted.clear();
-        onFrame = std::move(frame);
-        onEvent = std::move(event);
+        {
+            std::lock_guard<std::mutex> lock(callbackMutex);
+            running = true;
+            accepted.clear();
+            onFrame = std::move(frame);
+            onEvent = std::move(event);
+        }
+        if (eventOnStart)
+            emitEvent(*eventOnStart);
         return true;
     }
     void stop() noexcept override
@@ -654,6 +659,26 @@ void testAdaptiveQuickFallbackSurfaceEpochAndFreshness()
 
 void testAdaptiveQuickCapabilityStartRejectionAndBoundedAdmission()
 {
+    {
+        auto native = std::make_unique<ControlledQuickSource>();
+        auto publicQt = std::make_unique<ControlledQuickSource>();
+        auto *primary = native.get();
+        auto *backup = publicQt.get();
+        native->eventOnStart = hyremote::CaptureEvent{
+            hyremote::CaptureEventCode::BackendFailure, "native startup invalidated", false};
+        HyRemote::detail::AdaptiveQuickCaptureSource source(
+            nullptr, std::move(native), std::move(publicQt));
+        std::vector<hyremote::RemoteFrame> received;
+        CHECK(source.start([&](hyremote::RemoteFrame f) {
+            received.push_back(std::move(f));
+        }, [](const hyremote::CaptureEvent &) {}));
+        CHECK(source.requestFrame({40, hyremote::Clock::now()}));
+        CHECK(primary->accepted.empty());
+        CHECK(backup->accepted.size() == 1 && backup->accepted.back() == 40);
+        backup->complete(40, true);
+        CHECK(received.size() == 1 && received.back().storage);
+        source.stop();
+    }
     {
         auto native = std::make_unique<ControlledQuickSource>();
         auto publicQt = std::make_unique<ControlledQuickSource>();
