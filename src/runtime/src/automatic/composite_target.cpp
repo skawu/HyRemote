@@ -268,6 +268,7 @@ private:
         hyremote::CaptureRequest request;
         quint64 generation = 0;
         quint64 layoutEpoch = 0;
+        quint64 surfaceLossEpoch = 0;
         QRect canvasBounds;
         std::vector<SurfacePlacement> backToFront;
         std::unordered_set<SurfaceId> expected;
@@ -282,6 +283,7 @@ private:
         ::HyRemote::detail::BuiltinTargetResolver resolver;
         quint64 generation = 0;
         quint64 layoutEpoch = 0;
+        quint64 surfaceLossEpoch = 0;
         bool active = false;
         bool stopping = false; // prevents start() from stealing a prior teardown's children
         std::size_t processingRequests = 0;
@@ -372,7 +374,8 @@ private:
     }
 
     static void publishFrame(const std::shared_ptr<State> &state, hyremote::RemoteFrame frame,
-                             quint64 generation, std::optional<quint64> layoutEpoch = std::nullopt)
+                             quint64 generation, std::optional<quint64> layoutEpoch = std::nullopt,
+                             std::optional<quint64> surfaceLossEpoch = std::nullopt)
     {
         std::shared_ptr<const hyremote::FrameReadyHandler> callback;
         std::shared_ptr<const hyremote::FrameStorage> discardedStorage;
@@ -381,7 +384,8 @@ private:
             if (!state->active || state->generation != generation
                 || !state->onFrame || !*state->onFrame)
                 return;
-            if (layoutEpoch && *layoutEpoch != state->layoutEpoch) {
+            if ((layoutEpoch && *layoutEpoch != state->layoutEpoch)
+                || (surfaceLossEpoch && *surfaceLossEpoch != state->surfaceLossEpoch)) {
                 discardedStorage = std::move(frame.storage);
                 frame.geometry = {};
                 frame.damage = {};
@@ -470,7 +474,7 @@ private:
                 if (!state->lastCanvasSize.isEmpty())
                     clearSize = state->lastCanvasSize;
             }
-            publishFrame(state, transparentFrame(pending.request, clearSize), pending.generation, pending.layoutEpoch);
+            publishFrame(state, transparentFrame(pending.request, clearSize), pending.generation, pending.layoutEpoch, pending.surfaceLossEpoch);
             return;
         }
 
@@ -479,7 +483,7 @@ private:
             // request ID, new completion timestamp, and full damage falsely
             // advertises old pixels as fresh. Clear the actual canvas instead.
             // Valid children automatically recover on a later request.
-            publishFrame(state, transparentFrame(pending.request, pending.canvasBounds.size()), pending.generation, pending.layoutEpoch);
+            publishFrame(state, transparentFrame(pending.request, pending.canvasBounds.size()), pending.generation, pending.layoutEpoch, pending.surfaceLossEpoch);
             return;
         }
 
@@ -515,7 +519,7 @@ private:
                         child.timing.completionTime = hyremote::Clock::now();
                         child.damage = hyremote::Damage::fullFrame();
                         child.requestId = pending.request.id;
-                        publishFrame(state, std::move(child), pending.generation, pending.layoutEpoch);
+                        publishFrame(state, std::move(child), pending.generation, pending.layoutEpoch, pending.surfaceLossEpoch);
                         return;
                     }
                 }
@@ -530,7 +534,7 @@ private:
         if (!writable.data) {
             result.storage.reset();
             result.geometry = {};
-            publishFrame(state, std::move(result), pending.generation, pending.layoutEpoch);
+            publishFrame(state, std::move(result), pending.generation, pending.layoutEpoch, pending.surfaceLossEpoch);
             return;
         }
 
@@ -585,7 +589,7 @@ private:
         // The result is in logical canvas pixels (DPR=1), not child capture pixels.
         // Relabeling it with a child's DPR would double-scale a remote watermark.
         result.timing.completionTime = hyremote::Clock::now();
-        publishFrame(state, std::move(result), pending.generation, pending.layoutEpoch);
+        publishFrame(state, std::move(result), pending.generation, pending.layoutEpoch, pending.surfaceLossEpoch);
     }
 
     static void tryFinalize(const std::shared_ptr<State> &state,
@@ -599,6 +603,10 @@ private:
                 return;
             if (it->second.frames.size() < it->second.expected.size())
                 return;
+            // Pending entries have already had unavailable surfaces removed.
+            // Once extracted, any later surface loss must invalidate the
+            // resulting frame rather than bypassing that filter.
+            it->second.surfaceLossEpoch = state->surfaceLossEpoch;
             completed = std::move(it->second);
             state->pending.erase(it);
         }
@@ -619,6 +627,7 @@ private:
                 ++state->layoutEpoch;
                 return;
             }
+            ++state->surfaceLossEpoch;
             if (loss == CompositeTarget::SurfaceLoss::IdentityChanged) {
                 const auto child = state->children.find(id);
                 if (child != state->children.end() && child->second)
@@ -750,9 +759,11 @@ private:
             return;
 
         quint64 layoutEpoch;
+        quint64 surfaceLossEpoch;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             layoutEpoch = state->layoutEpoch;
+            surfaceLossEpoch = state->surfaceLossEpoch;
         }
         CompositeTarget *target = state->target.data();
         if (!target) {
@@ -760,6 +771,7 @@ private:
             fallback.request = request;
             fallback.generation = generation;
             fallback.layoutEpoch = layoutEpoch;
+            fallback.surfaceLossEpoch = surfaceLossEpoch;
             composeAndPublish(state, std::move(fallback));
             return;
         }
@@ -772,6 +784,7 @@ private:
         pending.request = request;
         pending.generation = generation;
         pending.layoutEpoch = layoutEpoch;
+        pending.surfaceLossEpoch = surfaceLossEpoch;
         pending.canvasBounds = snapshot.canvasBounds;
         pending.backToFront.reserve(static_cast<std::size_t>(snapshot.backToFront.size()));
 
