@@ -41,16 +41,18 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
         hyremote::TimePoint requestTime{};
         std::uint64_t unavailableSerialAtIssue = 0;
     };
+    struct CallbackDrain;
     struct State {
         std::mutex mutex;
         std::condition_variable callbacksDrained;
         std::size_t callbacksInFlight = 0;
-        std::unordered_map<std::thread::id, std::size_t> callbacksByThread;
+        CallbackDrain *callbacks = nullptr; // stack-owned nodes, guarded by mutex
         std::uint64_t generation = 0;
         std::uint64_t surfaceEpoch = 1;
         bool active = false;
         bool targetLost = false;
         bool nativeEnabled = false;
+        bool nativeInvalidated = false;
         QMetaObject::Connection nativeRenderConnection;
         const bool traceAcceptedFrames =
             qEnvironmentVariableIntValue("HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF") == 1;
@@ -72,18 +74,29 @@ class AdaptiveQuickCaptureSource final : public hyremote::CaptureSource
     struct CallbackDrain {
         std::shared_ptr<State> state;
         bool admitted = false;
+        CallbackDrain *next = nullptr;
+        const std::thread::id owner = std::this_thread::get_id();
+
+        // Caller holds State::mutex. Terminal callback admission must not
+        // allocate after the pending request has been removed.
+        void admitLocked() noexcept
+        {
+            next = state->callbacks;
+            state->callbacks = this;
+            ++state->callbacksInFlight;
+            admitted = true;
+        }
+
         ~CallbackDrain() noexcept
         {
             if (!state || !admitted)
                 return;
             std::lock_guard<std::mutex> lock(state->mutex);
+            auto **link = &state->callbacks;
+            while (*link != this)
+                link = &(*link)->next;
+            *link = next;
             --state->callbacksInFlight;
-            const auto self = std::this_thread::get_id();
-            const auto it = state->callbacksByThread.find(self);
-            if (it != state->callbacksByThread.end()) {
-                if (--it->second == 0)
-                    state->callbacksByThread.erase(it);
-            }
             state->callbacksDrained.notify_all();
         }
     };
@@ -119,6 +132,8 @@ public:
             std::lock_guard<std::mutex> lock(state->mutex);
             ++state->surfaceEpoch;
             state->newestContentPts = {};
+            if (nativeResourceInvalidated)
+                state->nativeInvalidated = true;
             if (nativeResourceInvalidated && state->nativeEnabled) {
                 state->nativeEnabled = false;
                 HYREMOTE_P1_COUNT(QuickNativeFallback);
@@ -235,6 +250,7 @@ public:
             state->active = true;
             state->targetLost = false;
             state->nativeEnabled = false;
+            state->nativeInvalidated = false;
             state->consecutiveNativeFailures = 0;
             state->nativeUnavailableSerial = 0;
             state->lastNativeUnavailableReason.clear();
@@ -288,8 +304,13 @@ public:
             installNativeRenderConnection();
         {
             std::lock_guard<std::mutex> lock(state->mutex);
-            if (state->active && state->generation == generation)
-                state->nativeEnabled = nativeStarted;
+            if (state->active && state->generation == generation) {
+                state->nativeEnabled = nativeStarted && !state->nativeInvalidated
+                    && !state->targetLost;
+                nativeStarted = state->nativeEnabled;
+            } else {
+                nativeStarted = false;
+            }
         }
         // Report the route that actually started, not merely the compiled or
         // selected route. A capability/starter failure must not be advertised
@@ -329,9 +350,10 @@ public:
         std::unique_lock<std::mutex> lock(state->mutex);
         std::size_t sameStackCallbacks = 0;
         const auto self = std::this_thread::get_id();
-        const auto selfCallbacks = state->callbacksByThread.find(self);
-        if (selfCallbacks != state->callbacksByThread.end())
-            sameStackCallbacks = selfCallbacks->second;
+        for (auto *callback = state->callbacks; callback; callback = callback->next) {
+            if (callback->owner == self)
+                ++sameStackCallbacks;
+        }
         // A notification handler may synchronously call stop() on the same
         // GUI stack. That callback cannot finish before stop() returns, so
         // wait for every OTHER admitted callback and exempt only our stack.
@@ -374,12 +396,15 @@ public:
                     state->pending.erase(request.id);
                     if (route == Route::Native) {
                         fallback = countNativeFailure(*state);
-                        providerReason = state->lastNativeUnavailableReason;
+                        try { providerReason = state->lastNativeUnavailableReason; }
+                        catch (...) {} // optional diagnostic only
                     }
                 }
             }
-            if (fallback)
-                logNativeFallback("native_request_rejected_twice", providerReason);
+            if (fallback) {
+                try { logNativeFallback("native_request_rejected_twice", providerReason); }
+                catch (...) {}
+            }
         }
         return accepted;
     }
@@ -464,6 +489,7 @@ private:
             }
             if (route == Route::Native && !event.recoverable
                 && event.code == hyremote::CaptureEventCode::BackendFailure) {
+                state->nativeInvalidated = true;
                 if (state->nativeEnabled) {
                     state->nativeEnabled = false;
                     HYREMOTE_P1_COUNT(QuickNativeFallback);
@@ -475,9 +501,7 @@ private:
             }
             callback = state->onEvent; // shared_ptr copy is noexcept
             if (callback && *callback) {
-                ++state->callbacksByThread[std::this_thread::get_id()];
-                ++state->callbacksInFlight;
-                drain.admitted = true;
+                drain.admitLocked();
             }
         }
         if (fallback) {
@@ -580,9 +604,7 @@ private:
             state->pending.erase(it);
             if (!callback || !*callback)
                 return;
-            ++state->callbacksByThread[std::this_thread::get_id()];
-            ++state->callbacksInFlight;
-            drain.admitted = true;
+            drain.admitLocked();
         }
         if (fallback) {
             try { logNativeFallback(fallbackCause, providerReason); }
