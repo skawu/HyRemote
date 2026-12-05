@@ -909,7 +909,7 @@ void CompositeTarget::upsertSurface(SurfaceId id,
     const bool layoutChanged = m_model.upsert(id, globalGeometry, visible);
     if (targetReplaced || !target)
         notifySurfaceUnavailable(id, SurfaceLoss::IdentityChanged);
-    else if (!visible)
+    else if (!visible && layoutChanged)
         notifySurfaceUnavailable(id, SurfaceLoss::Hidden);
     else if (layoutChanged)
         notifySurfaceUnavailable(id, SurfaceLoss::LayoutChanged);
@@ -917,15 +917,17 @@ void CompositeTarget::upsertSurface(SurfaceId id,
 
 void CompositeTarget::removeSurface(SurfaceId id)
 {
+    const bool existed = m_model.contains(id);
     m_targets.remove(id);
     m_model.remove(id);
-    notifySurfaceUnavailable(id, SurfaceLoss::IdentityChanged);
+    if (existed)
+        notifySurfaceUnavailable(id, SurfaceLoss::IdentityChanged);
 }
 
 void CompositeTarget::setSurfaceVisible(SurfaceId id, bool visible)
 {
     const bool changed = m_model.setVisible(id, visible);
-    if (!visible)
+    if (!visible && changed)
         notifySurfaceUnavailable(id, SurfaceLoss::Hidden);
     else if (changed)
         notifySurfaceUnavailable(id, SurfaceLoss::LayoutChanged);
