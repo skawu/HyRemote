@@ -1993,8 +1993,64 @@ public:
         reportFrame(rejected, 1, rejected->contextEpoch, {{111, now}},
                     hyremote::CpuFrameStorage::createSinglePlane(4, 1), 1, 1, 1.0f, now);
         QCoreApplication::processEvents();
+        // Throw at the actual worker callback seam before CPU adoption.
+        // A failure must return the accepted ID and the retirement count;
+        // an invalidated old job must not consume the fresh converting batch.
+        auto fault = std::make_shared<State>();
+        fault->active = true;
+        fault->generation = 1;
+        fault->dispatcher = &dispatcher;
+        std::vector<hyremote::CaptureRequestId> faultIds;
+        std::vector<bool> faultEmpty;
+        fault->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                if (frame.requestId) {
+                    faultIds.push_back(*frame.requestId);
+                    faultEmpty.push_back(!frame.storage);
+                }
+            });
+        const auto jobFor = [&](std::uint64_t epoch) {
+            GlRetireJob job;
+            job.generation = 1;
+            job.contextEpoch = epoch;
+            job.width = job.height = 1;
+            job.dpr = 1.f;
+            job.renderTime = now;
+            return job;
+        };
+        const auto pixel = [] {
+            return std::shared_ptr<std::byte>(new std::byte[4]{},
+                                              std::default_delete<std::byte[]>());
+        };
+        fault->converting.push_back({112, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult(fault, GlRetireResult{jobFor(0), pixel(), nullptr},
+            +[](const std::shared_ptr<State> &) { throw std::bad_alloc{}; });
+        QCoreApplication::processEvents();
+        const bool callbackFailed = faultIds == std::vector<hyremote::CaptureRequestId>{112}
+            && faultEmpty == std::vector<bool>{true}
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        fault->converting.push_back({113, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onInvalidated(fault, false);
+        QCoreApplication::processEvents();
+        const auto currentEpoch = fault->contextEpoch;
+        fault->converting.push_back({114, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        ++fault->cpuWorkersInFlight;
+        onRetireResult(fault, GlRetireResult{jobFor(0), pixel(), nullptr});
+        const bool lateInert = faultIds == std::vector<hyremote::CaptureRequestId>{112, 113}
+            && fault->cpuConversionPending && fault->cpuWorkersInFlight == 1
+            && fault->converting.size() == 1 && fault->converting.front().id == 114;
+        onRetireResult(fault, GlRetireResult{jobFor(currentEpoch), pixel(), nullptr});
+        QCoreApplication::processEvents();
+        const bool faultRecovered = faultIds == std::vector<hyremote::CaptureRequestId>{112, 113, 114}
+            && faultEmpty == std::vector<bool>{true, true, false}
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
         return first && second && dispatchRetired && allocationRetired && recovered
-            && rejected->callbacksInFlight == 0;
+            && rejected->callbacksInFlight == 0 && callbackFailed && lateInert && faultRecovered;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()
