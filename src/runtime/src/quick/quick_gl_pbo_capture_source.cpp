@@ -1201,6 +1201,10 @@ private:
             if (sceneGraph)
                 ++g_quickGlPboInvalidations;
             s->gpuPending = false;
+            // The revoked batch owned the conversion slot. Leaving it set
+            // makes onRender() skip a newly queued request until its 750ms
+            // deadline.
+            s->cpuConversionPending = false;
             s->pbo = 0;
             s->fence = nullptr;
             s->pboCapacityBytes = 0;
@@ -1337,42 +1341,32 @@ private:
                 }
                 if (!callback || !*callback)
                     return;
-                try {
-                    hyremote::RemoteFrame prototype;
-                    prototype.geometry.size = {
-                        static_cast<std::uint32_t>(width),
-                        static_cast<std::uint32_t>(height)};
-                    prototype.geometry.pixelFormat = hyremote::PixelFormat::Rgba8888;
-                    prototype.geometry.alphaMode = hyremote::AlphaMode::Premultiplied;
-                    prototype.geometry.planeCount = 1;
-                    prototype.geometry.devicePixelRatio = dpr;
-                    prototype.damage = hyremote::Damage::fullFrame();
-                    if (current)
-                        prototype.storage = storage;
-                    prototype.timing.pts = renderTime;
-                    prototype.timing.ptsSource = hyremote::PtsSource::Render;
-                    prototype.timing.completionTime = hyremote::Clock::now();
-                    for (const auto &req : batch->requests) {
-                        try {
-                            auto frame = prototype;
-                            frame.requestId = req.id;
-                            frame.timing.requestTime = req.requestTime;
-                            (*callback)(std::move(frame));
-                        } catch (...) {}
+                // Build each terminal directly from scalar metadata. FullFrame
+                // has no regions, so no potentially throwing vector copy is
+                // needed before calling Core for this accepted identity.
+                const auto completionTime = hyremote::Clock::now();
+                for (const auto &req : batch->requests) {
+                    hyremote::RemoteFrame frame;
+                    frame.requestId = req.id;
+                    frame.timing.requestTime = req.requestTime;
+                    frame.timing.completionTime = completionTime;
+                    frame.timing.ptsSource = hyremote::PtsSource::Completion;
+                    if (current && storage) {
+                        frame.geometry.size = {
+                            static_cast<std::uint32_t>(width),
+                            static_cast<std::uint32_t>(height)};
+                        frame.geometry.pixelFormat = hyremote::PixelFormat::Rgba8888;
+                        frame.geometry.alphaMode = hyremote::AlphaMode::Premultiplied;
+                        frame.geometry.planeCount = 1;
+                        frame.geometry.devicePixelRatio = dpr;
+                        frame.damage.kind = hyremote::DamageKind::FullFrame;
+                        frame.storage = storage;
+                        frame.timing.pts = renderTime;
+                        frame.timing.ptsSource = hyremote::PtsSource::Render;
                     }
-                } catch (...) {
-                    // Prototype allocation failed before the first delivery.
-                    // A later callback is not retried: Core owns its boundary.
-                    for (const auto &req : batch->requests) {
-                        try {
-                            hyremote::RemoteFrame empty;
-                            empty.requestId = req.id;
-                            empty.timing.requestTime = req.requestTime;
-                            empty.timing.completionTime = hyremote::Clock::now();
-                            empty.timing.ptsSource = hyremote::PtsSource::Completion;
-                            (*callback)(std::move(empty));
-                        } catch (...) {}
-                    }
+                    try {
+                        (*callback)(std::move(frame));
+                    } catch (...) {} // an invoked external callback is never retried
                 }
             })) {
             if (!batch->claimed.exchange(true, std::memory_order_acq_rel))
@@ -1544,14 +1538,23 @@ private:
         const std::shared_ptr<State> &s, GlRetireResult &&result,
         void (*beforeCpuAdoption)(const std::shared_ptr<State> &) = nullptr)
     {
+        // A worker owns precisely one retirement count even if a callback
+        // throws or its epoch has already been revoked.
+        struct ResultDrain {
+            State &state;
+            ~ResultDrain() noexcept
+            {
+                std::lock_guard<std::mutex> guard(state.mutex);
+                if (state.cpuWorkersInFlight > 0)
+                    --state.cpuWorkersInFlight;
+                state.drained.notify_all();
+            }
+        } drain{*s};
         std::vector<hyremote::CaptureRequest> revoked;
         {
             std::lock_guard<std::mutex> guard(s->mutex);
             if (!s->active || s->generation != result.job.generation
                 || s->contextEpoch != result.job.contextEpoch) {
-                if (s->cpuWorkersInFlight > 0)
-                    --s->cpuWorkersInFlight;
-                s->drained.notify_all();
                 return;
             }
             s->gpuPending = false;
@@ -1566,20 +1569,34 @@ private:
             }
         }
         if (result.pixels) {
-            if (beforeCpuAdoption)
-                beforeCpuAdoption(s);
+            try {
+                if (beforeCpuAdoption)
+                    beforeCpuAdoption(s);
 #if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
-            // #967: the worker fence retired and owned top-down pixels now
-            // exist; row normalization has moved into the same GL retire
-            // worker and is attributed there, not to finishCpuConversion.
-            // Emitted on the GL worker thread with the same steady_clock
-            // domain as the GUI and render-thread records.
-            {
-                std::lock_guard<std::mutex> guard(s->mutex);
-                for (const auto &request : s->converting)
-                    HYREMOTE_P1_TRACE_REQUEST(GpuReadbackReady, request);
-            }
+                // #967: the worker fence retired and owned top-down pixels now
+                // exist; row normalization has moved into the same GL retire
+                // worker and is attributed there, not to finishCpuConversion.
+                // Emitted on the GL worker thread with the same steady_clock
+                // domain as the GUI and render-thread records.
+                {
+                    std::lock_guard<std::mutex> guard(s->mutex);
+                    for (const auto &request : s->converting)
+                        HYREMOTE_P1_TRACE_REQUEST(GpuReadbackReady, request);
+                }
 #endif
+            } catch (...) {
+                // The conversion slot still belongs to this result: no
+                // newer submission can occupy it until it is released.
+                std::lock_guard<std::mutex> guard(s->mutex);
+                if (s->active && s->generation == result.job.generation
+                    && s->contextEpoch == result.job.contextEpoch) {
+                    s->cpuConversionPending = false;
+                    revoked.swap(s->converting);
+                }
+                result.pixels.reset();
+            }
+        }
+        if (result.pixels) {
             finishCpuConversion(s, result.job.generation, result.job.contextEpoch,
                                 result.pixels, result.job.width, result.job.height,
                                 result.job.dpr, result.job.renderTime);
@@ -1589,12 +1606,9 @@ private:
         }
         {
             std::lock_guard<std::mutex> guard(s->mutex);
-            if (s->cpuWorkersInFlight > 0)
-                --s->cpuWorkersInFlight;
             // #790: the accepted readback that blocked the zero-viewer release
             // has now retired its fence. This is the idle point to free it.
             maybeQueueIdleRelease(*s);
-            s->drained.notify_all();
         }
         postToDispatcher(s, [s, gen = result.job.generation] {
             requestFallbackRenderIfNoNormalFrame(s, s->window, gen);
@@ -1980,8 +1994,83 @@ public:
         reportFrame(rejected, 1, rejected->contextEpoch, {{111, now}},
                     hyremote::CpuFrameStorage::createSinglePlane(4, 1), 1, 1, 1.0f, now);
         QCoreApplication::processEvents();
+        // Throw at the actual worker callback seam before CPU adoption.
+        // A failure must return the accepted ID and the retirement count;
+        // an invalidated old job must not consume the fresh converting batch.
+        auto fault = std::make_shared<State>();
+        fault->active = true;
+        fault->generation = 1;
+        fault->dispatcher = &dispatcher;
+        std::vector<hyremote::CaptureRequestId> faultIds;
+        std::vector<bool> faultEmpty;
+        fault->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                if (frame.requestId) {
+                    faultIds.push_back(*frame.requestId);
+                    faultEmpty.push_back(!frame.storage);
+                }
+            });
+        const auto jobFor = [&](std::uint64_t epoch) {
+            GlRetireJob job;
+            job.generation = 1;
+            job.contextEpoch = epoch;
+            job.width = job.height = 1;
+            job.dpr = 1.f;
+            job.renderTime = now;
+            return job;
+        };
+        const auto pixel = [] {
+            return std::shared_ptr<std::byte>(new std::byte[4]{},
+                                              std::default_delete<std::byte[]>());
+        };
+        fault->converting.push_back({112, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult(fault, GlRetireResult{jobFor(0), pixel(), nullptr},
+            +[](const std::shared_ptr<State> &) { throw std::bad_alloc{}; });
+        QCoreApplication::processEvents();
+        const bool callbackFailed = faultIds == std::vector<hyremote::CaptureRequestId>{112}
+            && faultEmpty == std::vector<bool>{true}
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        fault->converting.push_back({113, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onInvalidated(fault, false);
+        QCoreApplication::processEvents();
+        const auto currentEpoch = fault->contextEpoch;
+        fault->converting.push_back({114, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        ++fault->cpuWorkersInFlight;
+        onRetireResult(fault, GlRetireResult{jobFor(0), pixel(), nullptr});
+        const bool lateInert = faultIds == std::vector<hyremote::CaptureRequestId>{112, 113}
+            && fault->cpuConversionPending && fault->cpuWorkersInFlight == 1
+            && fault->converting.size() == 1 && fault->converting.front().id == 114;
+        onRetireResult(fault, GlRetireResult{jobFor(currentEpoch), pixel(), nullptr});
+        QCoreApplication::processEvents();
+        const bool faultRecovered = faultIds == std::vector<hyremote::CaptureRequestId>{112, 113, 114}
+            && faultEmpty == std::vector<bool>{true, true, false}
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        // The callback can fail AFTER it has been invoked for one ID.
+        // Do not retry that ID, and never let it suppress the next terminal.
+        std::vector<hyremote::CaptureRequestId> invoked;
+        bool successorPixels = false;
+        fault->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                if (!frame.requestId)
+                    return;
+                invoked.push_back(*frame.requestId);
+                if (*frame.requestId == 115)
+                    throw std::bad_alloc{};
+                successorPixels = *frame.requestId == 116 && frame.storage != nullptr;
+            });
+        reportFrame(fault, 1, currentEpoch, {{115, now}, {116, now}},
+                    hyremote::CpuFrameStorage::createSinglePlane(4, 1), 1, 1, 1.f, now);
+        QCoreApplication::processEvents();
+        const bool independentTerminals = invoked == std::vector<hyremote::CaptureRequestId>{115, 116}
+            && successorPixels && fault->callbacksInFlight == 0;
         return first && second && dispatchRetired && allocationRetired && recovered
-            && rejected->callbacksInFlight == 0;
+            && rejected->callbacksInFlight == 0 && callbackFailed && lateInert
+            && faultRecovered && independentTerminals;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()

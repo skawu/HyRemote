@@ -25,6 +25,12 @@ inline bool retireTimedOutReadbackBatch(
         });
     if (found == batch.end())
         return false;
+    // Production timers own a fresh terminal vector. Detach the whole
+    // admitted batch without allocating, even during memory pressure.
+    if (terminal.empty()) {
+        terminal.swap(batch);
+        return true;
+    }
     terminal.reserve(terminal.size() + batch.size());
     terminal.insert(terminal.end(),
                     std::make_move_iterator(batch.begin()),
