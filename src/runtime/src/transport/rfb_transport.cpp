@@ -568,10 +568,10 @@ struct ClientState
             && delivery.hasOutstandingIncrementalRequest();
     }
 
-    void noteFramebufferWrite(const RfbDamageRegion &selected, std::uint64_t frameArea,
-                              std::chrono::steady_clock::time_point writtenAt)
+    void noteFramebufferWrite(bool largeDamage,
+                              std::chrono::steady_clock::time_point writtenAt) noexcept
     {
-        if (rfbDamageCoversPercent(selected, frameArea, kLargeDamageSettlePercent))
+        if (largeDamage)
             lastLargeUpdateSentAt = writtenAt;
     }
 
@@ -2422,6 +2422,9 @@ private:
             client.tracePendingBytes = update.size();
             client.traceBytesWritten = 0;
         }
+        const bool largeDamage = m_largeDamageSettleMs > 0 && !resized
+            && rfbDamageCoversPercent(selected, static_cast<std::uint64_t>(width) * height,
+                                      kLargeDamageSettlePercent);
         qint64 writeAccepted = 0;
         qint64 pendingAfterWrite = -1;
         {
@@ -2443,9 +2446,8 @@ private:
         const auto writeComplete = std::chrono::steady_clock::now();
         if (resized)
             client.lastLargeUpdateSentAt = {};
-        else if (m_largeDamageSettleMs > 0)
-            client.noteFramebufferWrite(selected, static_cast<std::uint64_t>(width) * height,
-                                        writeComplete);
+        else
+            client.noteFramebufferWrite(largeDamage, writeComplete);
         if (m_security.frameUpdateWrittenObserver) {
             try {
                 m_security.frameUpdateWrittenObserver(
@@ -2822,11 +2824,13 @@ bool runRfbSettleBoundaryRegression()
     large.add({0, 0, 64, 64});
     constexpr std::uint64_t frameArea = 128U * 128U;
     const auto first = std::chrono::steady_clock::now();
-    client.noteFramebufferWrite(small, frameArea, first);
+    client.noteFramebufferWrite(rfbDamageCoversPercent(small, frameArea, kLargeDamageSettlePercent), first);
     const bool smallDoesNotStart = client.lastLargeUpdateSentAt.time_since_epoch().count() == 0;
-    client.noteFramebufferWrite(large, frameArea, first + std::chrono::milliseconds(1));
+    client.noteFramebufferWrite(rfbDamageCoversPercent(large, frameArea, kLargeDamageSettlePercent),
+                                first + std::chrono::milliseconds(1));
     const auto largeWrittenAt = client.lastLargeUpdateSentAt;
-    client.noteFramebufferWrite(small, frameArea, first + std::chrono::milliseconds(2));
+    client.noteFramebufferWrite(rfbDamageCoversPercent(small, frameArea, kLargeDamageSettlePercent),
+                                first + std::chrono::milliseconds(2));
     const bool largeStartsAndSmallDoesNotExtend =
         largeWrittenAt == first + std::chrono::milliseconds(1)
         && client.lastLargeUpdateSentAt == largeWrittenAt;
