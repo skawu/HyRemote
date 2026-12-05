@@ -183,11 +183,17 @@ public:
         // idle cleanup path. Extract one existing map node at a time and
         // destroy its owned frames outside State::mutex; child callbacks and
         // parent callbacks may re-enter the state while cleanup progresses.
+        quint64 generation;
+        {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            generation = m_state->generation;
+        }
+        ProcessingGuard operation(m_state, generation);
+        if (!operation)
+            return;
         std::size_t remaining = 0;
         {
             std::lock_guard<std::mutex> lock(m_state->mutex);
-            if (!m_state->active)
-                return;
             remaining = m_state->pending.size();
         }
         while (remaining-- > 0) {
@@ -206,33 +212,46 @@ public:
             terminal.timing.requestTime = request.requestTime;
             terminal.timing.completionTime = hyremote::Clock::now();
             try {
-                publishFrame(m_state, std::move(terminal));
+                publishFrame(m_state, std::move(terminal), generation);
             } catch (...) {
                 // A failing callback copy must never terminate the host in
                 // the noexcept idle path. The extracted pixels are gone.
             }
         }
 
-        // A child owns other idle pixel/GPU caches. Snapshot child handles
-        // under the lock but call backend hooks outside it: no allocation
-        // failure or reentrant callback may unwind through this noexcept API.
-        try {
-            std::vector<std::shared_ptr<ChildRuntime>> children;
+        // Walk stable surface IDs rather than allocating a snapshot at the
+        // zero-viewer edge. Hold only one child owner across its backend call.
+        // The processing guard prevents a subsequent run from stealing the
+        // child table while this release is in progress.
+        std::optional<SurfaceId> previous;
+        std::optional<SurfaceId> upper;
+        {
+            std::lock_guard<std::mutex> lock(m_state->mutex);
+            for (const auto &entry : m_state->children) {
+                if (!upper || entry.first > *upper)
+                    upper = entry.first;
+            }
+        }
+        while (upper) {
+            std::optional<SurfaceId> selected;
+            std::shared_ptr<ChildRuntime> child;
             {
                 std::lock_guard<std::mutex> lock(m_state->mutex);
                 if (!m_state->active)
-                    return;
-                children.reserve(m_state->children.size());
-                for (const auto &entry : m_state->children)
-                    children.push_back(entry.second);
+                    break;
+                for (const auto &entry : m_state->children) {
+                    if ((!previous || entry.first > *previous) && entry.first <= *upper
+                        && (!selected || entry.first < *selected)) {
+                        selected = entry.first;
+                        child = entry.second;
+                    }
+                }
             }
-            for (const auto &child : children) {
-                if (child && child->capture)
-                    child->capture->releaseIdleResources();
-            }
-        } catch (...) {
-            // Existing safe behavior: a failed child snapshot keeps those
-            // child-owned caches until the next edge or source stop().
+            if (!selected)
+                break;
+            previous = selected;
+            if (child && child->capture)
+                child->capture->releaseIdleResources();
         }
     }
 
@@ -247,6 +266,8 @@ private:
     struct PendingRequest
     {
         hyremote::CaptureRequest request;
+        quint64 generation = 0;
+        quint64 layoutEpoch = 0;
         QRect canvasBounds;
         std::vector<SurfacePlacement> backToFront;
         std::unordered_set<SurfaceId> expected;
@@ -260,6 +281,7 @@ private:
         QPointer<CompositeTarget> target;
         ::HyRemote::detail::BuiltinTargetResolver resolver;
         quint64 generation = 0;
+        quint64 layoutEpoch = 0;
         bool active = false;
         bool stopping = false; // prevents start() from stealing a prior teardown's children
         std::size_t processingRequests = 0;
@@ -349,13 +371,20 @@ private:
         }
     }
 
-    static void publishFrame(const std::shared_ptr<State> &state, hyremote::RemoteFrame frame)
+    static void publishFrame(const std::shared_ptr<State> &state, hyremote::RemoteFrame frame,
+                             quint64 generation, std::optional<quint64> layoutEpoch = std::nullopt)
     {
         std::shared_ptr<const hyremote::FrameReadyHandler> callback;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
-            if (!state->active || !state->onFrame || !*state->onFrame)
+            if (!state->active || state->generation != generation
+                || !state->onFrame || !*state->onFrame)
                 return;
+            if (layoutEpoch && *layoutEpoch != state->layoutEpoch) {
+                frame.storage.reset();
+                frame.geometry = {};
+                frame.damage = {};
+            }
             // An empty terminal completion is a cancellation, not a new
             // framebuffer. Preserve the last valid canvas geometry so a
             // reconnect does not inherit a spurious 0x0 ServerInit size.
@@ -439,7 +468,7 @@ private:
                 if (!state->lastCanvasSize.isEmpty())
                     clearSize = state->lastCanvasSize;
             }
-            publishFrame(state, transparentFrame(pending.request, clearSize));
+            publishFrame(state, transparentFrame(pending.request, clearSize), pending.generation, pending.layoutEpoch);
             return;
         }
 
@@ -448,7 +477,7 @@ private:
             // request ID, new completion timestamp, and full damage falsely
             // advertises old pixels as fresh. Clear the actual canvas instead.
             // Valid children automatically recover on a later request.
-            publishFrame(state, transparentFrame(pending.request, pending.canvasBounds.size()));
+            publishFrame(state, transparentFrame(pending.request, pending.canvasBounds.size()), pending.generation, pending.layoutEpoch);
             return;
         }
 
@@ -484,7 +513,7 @@ private:
                         child.timing.completionTime = hyremote::Clock::now();
                         child.damage = hyremote::Damage::fullFrame();
                         child.requestId = pending.request.id;
-                        publishFrame(state, std::move(child));
+                        publishFrame(state, std::move(child), pending.generation, pending.layoutEpoch);
                         return;
                     }
                 }
@@ -499,7 +528,7 @@ private:
         if (!writable.data) {
             result.storage.reset();
             result.geometry = {};
-            publishFrame(state, std::move(result));
+            publishFrame(state, std::move(result), pending.generation, pending.layoutEpoch);
             return;
         }
 
@@ -554,7 +583,7 @@ private:
         // The result is in logical canvas pixels (DPR=1), not child capture pixels.
         // Relabeling it with a child's DPR would double-scale a remote watermark.
         result.timing.completionTime = hyremote::Clock::now();
-        publishFrame(state, std::move(result));
+        publishFrame(state, std::move(result), pending.generation, pending.layoutEpoch);
     }
 
     static void tryFinalize(const std::shared_ptr<State> &state,
@@ -584,6 +613,10 @@ private:
             std::lock_guard<std::mutex> lock(state->mutex);
             if (!state->active || (source && !isCurrentChildLocked(*state, id, *source)))
                 return;
+            if (loss == CompositeTarget::SurfaceLoss::LayoutChanged) {
+                ++state->layoutEpoch;
+                return;
+            }
             if (loss == CompositeTarget::SurfaceLoss::IdentityChanged) {
                 const auto child = state->children.find(id);
                 if (child != state->children.end() && child->second)
@@ -714,10 +747,17 @@ private:
         if (!guard)
             return;
 
+        quint64 layoutEpoch;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            layoutEpoch = state->layoutEpoch;
+        }
         CompositeTarget *target = state->target.data();
         if (!target) {
             PendingRequest fallback;
             fallback.request = request;
+            fallback.generation = generation;
+            fallback.layoutEpoch = layoutEpoch;
             composeAndPublish(state, std::move(fallback));
             return;
         }
@@ -728,6 +768,8 @@ private:
         std::vector<std::pair<SurfaceId, std::shared_ptr<ChildRuntime>>> candidates;
         PendingRequest pending;
         pending.request = request;
+        pending.generation = generation;
+        pending.layoutEpoch = layoutEpoch;
         pending.canvasBounds = snapshot.canvasBounds;
         pending.backToFront.reserve(static_cast<std::size_t>(snapshot.backToFront.size()));
 
@@ -824,11 +866,13 @@ void CompositeTarget::upsertSurface(SurfaceId id,
         m_targets[id] = target;
     else
         m_targets.remove(id);
-    m_model.upsert(id, globalGeometry, visible);
+    const bool layoutChanged = m_model.upsert(id, globalGeometry, visible);
     if (targetReplaced || !target)
         notifySurfaceUnavailable(id, SurfaceLoss::IdentityChanged);
     else if (!visible)
         notifySurfaceUnavailable(id, SurfaceLoss::Hidden);
+    else if (layoutChanged)
+        notifySurfaceUnavailable(id, SurfaceLoss::LayoutChanged);
 }
 
 void CompositeTarget::removeSurface(SurfaceId id)
@@ -840,19 +884,23 @@ void CompositeTarget::removeSurface(SurfaceId id)
 
 void CompositeTarget::setSurfaceVisible(SurfaceId id, bool visible)
 {
-    m_model.setVisible(id, visible);
+    const bool changed = m_model.setVisible(id, visible);
     if (!visible)
         notifySurfaceUnavailable(id, SurfaceLoss::Hidden);
+    else if (changed)
+        notifySurfaceUnavailable(id, SurfaceLoss::LayoutChanged);
 }
 
 void CompositeTarget::setSurfaceGeometry(SurfaceId id, const QRect &globalGeometry)
 {
-    m_model.setGeometry(id, globalGeometry);
+    if (m_model.setGeometry(id, globalGeometry))
+        notifySurfaceUnavailable(id, SurfaceLoss::LayoutChanged);
 }
 
 void CompositeTarget::raiseSurface(SurfaceId id)
 {
-    m_model.raise(id);
+    if (m_model.raise(id))
+        notifySurfaceUnavailable(id, SurfaceLoss::LayoutChanged);
 }
 
 CompositeTargetSnapshot CompositeTarget::captureSnapshot() const
