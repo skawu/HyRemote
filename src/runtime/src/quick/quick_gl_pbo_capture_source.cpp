@@ -1374,6 +1374,7 @@ private:
         }
     }
 
+    template<bool InjectStorageAllocationFailure = false>
     static void finishCpuConversion(
         const std::shared_ptr<State> &s,
         std::uint64_t generation,
@@ -1386,7 +1387,7 @@ private:
         // row normalization work is attributed to the retire worker scope;
         // this path only adopts the owned CPU buffer without another flip.
         const auto stride = static_cast<std::size_t>(width) * 4u;
-        const auto storage = raw ? adoptReadbackFrameStorage(
+        const auto storage = raw ? adoptReadbackFrameStorage<InjectStorageAllocationFailure>(
             raw, stride * static_cast<std::size_t>(height), stride, stride,
             static_cast<std::size_t>(height), ReadbackRowOrder::TopDown)
             : std::shared_ptr<const hyremote::FrameStorage>{};
@@ -1534,6 +1535,7 @@ private:
             state.idleRelease.latch();
     }
 
+    template<bool InjectStorageAllocationFailure = false>
     static void onRetireResult(
         const std::shared_ptr<State> &s, GlRetireResult &&result,
         void (*beforeCpuAdoption)(const std::shared_ptr<State> &) = nullptr)
@@ -1597,7 +1599,7 @@ private:
             }
         }
         if (result.pixels) {
-            finishCpuConversion(s, result.job.generation, result.job.contextEpoch,
+            finishCpuConversion<InjectStorageAllocationFailure>(s, result.job.generation, result.job.contextEpoch,
                                 result.pixels, result.job.width, result.job.height,
                                 result.job.dpr, result.job.renderTime);
         } else if (!revoked.empty()) {
@@ -2050,6 +2052,30 @@ public:
         const bool faultRecovered = faultIds == std::vector<hyremote::CaptureRequestId>{112, 113, 114}
             && faultEmpty == std::vector<bool>{true, true, false}
             && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        // Exercise the actual storage allocation boundary (not just the
+        // earlier worker hook). Two admitted IDs share the failed storage.
+        fault->converting.push_back({117, now});
+        fault->converting.push_back({118, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult<true>(fault, GlRetireResult{jobFor(currentEpoch), pixel(), nullptr});
+        QCoreApplication::processEvents();
+        const bool storageFailed = faultIds
+                == std::vector<hyremote::CaptureRequestId>{112, 113, 114, 117, 118}
+            && faultEmpty == std::vector<bool>{true, true, false, true, true}
+            && fault->converting.empty() && !fault->gpuPending
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0
+            && fault->callbacksInFlight == 0;
+        fault->converting.push_back({119, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult(fault, GlRetireResult{jobFor(currentEpoch), pixel(), nullptr});
+        QCoreApplication::processEvents();
+        const bool storageRecovered = faultIds
+                == std::vector<hyremote::CaptureRequestId>{112, 113, 114, 117, 118, 119}
+            && faultEmpty == std::vector<bool>{true, true, false, true, true, false}
+            && fault->converting.empty() && !fault->gpuPending
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
         // The callback can fail AFTER it has been invoked for one ID.
         // Do not retry that ID, and never let it suppress the next terminal.
         std::vector<hyremote::CaptureRequestId> invoked;
@@ -2070,7 +2096,7 @@ public:
             && successorPixels && fault->callbacksInFlight == 0;
         return first && second && dispatchRetired && allocationRetired && recovered
             && rejected->callbacksInFlight == 0 && callbackFailed && lateInert
-            && faultRecovered && independentTerminals;
+            && faultRecovered && independentTerminals && storageFailed && storageRecovered;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()
