@@ -605,6 +605,16 @@ private:
         }
     }
 
+    static bool matchesDeliverySurface(std::uint64_t capturedEpoch, std::uint64_t currentEpoch,
+                                       bool visible, int pixelWidth, int pixelHeight, float dpr,
+                                       int logicalWidth, int logicalHeight, qreal actualDpr) noexcept
+    {
+        return capturedEpoch == currentEpoch && visible
+            && qRound(logicalWidth * actualDpr) == pixelWidth
+            && qRound(logicalHeight * actualDpr) == pixelHeight
+            && float(actualDpr) == dpr;
+    }
+
     static void deliver(const std::shared_ptr<State> &s,
                         std::uint64_t generation,
                         std::vector<hyremote::CaptureRequest> requests,
@@ -636,10 +646,9 @@ private:
                         return;
                     auto *window = s->target.data();
                     const auto actualDpr = window ? window->effectiveDevicePixelRatio() : 0;
-                    current = storage && s->surfaceEpoch == surfaceEpoch && window
-                        && window->isVisible() && qRound(window->width() * actualDpr) == width
-                        && qRound(window->height() * actualDpr) == height
-                        && float(actualDpr) == dpr;
+                    current = storage && window && matchesDeliverySurface(
+                        surfaceEpoch, s->surfaceEpoch, window->isVisible(),
+                        width, height, dpr, window->width(), window->height(), actualDpr);
                     frameCallback = s->onFrame;
                     eventCallback = s->onEvent;
                     if (batch->claimed.exchange(true, std::memory_order_acq_rel))
@@ -1411,7 +1420,12 @@ public:
                 == std::vector<hyremote::CaptureRequestId>{711, 712, 713, 714, 715}
             && epochEmpty == std::vector<bool>{true, true, true, true, true}
             && epochState->callbacksInFlight == 0;
-        return original && invalidated && oldInert && freshRetired && staleDelivery;
+        const bool surfaceChecks = matchesDeliverySurface(2, 2, true, 150, 90, 1.5f, 100, 60, 1.5)
+            && !matchesDeliverySurface(1, 2, true, 150, 90, 1.5f, 100, 60, 1.5)
+            && !matchesDeliverySurface(2, 2, false, 150, 90, 1.5f, 100, 60, 1.5)
+            && !matchesDeliverySurface(2, 2, true, 150, 90, 1.5f, 101, 60, 1.5)
+            && !matchesDeliverySurface(2, 2, true, 150, 90, 1.0f, 100, 60, 1.5);
+        return original && invalidated && oldInert && freshRetired && staleDelivery && surfaceChecks;
     }
 
 private:
