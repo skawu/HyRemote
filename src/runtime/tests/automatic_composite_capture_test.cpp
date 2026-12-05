@@ -6,11 +6,16 @@
 #include <QImage>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -19,14 +24,40 @@
 
 namespace {
 
+// Trigger a real model mutation after tryFinalize has detached the request,
+// but before the compositor publishes the mapped pixels.
+class MapReadHookStorage final : public hyremote::FrameStorage
+{
+public:
+    MapReadHookStorage(std::shared_ptr<const hyremote::FrameStorage> storage,
+                       std::function<void()> hook)
+        : m_storage(std::move(storage)), m_hook(std::move(hook)) {}
+    hyremote::StorageKind kind() const noexcept override { return m_storage->kind(); }
+    std::size_t planeCount() const noexcept override { return m_storage->planeCount(); }
+    std::optional<hyremote::PlaneView> mapRead(std::size_t plane) const override
+    {
+        if (auto hook = std::exchange(m_hook, {}))
+            hook();
+        return m_storage->mapRead(plane);
+    }
+    std::string_view externalDomain() const noexcept override { return m_storage->externalDomain(); }
+    std::shared_ptr<const hyremote::StorageExtension> extension(std::string_view id) const override
+    { return m_storage->extension(id); }
+private:
+    std::shared_ptr<const hyremote::FrameStorage> m_storage;
+    mutable std::function<void()> m_hook;
+};
+
 class SolidCapture final : public hyremote::CaptureSource
 {
 public:
     explicit SolidCapture(QRgb color, int pixelWidth = 2, int pixelHeight = 2, float dpr = 1.0F,
                           std::shared_ptr<const hyremote::FrameStorage> *observedStorage = nullptr,
-                          std::shared_ptr<std::atomic<int>> releaseCounter = nullptr)
+                          std::shared_ptr<std::atomic<int>> releaseCounter = nullptr,
+                          std::function<void()> *mapHook = nullptr)
         : m_color(color), m_pixelWidth(pixelWidth), m_pixelHeight(pixelHeight), m_dpr(dpr),
-          m_observedStorage(observedStorage), m_releaseCounter(std::move(releaseCounter))
+          m_observedStorage(observedStorage), m_releaseCounter(std::move(releaseCounter)),
+          m_mapHook(mapHook)
     {
     }
 
@@ -87,6 +118,9 @@ public:
         frame.geometry.planeCount = 1;
         frame.geometry.devicePixelRatio = m_dpr;
         frame.storage = std::move(storage);
+        if (m_mapHook && *m_mapHook)
+            frame.storage = std::make_shared<MapReadHookStorage>(frame.storage,
+                                                                std::exchange(*m_mapHook, {}));
         frame.timing.ptsSource = hyremote::PtsSource::Completion;
         frame.timing.requestTime = request.requestTime;
         frame.timing.completionTime = hyremote::Clock::now();
@@ -105,6 +139,7 @@ private:
     float m_dpr;
     std::shared_ptr<const hyremote::FrameStorage> *m_observedStorage = nullptr;
     std::shared_ptr<std::atomic<int>> m_releaseCounter;
+    std::function<void()> *m_mapHook = nullptr;
     hyremote::FrameReadyHandler m_onFrame;
 };
 
@@ -130,6 +165,26 @@ struct ThrowOnCopyFrameHandler
     }
 
     std::vector<hyremote::RemoteFrame> *frames;
+};
+
+// Arm after start: publication must retain the immutable callback handle,
+// not copy the user-provided std::function while retiring a child.
+struct ThrowOnCopyEventHandler
+{
+    int *events;
+    const bool *armed;
+
+    ThrowOnCopyEventHandler(int *events, const bool *armed)
+        : events(events), armed(armed) {}
+    ThrowOnCopyEventHandler(const ThrowOnCopyEventHandler &other)
+        : events(other.events), armed(other.armed)
+    {
+        if (*armed)
+            throw std::bad_alloc{};
+    }
+    ThrowOnCopyEventHandler(ThrowOnCopyEventHandler &&) noexcept = default;
+
+    void operator()(const hyremote::CaptureEvent &) const { ++*events; }
 };
 
 // Hold one child's completion while another child is removed. This exercises
@@ -188,13 +243,51 @@ private:
     std::optional<hyremote::CaptureRequest> m_request;
 };
 
+// Exercise an actual scheduler-thread idle hook overlapping GUI replacement.
+struct ChildRetirementProbe
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool idleEntered = false;
+    bool idleActive = false;
+    bool replacementStarted = false;
+    bool stopEntered = false;
+    bool stopOverlappedIdle = false;
+    bool replacementObserved = false;
+
+    void idle()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        idleEntered = idleActive = true;
+        cv.notify_all();
+        replacementObserved = cv.wait_for(lock, std::chrono::seconds(2),
+                                          [&] { return replacementStarted; });
+        if (replacementObserved) {
+            // Give an incorrectly unguarded stop the opportunity to enter
+            // while this hook is still active. A correct stop waits for us.
+            cv.wait_for(lock, std::chrono::milliseconds(100),
+                        [&] { return stopEntered; });
+        }
+        idleActive = false;
+    }
+
+    void stop()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        stopEntered = true;
+        stopOverlappedIdle = idleActive;
+        cv.notify_all();
+    }
+};
+
 // Emits a late teardown diagnostic to exercise retired child callbacks.
 // A replaced adapter must not report failures for its new SurfaceId owner.
 class StopEventCapture final : public hyremote::CaptureSource
 {
 public:
-    StopEventCapture(QRgb color, std::function<void()> &emitLateError)
-        : m_solid(color, 4, 4), m_emitLateError(emitLateError) {}
+    StopEventCapture(QRgb color, std::function<void()> &emitLateError,
+                     ChildRetirementProbe *probe = nullptr)
+        : m_solid(color, 4, 4), m_emitLateError(emitLateError), m_probe(probe) {}
 
     hyremote::CaptureCapabilities capabilities() const override
     {
@@ -209,8 +302,16 @@ public:
         return m_solid.start(std::move(onFrame), {});
     }
 
+    void releaseIdleResources() noexcept override
+    {
+        if (m_probe)
+            m_probe->idle();
+    }
+
     void stop() noexcept override
     {
+        if (m_probe)
+            m_probe->stop();
         m_solid.stop();
         emitError();
         m_onEvent = {};
@@ -237,6 +338,7 @@ private:
     SolidCapture m_solid;
     hyremote::CaptureEventHandler m_onEvent;
     std::function<void()> &m_emitLateError;
+    ChildRetirementProbe *m_probe = nullptr;
 };
 
 bool check(bool condition, const char *message)
@@ -399,16 +501,18 @@ int main(int argc, char **argv)
     // clearing or drawing a second full-size picture. Verify semi-transparent
     // premultiplied samples, negative-origin canvas and per-request metadata.
     QObject singleTarget;
+    QObject replacementSingleTarget;
+    std::function<void()> mapHook;
     CompositeTarget single;
     single.upsertSurface(3, &singleTarget, QRect(-7, 3, 3, 2), true);
     std::shared_ptr<const hyremote::FrameStorage> childStorage;
     const HyRemote::detail::BuiltinTargetResolver singleResolver =
         [&](QObject *target, bool input) {
             HyRemote::detail::TargetComponents result;
-            if (!input && target == &singleTarget) {
+            if (!input && (target == &singleTarget || target == &replacementSingleTarget)) {
                 result.supported = true;
                 result.capture = std::make_unique<SolidCapture>(
-                    qRgba(64, 32, 16, 128), 3, 2, 1.0F, &childStorage);
+                    qRgba(64, 32, 16, 128), 3, 2, 1.0F, &childStorage, nullptr, &mapHook);
             }
             return result;
         };
@@ -439,6 +543,10 @@ int main(int argc, char **argv)
                   "full-canvas fast path retains composite request/damage metadata")) {
         return 6;
     }
+    // Queue an accepted old-session request without pumping the GUI events.
+    if (!check(singleComponents.capture->requestFrame({41, hyremote::Clock::now()}),
+               "old-session request queued before stop"))
+        return 6;
     singleComponents.capture->stop();
 
     // #790: draining child owners one at a time must complete the previous
@@ -452,11 +560,58 @@ int main(int argc, char **argv)
         || !check(singleComponents.capture->requestFrame({43, hyremote::Clock::now()}),
                   "restarted composite accepts a new capture request")
         || !check(waitForFrame(singleFrames, 1), "restarted composite delivers a fresh frame")
-        || !check(singleFrames.front().requestId == hyremote::CaptureRequestId{43},
-                  "restarted composite preserves the new request identity")) {
+        || !check(singleFrames.size() == 1
+                      && singleFrames.front().requestId == hyremote::CaptureRequestId{43},
+                  "old queued request cannot enter the restarted composite")) {
         singleComponents.capture->stop();
         return 6;
     }
+    // Exercise the unrepresentable canvas path without allocating a huge buffer.
+    constexpr int maxDimension = std::numeric_limits<int>::max();
+    single.setSurfaceGeometry(3, QRect(0, 0, maxDimension, maxDimension));
+    if (!check(singleComponents.capture->requestFrame({44, hyremote::Clock::now()}),
+               "oversized canvas request accepted")
+        || !check(waitForFrame(singleFrames, 2), "oversized canvas completes")
+        || !check(singleFrames.size() == 2 && !singleFrames.back().storage
+                      && singleFrames.back().geometry.size.width == 0
+                      && singleFrames.back().requestId == hyremote::CaptureRequestId{44},
+                  "oversized canvas returns exactly one empty terminal")) {
+        singleComponents.capture->stop();
+        return 6;
+    }
+    single.setSurfaceGeometry(3, QRect(-7, 3, 3, 2));
+    if (!check(singleComponents.capture->requestFrame({45, hyremote::Clock::now()}),
+               "request after canvas failure accepted")
+        || !check(waitForFrame(singleFrames, 3), "request after canvas failure completes")
+        || !check(singleFrames.size() == 3 && singleFrames.back().storage
+                      && singleFrames.back().requestId == hyremote::CaptureRequestId{45},
+                  "normal capture recovers after the empty terminal")) {
+        singleComponents.capture->stop();
+        return 6;
+    }
+    // Inject loss after extraction: both hide and same-ID replacement must
+    // drop already-detached pixels while retiring the exact request once.
+    mapHook = [&] { single.setSurfaceVisible(3, false); };
+    if (!check(singleComponents.capture->requestFrame({46, hyremote::Clock::now()})
+                   && waitForFrame(singleFrames, 4)
+                   && singleFrames.size() == 4 && !singleFrames.back().storage
+                   && singleFrames.back().requestId == hyremote::CaptureRequestId{46},
+               "hide during detached frame mapping returns empty terminal"))
+        return 6;
+    single.setSurfaceVisible(3, true);
+    mapHook = [&] { single.upsertSurface(3, &replacementSingleTarget, QRect(-7, 3, 3, 2), true); };
+    if (!check(singleComponents.capture->requestFrame({47, hyremote::Clock::now()})
+                   && waitForFrame(singleFrames, 5)
+                   && singleFrames.size() == 5 && !singleFrames.back().storage
+                   && singleFrames.back().requestId == hyremote::CaptureRequestId{47},
+               "replacement during detached frame mapping returns empty terminal"))
+        return 6;
+    if (!check(singleComponents.capture->requestFrame({48, hyremote::Clock::now()})
+                   && waitForFrame(singleFrames, 6)
+                   && singleFrames.size() == 6 && singleFrames.back().storage
+                   && singleFrames.back().requestId == hyremote::CaptureRequestId{48},
+               "new surface identity captures normally after invalidation"))
+        return 6;
     singleComponents.capture->stop();
 
     // A single 2x-DPR child needs scaling into the logical canvas. It must
@@ -594,8 +749,8 @@ int main(int argc, char **argv)
     // request or manufacture a new source epoch.
     int baseInvalidations = 0;
     const quint64 baseInvalidationToken = interrupted.addSurfaceUnavailableHandler(
-        [&](HyRemote::Runtime::Automatic::SurfaceId id, CompositeTarget::SurfaceLoss) {
-            if (id == 20)
+        [&](HyRemote::Runtime::Automatic::SurfaceId id, CompositeTarget::SurfaceLoss loss) {
+            if (id == 20 && loss != CompositeTarget::SurfaceLoss::LayoutChanged)
                 ++baseInvalidations;
         });
     interrupted.upsertSurface(20, &asyncBase, QRect(0, 0, 4, 4), true);
@@ -693,6 +848,45 @@ int main(int argc, char **argv)
         || !check(interruptedFrames.at(1).requestId == hyremote::CaptureRequestId{55},
                   "replacement request has unique current identity"))
         return 26;
+    // A move while a sibling capture is outstanding invalidates the
+    // admitted placement, not just the changed child's pixels.
+    interrupted.upsertSurface(20, &asyncBase, QRect(0, 0, 4, 4), true);
+    releasePopup = {};
+    if (!check(interruptedComponents.capture->requestFrame({62, hyremote::Clock::now()}),
+               "layout-change request admitted"))
+        return 26;
+    QElapsedTimer layoutTimer;
+    layoutTimer.start();
+    while (!releasePopup && layoutTimer.elapsed() < 2000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    if (!check(static_cast<bool>(releasePopup) && interruptedFrames.size() == 2,
+               "layout-change request awaits deferred surface"))
+        return 26;
+    interrupted.setSurfaceGeometry(21, QRect(2, 2, 2, 2));
+    releasePopup();
+    if (!check(waitForFrame(interruptedFrames, 3)
+                   && interruptedFrames.size() == 3
+                   && !interruptedFrames.back().storage
+                   && interruptedFrames.back().requestId == hyremote::CaptureRequestId{62},
+               "obsolete placement completes empty exactly once"))
+        return 26;
+    releasePopup = {};
+    if (!check(interruptedComponents.capture->requestFrame({63, hyremote::Clock::now()}),
+               "updated layout request admitted"))
+        return 26;
+    layoutTimer.restart();
+    while (!releasePopup && layoutTimer.elapsed() < 2000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    if (!check(static_cast<bool>(releasePopup), "updated layout awaits deferred surface"))
+        return 26;
+    interrupted.upsertSurface(21, &asyncPopup, QRect(2, 2, 2, 2), true);
+    releasePopup();
+    if (!check(waitForFrame(interruptedFrames, 4)
+                   && interruptedFrames.size() == 4
+                   && interruptedFrames.back().storage
+                   && interruptedFrames.back().requestId == hyremote::CaptureRequestId{63},
+               "unchanged refresh retains the fresh layout request"))
+        return 26;
     interruptedComponents.capture->stop();
     interrupted.removeSurfaceUnavailableHandler(baseInvalidationToken);
 
@@ -777,6 +971,7 @@ int main(int argc, char **argv)
     QObject oldQtWindow;
     QObject newQtWindow;
     std::function<void()> emitLateError;
+    ChildRetirementProbe retirementProbe;
     CompositeTarget retired;
     retired.upsertSurface(30, &oldQtWindow, QRect(0, 0, 4, 4), true);
     const HyRemote::detail::BuiltinTargetResolver retirementResolver =
@@ -787,8 +982,13 @@ int main(int argc, char **argv)
             if (target == &oldQtWindow) {
                 result.supported = true;
                 result.capture = std::make_unique<StopEventCapture>(
-                    qRgba(255, 0, 0, 255), emitLateError);
+                    qRgba(255, 0, 0, 255), emitLateError, &retirementProbe);
             } else if (target == &newQtWindow) {
+                {
+                    std::lock_guard<std::mutex> lock(retirementProbe.mutex);
+                    retirementProbe.replacementStarted = true;
+                }
+                retirementProbe.cv.notify_all();
                 result.supported = true;
                 result.capture = std::make_unique<SolidCapture>(qRgba(0, 255, 0, 255), 4, 4);
             }
@@ -797,13 +997,14 @@ int main(int argc, char **argv)
     auto retirementComponents = retired.createTargetComponents(false, retirementResolver);
     std::vector<hyremote::RemoteFrame> retirementFrames;
     int retirementEvents = 0;
+    bool eventCopyThrows = false;
     if (!check(retirementComponents.supported && retirementComponents.capture,
                "retired child test available")
         || !check(retirementComponents.capture->start(
                       [&](hyremote::RemoteFrame frame) {
                           retirementFrames.push_back(std::move(frame));
                       },
-                      [&](const hyremote::CaptureEvent &) { ++retirementEvents; }),
+                      ThrowOnCopyEventHandler(&retirementEvents, &eventCopyThrows)),
                   "retired child test starts")
         || !check(retirementComponents.capture->requestFrame({60, hyremote::Clock::now()}),
                   "retired child initial request")
@@ -812,8 +1013,9 @@ int main(int argc, char **argv)
         return 29;
     if (!check(static_cast<bool>(emitLateError), "initial adapter exposes its event callback"))
         return 32;
+    eventCopyThrows = true;
     emitLateError();
-    if (!check(retirementEvents == 1, "current child diagnostics reach the parent"))
+    if (!check(retirementEvents == 1, "current child diagnostics reach the parent without copying"))
         return 33;
     retired.upsertSurface(30, &newQtWindow, QRect(0, 0, 4, 4), true);
     if (!check(static_cast<bool>(emitLateError), "old adapter still present before next request"))
@@ -822,10 +1024,21 @@ int main(int argc, char **argv)
     if (!check(retirementEvents == 1,
                "old adapter cannot fail a replaced surface before next request"))
         return 35;
-    if (!check(retirementComponents.capture->requestFrame({61, hyremote::Clock::now()}),
-               "new same-id child request")
-        || !check(waitForFrame(retirementFrames, 2),
-                  "new same-id child completes"))
+    std::thread idleThread([&] { retirementComponents.capture->releaseIdleResources(); });
+    bool idleEntered = false;
+    {
+        std::unique_lock<std::mutex> lock(retirementProbe.mutex);
+        idleEntered = retirementProbe.cv.wait_for(lock, std::chrono::seconds(2),
+                                                  [&] { return retirementProbe.idleEntered; });
+    }
+    const bool replacementCompleted = idleEntered
+        && retirementComponents.capture->requestFrame({61, hyremote::Clock::now()})
+        && waitForFrame(retirementFrames, 2);
+    idleThread.join();
+    if (!check(replacementCompleted, "new same-id child completes during scheduler idle release")
+        || !check(retirementProbe.replacementObserved && retirementProbe.stopEntered
+                      && !retirementProbe.stopOverlappedIdle,
+                  "old child stop must not overlap its idle hook"))
         return 30;
     const QImage freshOwner = imageView(retirementFrames.at(1));
     if (!check(retirementEvents == 1,
