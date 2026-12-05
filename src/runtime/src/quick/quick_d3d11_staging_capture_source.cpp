@@ -1370,10 +1370,14 @@ public:
         std::vector<hyremote::CaptureRequestId> epochIds;
         std::vector<bool> epochEmpty;
         int epochEvents = 0;
+        // Install the second pair before arming its copy-failure oracle,
+        // exactly as for the first pair above.
+        throwOnCopy = false;
         epochState->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
             FrameSink{&epochIds, &epochEmpty, &throwOnCopy});
         epochState->onEvent = std::make_shared<const hyremote::CaptureEventHandler>(
             EventSink{&epochEvents, &throwOnCopy});
+        throwOnCopy = true;
         const auto oldEpoch = epochState->surfaceEpoch;
         auto oldRaw = epochState->cpuReadback.acquire(4);
         if (!oldRaw)
