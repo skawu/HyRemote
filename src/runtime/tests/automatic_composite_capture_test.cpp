@@ -8,6 +8,7 @@
 #include <atomic>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -439,6 +440,10 @@ int main(int argc, char **argv)
                   "full-canvas fast path retains composite request/damage metadata")) {
         return 6;
     }
+    // Queue an accepted old-session request without pumping the GUI events.
+    if (!check(singleComponents.capture->requestFrame({41, hyremote::Clock::now()}),
+               "old-session request queued before stop"))
+        return 6;
     singleComponents.capture->stop();
 
     // #790: draining child owners one at a time must complete the previous
@@ -452,8 +457,32 @@ int main(int argc, char **argv)
         || !check(singleComponents.capture->requestFrame({43, hyremote::Clock::now()}),
                   "restarted composite accepts a new capture request")
         || !check(waitForFrame(singleFrames, 1), "restarted composite delivers a fresh frame")
-        || !check(singleFrames.front().requestId == hyremote::CaptureRequestId{43},
-                  "restarted composite preserves the new request identity")) {
+        || !check(singleFrames.size() == 1
+                      && singleFrames.front().requestId == hyremote::CaptureRequestId{43},
+                  "old queued request cannot enter the restarted composite")) {
+        singleComponents.capture->stop();
+        return 6;
+    }
+    // Exercise the unrepresentable canvas path without allocating a huge buffer.
+    constexpr int maxDimension = std::numeric_limits<int>::max();
+    single.setSurfaceGeometry(3, QRect(0, 0, maxDimension, maxDimension));
+    if (!check(singleComponents.capture->requestFrame({44, hyremote::Clock::now()}),
+               "oversized canvas request accepted")
+        || !check(waitForFrame(singleFrames, 2), "oversized canvas completes")
+        || !check(singleFrames.size() == 2 && !singleFrames.back().storage
+                      && singleFrames.back().geometry.size.width == 0
+                      && singleFrames.back().requestId == hyremote::CaptureRequestId{44},
+                  "oversized canvas returns exactly one empty terminal")) {
+        singleComponents.capture->stop();
+        return 6;
+    }
+    single.setSurfaceGeometry(3, QRect(-7, 3, 3, 2));
+    if (!check(singleComponents.capture->requestFrame({45, hyremote::Clock::now()}),
+               "request after canvas failure accepted")
+        || !check(waitForFrame(singleFrames, 3), "request after canvas failure completes")
+        || !check(singleFrames.size() == 3 && singleFrames.back().storage
+                      && singleFrames.back().requestId == hyremote::CaptureRequestId{45},
+                  "normal capture recovers after the empty terminal")) {
         singleComponents.capture->stop();
         return 6;
     }
