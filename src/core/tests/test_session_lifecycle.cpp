@@ -1194,6 +1194,44 @@ HYR_TEST(b4_a_throwing_transport_start_stops_the_capture_source)
     HYR_CHECK_EQ(running.session->state(), SessionState::Stopped);
 }
 
+class ReentrantCapabilitiesCapture final : public FakeCaptureSource
+{
+public:
+    explicit ReentrantCapabilitiesCapture(Session &session) : m_session(session) {}
+
+    CaptureCapabilities capabilities() const override
+    {
+        observedState = m_session.state();
+        if (cancel)
+            m_session.stop();
+        return FakeCaptureSource::capabilities();
+    }
+
+    mutable SessionState observedState = SessionState::Faulted;
+    bool cancel = true;
+
+private:
+    Session &m_session;
+};
+
+HYR_TEST(capability_query_can_reenter_state_and_cancel_preflight)
+{
+    Session session;
+    auto source = std::make_unique<ReentrantCapabilitiesCapture>(session);
+    auto *capture = source.get();
+    HYR_CHECK(session.setCaptureSource(std::move(source)));
+    HYR_CHECK(session.setTransport(std::make_unique<FakeTransport>()));
+    HYR_CHECK(!session.start());
+    HYR_CHECK_EQ(capture->observedState, SessionState::Stopped);
+    HYR_CHECK_EQ(session.state(), SessionState::Stopped);
+    HYR_CHECK_EQ(capture->stopCalls(), 0);
+    capture->cancel = false;
+    HYR_CHECK(session.start());
+    HYR_CHECK_EQ(session.state(), SessionState::Running);
+    session.stop();
+    HYR_CHECK_EQ(capture->stopCalls(), 1);
+}
+
 HYR_TEST(b4_a_throwing_capability_query_fails_before_starting)
 {
     {
