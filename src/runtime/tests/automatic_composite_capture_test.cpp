@@ -623,8 +623,8 @@ int main(int argc, char **argv)
     // request or manufacture a new source epoch.
     int baseInvalidations = 0;
     const quint64 baseInvalidationToken = interrupted.addSurfaceUnavailableHandler(
-        [&](HyRemote::Runtime::Automatic::SurfaceId id, CompositeTarget::SurfaceLoss) {
-            if (id == 20)
+        [&](HyRemote::Runtime::Automatic::SurfaceId id, CompositeTarget::SurfaceLoss loss) {
+            if (id == 20 && loss != CompositeTarget::SurfaceLoss::LayoutChanged)
                 ++baseInvalidations;
         });
     interrupted.upsertSurface(20, &asyncBase, QRect(0, 0, 4, 4), true);
@@ -721,6 +721,45 @@ int main(int argc, char **argv)
                   "unaffected popup remains in final composition")
         || !check(interruptedFrames.at(1).requestId == hyremote::CaptureRequestId{55},
                   "replacement request has unique current identity"))
+        return 26;
+    // A move while a sibling capture is outstanding invalidates the
+    // admitted placement, not just the changed child's pixels.
+    interrupted.upsertSurface(20, &asyncBase, QRect(0, 0, 4, 4), true);
+    releasePopup = {};
+    if (!check(interruptedComponents.capture->requestFrame({62, hyremote::Clock::now()}),
+               "layout-change request admitted"))
+        return 26;
+    QElapsedTimer layoutTimer;
+    layoutTimer.start();
+    while (!releasePopup && layoutTimer.elapsed() < 2000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    if (!check(static_cast<bool>(releasePopup) && interruptedFrames.size() == 2,
+               "layout-change request awaits deferred surface"))
+        return 26;
+    interrupted.setSurfaceGeometry(21, QRect(2, 2, 2, 2));
+    releasePopup();
+    if (!check(waitForFrame(interruptedFrames, 3)
+                   && interruptedFrames.size() == 3
+                   && !interruptedFrames.back().storage
+                   && interruptedFrames.back().requestId == hyremote::CaptureRequestId{62},
+               "obsolete placement completes empty exactly once"))
+        return 26;
+    releasePopup = {};
+    if (!check(interruptedComponents.capture->requestFrame({63, hyremote::Clock::now()}),
+               "updated layout request admitted"))
+        return 26;
+    layoutTimer.restart();
+    while (!releasePopup && layoutTimer.elapsed() < 2000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    if (!check(static_cast<bool>(releasePopup), "updated layout awaits deferred surface"))
+        return 26;
+    interrupted.upsertSurface(21, &asyncPopup, QRect(2, 2, 2, 2), true);
+    releasePopup();
+    if (!check(waitForFrame(interruptedFrames, 4)
+                   && interruptedFrames.size() == 4
+                   && interruptedFrames.back().storage
+                   && interruptedFrames.back().requestId == hyremote::CaptureRequestId{63},
+               "unchanged refresh retains the fresh layout request"))
         return 26;
     interruptedComponents.capture->stop();
     interrupted.removeSurfaceUnavailableHandler(baseInvalidationToken);
