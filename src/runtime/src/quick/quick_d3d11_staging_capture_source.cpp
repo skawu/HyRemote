@@ -672,7 +672,7 @@ private:
                                 frame.geometry.alphaMode = hyremote::AlphaMode::Premultiplied;
                                 frame.geometry.devicePixelRatio = dpr;
                                 frame.geometry.planeCount = 1;
-                                frame.damage = hyremote::Damage::fullFrame();
+                                frame.damage.kind = hyremote::DamageKind::FullFrame;
                                 frame.storage = storage;
                                 frame.timing.pts = renderPts;
                                 frame.timing.ptsSource = hyremote::PtsSource::Render;
@@ -1341,11 +1341,72 @@ public:
         }
         deliver(s, 3, {{703, issued}}, {},
                 0, 0, 1.f, {}, "new-generation post rejection");
-        return rejectedBatch && queuedBatch && oldGenerationInert
+        const bool original = rejectedBatch && queuedBatch && oldGenerationInert
             && terminalIds
                 == std::vector<hyremote::CaptureRequestId>{701, 702, 704, 703}
             && terminalWasEmpty == std::vector<bool>{true, true, true, true}
             && eventCount == 1 && s->callbacksInFlight == 0;
+
+        // Invalidate all queue stages and allow a fresh conversion before
+        // the old CPU worker returns. The late result must not claim its IDs.
+        auto epochState = std::make_shared<State>();
+        epochState->active = true;
+        epochState->generation = 1;
+        epochState->dispatcher = &dispatcher;
+        std::vector<hyremote::CaptureRequestId> epochIds;
+        std::vector<bool> epochEmpty;
+        int epochEvents = 0;
+        epochState->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            FrameSink{&epochIds, &epochEmpty, &throwOnCopy});
+        epochState->onEvent = std::make_shared<const hyremote::CaptureEventHandler>(
+            EventSink{&epochEvents, &throwOnCopy});
+        const auto oldEpoch = epochState->surfaceEpoch;
+        auto oldRaw = epochState->cpuReadback.acquire(4);
+        if (!oldRaw)
+            return false;
+        std::memset(oldRaw.get(), 0, 4);
+        epochState->queued.push_back({711, issued});
+        epochState->submitted.push_back({712, issued});
+        epochState->converting.push_back({713, issued});
+        epochState->cpuConversionPending = true;
+        onInvalidated(epochState);
+        QCoreApplication::processEvents();
+        const bool invalidated = epochIds == std::vector<hyremote::CaptureRequestId>{711, 712, 713}
+            && epochEmpty == std::vector<bool>{true, true, true}
+            && epochEvents == 1 && !epochState->cpuConversionPending
+            && epochState->surfaceEpoch != oldEpoch;
+        const auto freshEpoch = epochState->surfaceEpoch;
+        auto freshRaw = epochState->cpuReadback.acquire(4);
+        if (!freshRaw)
+            return false;
+        std::memset(freshRaw.get(), 0, 4);
+        epochState->converting.push_back({714, issued});
+        epochState->cpuConversionPending = true;
+        finishCpu(epochState, 1, oldEpoch, oldRaw, 4, 4, 4,
+                  1, 1, 1.f, DXGI_FORMAT_R8G8B8A8_UNORM, issued);
+        const bool oldInert = epochIds.size() == 3 && epochState->cpuConversionPending
+            && epochState->converting.size() == 1 && epochState->converting.front().id == 714;
+        // A hidden real Qt window refuses pixels at the final GUI boundary,
+        // including a valid CPU buffer produced by the current epoch.
+        QQuickWindow hidden;
+        hidden.resize(1, 1);
+        epochState->target = &hidden;
+        finishCpu(epochState, 1, freshEpoch, freshRaw, 4, 4, 4,
+                  1, 1, 1.f, DXGI_FORMAT_R8G8B8A8_UNORM, issued);
+        QCoreApplication::processEvents();
+        const bool freshRetired = epochIds == std::vector<hyremote::CaptureRequestId>{711, 712, 713, 714}
+            && epochEmpty == std::vector<bool>{true, true, true, true}
+            && !epochState->cpuConversionPending && epochState->converting.empty();
+        deliver(epochState, 1, {{715, issued}},
+                hyremote::CpuFrameStorage::createSinglePlane(4, 1),
+                1, 1, 1.f, issued, nullptr, freshEpoch);
+        onInvalidated(epochState); // queued GUI delivery belongs to the old epoch
+        QCoreApplication::processEvents();
+        const bool staleDelivery = epochIds
+                == std::vector<hyremote::CaptureRequestId>{711, 712, 713, 714, 715}
+            && epochEmpty == std::vector<bool>{true, true, true, true, true}
+            && epochState->callbacksInFlight == 0;
+        return original && invalidated && oldInert && freshRetired && staleDelivery;
     }
 
 private:
