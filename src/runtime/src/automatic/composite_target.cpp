@@ -76,6 +76,7 @@ public:
         m_state->onFrame =
             std::make_shared<const hyremote::FrameReadyHandler>(std::move(onFrame));
         m_state->onEvent = std::move(onEvent);
+        ++m_state->generation;
         m_state->active = true;
 
         const std::weak_ptr<State> weakState = m_state;
@@ -144,10 +145,12 @@ public:
 
     bool requestFrame(const hyremote::CaptureRequest &request) override
     {
+        quint64 generation;
         {
             std::lock_guard<std::mutex> lock(m_state->mutex);
             if (!m_state->active)
                 return false;
+            generation = m_state->generation;
         }
 
         QObject *dispatcher = QCoreApplication::instance();
@@ -157,7 +160,7 @@ public:
         const std::shared_ptr<State> state = m_state;
         return QMetaObject::invokeMethod(
             dispatcher,
-            [state, request] { processRequestOnGuiThread(state, request); },
+            [state, request, generation] { processRequestOnGuiThread(state, request, generation); },
             Qt::QueuedConnection);
     }
 
@@ -253,6 +256,7 @@ private:
         std::condition_variable cv;
         QPointer<CompositeTarget> target;
         ::HyRemote::detail::BuiltinTargetResolver resolver;
+        quint64 generation = 0;
         bool active = false;
         bool stopping = false; // prevents start() from stealing a prior teardown's children
         std::size_t processingRequests = 0;
@@ -272,11 +276,11 @@ private:
     class ProcessingGuard
     {
     public:
-        explicit ProcessingGuard(std::shared_ptr<State> state)
+        ProcessingGuard(std::shared_ptr<State> state, quint64 generation)
             : m_state(std::move(state))
         {
             std::lock_guard<std::mutex> lock(m_state->mutex);
-            if (m_state->active) {
+            if (m_state->active && m_state->generation == generation) {
                 ++m_state->processingRequests;
                 m_entered = true;
             }
@@ -470,12 +474,16 @@ private:
         }
 
         hyremote::RemoteFrame result = transparentFrame(pending.request, pending.canvasBounds.size());
-        if (!result.storage)
-            return;
 
-        const HyRemote::detail::WritableCpuFrame writable = HyRemote::detail::writableCpuFrameOf(result);
-        if (!writable.data)
+        const HyRemote::detail::WritableCpuFrame writable = result.storage
+            ? HyRemote::detail::writableCpuFrameOf(result)
+            : HyRemote::detail::WritableCpuFrame{};
+        if (!writable.data) {
+            result.storage.reset();
+            result.geometry = {};
+            publishFrame(state, std::move(result));
             return;
+        }
 
         const int width = static_cast<int>(result.geometry.size.width);
         const int height = static_cast<int>(result.geometry.size.height);
@@ -681,9 +689,10 @@ private:
     }
 
     static void processRequestOnGuiThread(const std::shared_ptr<State> &state,
-                                          const hyremote::CaptureRequest &request)
+                                          const hyremote::CaptureRequest &request,
+                                          quint64 generation)
     {
-        ProcessingGuard guard(state);
+        ProcessingGuard guard(state, generation);
         if (!guard)
             return;
 
