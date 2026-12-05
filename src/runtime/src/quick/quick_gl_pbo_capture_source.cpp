@@ -2049,8 +2049,27 @@ public:
         const bool faultRecovered = faultIds == std::vector<hyremote::CaptureRequestId>{112, 113, 114}
             && faultEmpty == std::vector<bool>{true, true, false}
             && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        // The callback can fail AFTER it has been invoked for one ID.
+        // Do not retry that ID, and never let it suppress the next terminal.
+        std::vector<hyremote::CaptureRequestId> invoked;
+        bool successorPixels = false;
+        fault->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                if (!frame.requestId)
+                    return;
+                invoked.push_back(*frame.requestId);
+                if (*frame.requestId == 115)
+                    throw std::bad_alloc{};
+                successorPixels = *frame.requestId == 116 && frame.storage != nullptr;
+            });
+        reportFrame(fault, 1, currentEpoch, {{115, now}, {116, now}},
+                    hyremote::CpuFrameStorage::createSinglePlane(4, 1), 1, 1, 1.f, now);
+        QCoreApplication::processEvents();
+        const bool independentTerminals = invoked == std::vector<hyremote::CaptureRequestId>{115, 116}
+            && successorPixels && fault->callbacksInFlight == 0;
         return first && second && dispatchRetired && allocationRetired && recovered
-            && rejected->callbacksInFlight == 0 && callbackFailed && lateInert && faultRecovered;
+            && rejected->callbacksInFlight == 0 && callbackFailed && lateInert
+            && faultRecovered && independentTerminals;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()
