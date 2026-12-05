@@ -568,6 +568,13 @@ struct ClientState
             && delivery.hasOutstandingIncrementalRequest();
     }
 
+    void noteFramebufferWrite(const RfbDamageRegion &selected, std::uint64_t frameArea,
+                              std::chrono::steady_clock::time_point writtenAt)
+    {
+        if (rfbDamageCoversPercent(selected, frameArea, kLargeDamageSettlePercent))
+            lastLargeUpdateSentAt = writtenAt;
+    }
+
     ClientPhase phase = ClientPhase::AwaitVersion;
     QByteArray input;
     // The fresh random challenge this connection was given, kept only until its response is verified.
@@ -586,7 +593,7 @@ struct ClientState
     RfbRect continuousRegion;
     ClientEncoding preferredEncoding = ClientEncoding::Raw;
     RfbUpdateState delivery;
-    std::chrono::steady_clock::time_point lastUpdateSentAt{};
+    std::chrono::steady_clock::time_point lastLargeUpdateSentAt{};
     std::chrono::steady_clock::time_point settleDeadline{};
     bool settleDeferred = false;
     std::uint16_t framebufferWidth = 0;
@@ -863,6 +870,7 @@ public:
                 client.delivery.invalidateFull(served->geometry.size.width, served->geometry.size.height);
                 client.settleDeferred = false;
                 client.settleDeadline = {};
+                client.lastLargeUpdateSentAt = {};
             } else if (damage) {
                 client.delivery.accumulate(*damage);
             }
@@ -2201,10 +2209,10 @@ private:
         if (m_largeDamageSettleMs <= 0 || geometryChanged
             || client.awaitingResizeRefresh || !client.continuousEnabled
             || !client.continuousRequestArmed
-            || client.lastUpdateSentAt.time_since_epoch().count() == 0)
+            || client.lastLargeUpdateSentAt.time_since_epoch().count() == 0)
             return false;
 
-        const auto deadline = client.lastUpdateSentAt
+        const auto deadline = client.lastLargeUpdateSentAt
             + std::chrono::milliseconds(m_largeDamageSettleMs);
         if (std::chrono::steady_clock::now() >= deadline)
             return false;
@@ -2433,7 +2441,11 @@ private:
             return;
         }
         const auto writeComplete = std::chrono::steady_clock::now();
-        client.lastUpdateSentAt = writeComplete;
+        if (resized)
+            client.lastLargeUpdateSentAt = {};
+        else if (m_largeDamageSettleMs > 0)
+            client.noteFramebufferWrite(selected, static_cast<std::uint64_t>(width) * height,
+                                        writeComplete);
         if (m_security.frameUpdateWrittenObserver) {
             try {
                 m_security.frameUpdateWrittenObserver(
@@ -2804,7 +2816,22 @@ bool runRfbSettleBoundaryRegression()
     client.settleDeadline = std::chrono::steady_clock::now()
         - std::chrono::milliseconds(1);
     const bool expiredImmediate = !client.shouldHoldSettledContinuous();
-    return syntheticHeld && explicitImmediate && expiredImmediate;
+    RfbDamageRegion small;
+    small.add({0, 0, 16, 16});
+    RfbDamageRegion large;
+    large.add({0, 0, 64, 64});
+    constexpr std::uint64_t frameArea = 128U * 128U;
+    const auto first = std::chrono::steady_clock::now();
+    client.noteFramebufferWrite(small, frameArea, first);
+    const bool smallDoesNotStart = client.lastLargeUpdateSentAt.time_since_epoch().count() == 0;
+    client.noteFramebufferWrite(large, frameArea, first + std::chrono::milliseconds(1));
+    const auto largeWrittenAt = client.lastLargeUpdateSentAt;
+    client.noteFramebufferWrite(small, frameArea, first + std::chrono::milliseconds(2));
+    const bool largeStartsAndSmallDoesNotExtend =
+        largeWrittenAt == first + std::chrono::milliseconds(1)
+        && client.lastLargeUpdateSentAt == largeWrittenAt;
+    return syntheticHeld && explicitImmediate && expiredImmediate
+        && smallDoesNotStart && largeStartsAndSmallDoesNotExtend;
 }
 
 std::unique_ptr<hyremote::Transport> createRfbTransport(const QHostAddress &listenAddress,
