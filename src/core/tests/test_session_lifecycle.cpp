@@ -1224,6 +1224,8 @@ HYR_TEST(capability_query_can_reenter_state_and_cancel_preflight)
     HYR_CHECK(!session.start());
     HYR_CHECK_EQ(capture->observedState, SessionState::Stopped);
     HYR_CHECK_EQ(session.state(), SessionState::Stopped);
+    HYR_CHECK(session.lastError().has_value());
+    HYR_CHECK_EQ(session.lastError()->code, SessionErrorCode::StartCancelled);
     HYR_CHECK_EQ(capture->stopCalls(), 0);
     capture->cancel = false;
     HYR_CHECK(session.start());

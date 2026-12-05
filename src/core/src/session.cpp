@@ -950,12 +950,18 @@ bool Session::start()
         impl.capabilityQueryActive = false;
         // A concurrent stop or setter may have changed the configuration while querying.
         if (impl.state != SessionState::Stopped || impl.runGeneration != generation
-            || impl.source != sourcePin || impl.transport != transportPin)
+            || impl.source != sourcePin || impl.transport != transportPin) {
+            Impl::markStartCancelledLocked(impl);
             return false;
+        }
 
         if (capabilityFailed) {
-            impl.lastError = SessionError{SessionErrorCode::ComponentFailure,
-                                          "capability query threw", false};
+            impl.lastError = SessionError{SessionErrorCode::ComponentFailure, {}, false};
+            try {
+                impl.lastError->message = "capability query threw";
+            } catch (...) {
+                // Reporting an allocation failure must not throw another exception.
+            }
             return false;
         }
         if (!compatibility.compatible) {
