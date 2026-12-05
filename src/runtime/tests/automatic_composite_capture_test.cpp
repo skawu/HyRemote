@@ -6,12 +6,16 @@
 #include <QImage>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -219,13 +223,51 @@ private:
     std::optional<hyremote::CaptureRequest> m_request;
 };
 
+// Exercise an actual scheduler-thread idle hook overlapping GUI replacement.
+struct ChildRetirementProbe
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool idleEntered = false;
+    bool idleActive = false;
+    bool replacementStarted = false;
+    bool stopEntered = false;
+    bool stopOverlappedIdle = false;
+    bool replacementObserved = false;
+
+    void idle()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        idleEntered = idleActive = true;
+        cv.notify_all();
+        replacementObserved = cv.wait_for(lock, std::chrono::seconds(2),
+                                          [&] { return replacementStarted; });
+        if (replacementObserved) {
+            // Give an incorrectly unguarded stop the opportunity to enter
+            // while this hook is still active. A correct stop waits for us.
+            cv.wait_for(lock, std::chrono::milliseconds(100),
+                        [&] { return stopEntered; });
+        }
+        idleActive = false;
+    }
+
+    void stop()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        stopEntered = true;
+        stopOverlappedIdle = idleActive;
+        cv.notify_all();
+    }
+};
+
 // Emits a late teardown diagnostic to exercise retired child callbacks.
 // A replaced adapter must not report failures for its new SurfaceId owner.
 class StopEventCapture final : public hyremote::CaptureSource
 {
 public:
-    StopEventCapture(QRgb color, std::function<void()> &emitLateError)
-        : m_solid(color, 4, 4), m_emitLateError(emitLateError) {}
+    StopEventCapture(QRgb color, std::function<void()> &emitLateError,
+                     ChildRetirementProbe *probe = nullptr)
+        : m_solid(color, 4, 4), m_emitLateError(emitLateError), m_probe(probe) {}
 
     hyremote::CaptureCapabilities capabilities() const override
     {
@@ -240,8 +282,16 @@ public:
         return m_solid.start(std::move(onFrame), {});
     }
 
+    void releaseIdleResources() noexcept override
+    {
+        if (m_probe)
+            m_probe->idle();
+    }
+
     void stop() noexcept override
     {
+        if (m_probe)
+            m_probe->stop();
         m_solid.stop();
         emitError();
         m_onEvent = {};
@@ -268,6 +318,7 @@ private:
     SolidCapture m_solid;
     hyremote::CaptureEventHandler m_onEvent;
     std::function<void()> &m_emitLateError;
+    ChildRetirementProbe *m_probe = nullptr;
 };
 
 bool check(bool condition, const char *message)
@@ -900,6 +951,7 @@ int main(int argc, char **argv)
     QObject oldQtWindow;
     QObject newQtWindow;
     std::function<void()> emitLateError;
+    ChildRetirementProbe retirementProbe;
     CompositeTarget retired;
     retired.upsertSurface(30, &oldQtWindow, QRect(0, 0, 4, 4), true);
     const HyRemote::detail::BuiltinTargetResolver retirementResolver =
@@ -910,8 +962,13 @@ int main(int argc, char **argv)
             if (target == &oldQtWindow) {
                 result.supported = true;
                 result.capture = std::make_unique<StopEventCapture>(
-                    qRgba(255, 0, 0, 255), emitLateError);
+                    qRgba(255, 0, 0, 255), emitLateError, &retirementProbe);
             } else if (target == &newQtWindow) {
+                {
+                    std::lock_guard<std::mutex> lock(retirementProbe.mutex);
+                    retirementProbe.replacementStarted = true;
+                }
+                retirementProbe.cv.notify_all();
                 result.supported = true;
                 result.capture = std::make_unique<SolidCapture>(qRgba(0, 255, 0, 255), 4, 4);
             }
@@ -945,10 +1002,21 @@ int main(int argc, char **argv)
     if (!check(retirementEvents == 1,
                "old adapter cannot fail a replaced surface before next request"))
         return 35;
-    if (!check(retirementComponents.capture->requestFrame({61, hyremote::Clock::now()}),
-               "new same-id child request")
-        || !check(waitForFrame(retirementFrames, 2),
-                  "new same-id child completes"))
+    std::thread idleThread([&] { retirementComponents.capture->releaseIdleResources(); });
+    bool idleEntered = false;
+    {
+        std::unique_lock<std::mutex> lock(retirementProbe.mutex);
+        idleEntered = retirementProbe.cv.wait_for(lock, std::chrono::seconds(2),
+                                                  [&] { return retirementProbe.idleEntered; });
+    }
+    const bool replacementCompleted = idleEntered
+        && retirementComponents.capture->requestFrame({61, hyremote::Clock::now()})
+        && waitForFrame(retirementFrames, 2);
+    idleThread.join();
+    if (!check(replacementCompleted, "new same-id child completes during scheduler idle release")
+        || !check(retirementProbe.replacementObserved && retirementProbe.stopEntered
+                      && !retirementProbe.stopOverlappedIdle,
+                  "old child stop must not overlap its idle hook"))
         return 30;
     const QImage freshOwner = imageView(retirementFrames.at(1));
     if (!check(retirementEvents == 1,
