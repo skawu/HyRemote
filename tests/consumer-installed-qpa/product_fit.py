@@ -55,12 +55,12 @@ def read_rfb_banner(sock: socket.socket, deadline: float) -> bytes:
     while len(banner) < 12:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise RuntimeError(f"RFB banner timed out after {len(banner)}/12 bytes")
+            raise TimeoutError(f"RFB banner timed out after {len(banner)}/12 bytes")
         sock.settimeout(remaining)
         try:
             chunk = sock.recv(12 - len(banner))
         except socket.timeout as error:
-            raise RuntimeError(f"RFB banner timed out after {len(banner)}/12 bytes") from error
+            raise TimeoutError(f"RFB banner timed out after {len(banner)}/12 bytes") from error
         if not chunk:
             raise RuntimeError(f"RFB peer closed after {len(banner)}/12 banner bytes")
         banner.extend(chunk)
@@ -81,16 +81,17 @@ def wait_for_rfb(port: int, process: subprocess.Popen[str], lines: list[str]) ->
                 "consumer exited before RFB listener became ready: "
                 f"{process.returncode}\n{captured(lines)}"
             )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
         try:
-            with socket.create_connection(
-                ("127.0.0.1", port), timeout=min(0.5, max(0.001, deadline - time.monotonic()))
-            ) as sock:
+            with socket.create_connection(("127.0.0.1", port), timeout=min(0.5, remaining)) as sock:
                 return read_rfb_banner(sock, min(deadline, time.monotonic() + 1.0))
         except RuntimeError as error:
             raise RuntimeError(f"{error}\n{captured(lines)}") from error
         except OSError as error:
             last_error = error
-            time.sleep(0.05)
+            time.sleep(max(0.0, min(0.05, deadline - time.monotonic())))
     raise RuntimeError(f"deployed QPA listener did not become ready: {last_error}\n{captured(lines)}")
 
 
@@ -148,7 +149,7 @@ def self_test() -> int:
         sock.recv.side_effect = [b"RFB ", outcome]
         try:
             read_rfb_banner(sock, time.monotonic() + 1.0)
-        except RuntimeError as error:
+        except (RuntimeError, TimeoutError) as error:
             require(expected in str(error) and "4/12" in str(error), str(error))
         else:
             raise RuntimeError(f"unexpected success: {expected}")
