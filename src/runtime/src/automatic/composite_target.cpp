@@ -10,9 +10,12 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -382,15 +385,34 @@ private:
     {
         const int width = qMax(1, size.width());
         const int height = qMax(1, size.height());
-        const std::size_t bytesPerLine = static_cast<std::size_t>(width) * 4U;
-        auto writable = HyRemote::detail::createWritableCpuFrame(bytesPerLine,
-                                                                static_cast<std::size_t>(height));
-        if (writable.data) {
-            std::memset(writable.data, 0, bytesPerLine * static_cast<std::size_t>(height));
+        const auto maxBytes = static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max());
+        HyRemote::detail::WritableCpuFrame writable;
+        // The CPU backing vector cannot represent a buffer larger than ptrdiff_t.
+        // Check both products before allocating, including on 32-bit hosts.
+        if (static_cast<std::size_t>(width) <= maxBytes / 4U) {
+            const std::size_t bytesPerLine = static_cast<std::size_t>(width) * 4U;
+            if (static_cast<std::size_t>(height) <= maxBytes / bytesPerLine) {
+                try {
+                    writable = HyRemote::detail::createWritableCpuFrame(bytesPerLine,
+                                                                        static_cast<std::size_t>(height));
+                } catch (const std::bad_alloc &) {
+                    // An accepted request must still return its in-flight credit.
+                } catch (const std::length_error &) {
+                    // The allocator/vector may impose a smaller representable size.
+                }
+                if (writable.data)
+                    std::memset(writable.data, 0, bytesPerLine * static_cast<std::size_t>(height));
+            }
         }
 
-        const hyremote::TimePoint completion = hyremote::Clock::now();
         hyremote::RemoteFrame frame;
+        frame.timing.ptsSource = hyremote::PtsSource::Completion;
+        frame.timing.requestTime = request.requestTime;
+        frame.timing.completionTime = hyremote::Clock::now();
+        frame.requestId = request.id;
+        if (!writable.storage || !writable.data)
+            return frame; // Empty terminal: never advertise an unallocated canvas.
+
         frame.geometry.size = {static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height)};
         frame.geometry.pixelFormat = hyremote::PixelFormat::Rgba8888;
         frame.geometry.alphaMode = hyremote::AlphaMode::Premultiplied;
@@ -399,11 +421,7 @@ private:
         // Source surfaces may be 2x DPR, but drawImage scales them into this grid.
         frame.geometry.devicePixelRatio = 1.0F;
         frame.storage = std::move(writable.storage);
-        frame.timing.ptsSource = hyremote::PtsSource::Completion;
-        frame.timing.requestTime = request.requestTime;
-        frame.timing.completionTime = completion;
         frame.damage = hyremote::Damage::fullFrame();
-        frame.requestId = request.id;
         return frame;
     }
 
