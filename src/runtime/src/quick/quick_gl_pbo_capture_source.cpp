@@ -1165,6 +1165,7 @@ private:
         s.pixelHeight = 0;
     }
 
+    template<bool InjectAllocationFailure = false>
     static void onInvalidated(const std::shared_ptr<State> &s, bool sceneGraph = true,
                               const char *reason = nullptr)
     {
@@ -1216,11 +1217,11 @@ private:
         const char *failureReason = reason ? reason
             : (sceneGraph ? "Qt GL Scene Graph surface invalidated"
                           : "Qt GL render target is not qualified for direct readback");
-        reportRevokedBatches(s, generation, failureReason,
-                             revokedQueued, revokedInFlight, revokedConverting);
+        reportRevokedBatches<InjectAllocationFailure>(
+            s, generation, failureReason, revokedQueued, revokedInFlight, revokedConverting);
     }
 
-    template<typename... Batches>
+    template<bool InjectAllocationFailure = false, typename... Batches>
     static void reportRevokedBatches(const std::shared_ptr<State> &s,
                                      std::uint64_t generation,
                                      const char *reason,
@@ -1232,19 +1233,26 @@ private:
         for (auto *batch : {&batches...}) {
             if (batch->empty())
                 continue;
-            reportUnavailable(s, generation, std::move(*batch), reason, notifyEvent);
+            reportUnavailable<InjectAllocationFailure>(
+                s, generation, std::move(*batch), reason, notifyEvent);
             notifyEvent = false;
         }
     }
 
+    template<bool InjectAllocationFailure = false>
     static void reportUnavailable(const std::shared_ptr<State> &s,
                                   std::uint64_t generation,
                                   std::vector<hyremote::CaptureRequest> requests,
                                   const char *reason, bool notifyEvent = true)
     {
         std::shared_ptr<DeliveryBatch> batch;
-        try { batch = std::make_shared<DeliveryBatch>(std::move(requests)); }
-        catch (...) {
+        try {
+            // Test instantiation executes the actual allocation-exception
+            // recovery path; the production instantiation has no injection branch.
+            if constexpr (InjectAllocationFailure)
+                throw std::bad_alloc{};
+            batch = std::make_shared<DeliveryBatch>(std::move(requests));
+        } catch (...) {
             finishUndispatched(s, generation, requests);
             return;
         }
@@ -1944,10 +1952,36 @@ public:
         rejected->inFlight.push_back({106, now});
         rejected->converting.push_back({107, now});
         onInvalidated(rejected, false);
-        return first && second
-            && rejectedIds == std::vector<hyremote::CaptureRequestId>{103, 104, 105, 106, 107}
+        const bool dispatchRetired = rejectedIds
+            == std::vector<hyremote::CaptureRequestId>{103, 104, 105, 106, 107}
             && rejected->queued.empty() && rejected->inFlight.empty()
             && rejected->converting.empty() && rejected->callbacksInFlight == 0;
+
+        // A real C++ allocation exception at the DeliveryBatch creation point
+        // must not lose any of the three detached batches, even with a live
+        // dispatcher. Then exercise the ordinary valid-frame path again.
+        rejected->dispatcher = &dispatcher;
+        rejected->queued.push_back({108, now});
+        rejected->inFlight.push_back({109, now});
+        rejected->converting.push_back({110, now});
+        rejected->gpuPending = true;
+        onInvalidated<true>(rejected, false);
+        const bool allocationRetired = rejectedIds
+            == std::vector<hyremote::CaptureRequestId>{103, 104, 105, 106, 107, 108, 109, 110}
+            && rejected->queued.empty() && rejected->inFlight.empty()
+            && rejected->converting.empty() && !rejected->gpuPending
+            && rejected->callbacksInFlight == 0;
+        bool recovered = false;
+        rejected->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                recovered = frame.requestId == hyremote::CaptureRequestId{111}
+                    && frame.storage != nullptr;
+            });
+        reportFrame(rejected, 1, rejected->contextEpoch, {{111, now}},
+                    hyremote::CpuFrameStorage::createSinglePlane(4, 1), 1, 1, 1.0f, now);
+        QCoreApplication::processEvents();
+        return first && second && dispatchRetired && allocationRetired && recovered
+            && rejected->callbacksInFlight == 0;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()
