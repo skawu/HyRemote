@@ -666,12 +666,13 @@ private:
                     } catch (...) {}
                 }
                 if (frameCallback && *frameCallback) {
+                    const auto completionTime = hyremote::Clock::now();
                     for (const auto &request : batch->requests) {
                         try {
                             hyremote::RemoteFrame frame;
                             frame.requestId = request.id;
                             frame.timing.requestTime = request.requestTime;
-                            frame.timing.completionTime = hyremote::Clock::now();
+                            frame.timing.completionTime = completionTime;
                             frame.timing.ptsSource = hyremote::PtsSource::Completion;
                             if (current) {
                                 frame.geometry.size = {

@@ -1344,11 +1344,12 @@ private:
                 // Build each terminal directly from scalar metadata. FullFrame
                 // has no regions, so no potentially throwing vector copy is
                 // needed before calling Core for this accepted identity.
+                const auto completionTime = hyremote::Clock::now();
                 for (const auto &req : batch->requests) {
                     hyremote::RemoteFrame frame;
                     frame.requestId = req.id;
                     frame.timing.requestTime = req.requestTime;
-                    frame.timing.completionTime = hyremote::Clock::now();
+                    frame.timing.completionTime = completionTime;
                     frame.timing.ptsSource = hyremote::PtsSource::Completion;
                     if (current && storage) {
                         frame.geometry.size = {
