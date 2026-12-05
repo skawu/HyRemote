@@ -10,6 +10,7 @@
 #include <QTextStream>
 
 #include <cstring>
+#include <limits>
 #include <memory>
 
 namespace {
@@ -343,6 +344,64 @@ void checkUnusableFrameIsRefused()
     check(!missingError.isEmpty(), QStringLiteral("the missing-storage refusal explains itself"));
 }
 
+// A mapped external frame is allowed to expose a CPU plane. Its bounds
+// must be checked by the decorator rather than inferred from storage kind.
+class MappedPlaneStorage final : public hyremote::FrameStorage
+{
+public:
+    MappedPlaneStorage(std::shared_ptr<const hyremote::FrameStorage> storage,
+                       std::size_t stride, std::size_t bytes)
+        : m_storage(std::move(storage)), m_stride(stride), m_bytes(bytes) {}
+    hyremote::StorageKind kind() const noexcept override { return hyremote::StorageKind::External; }
+    std::size_t planeCount() const noexcept override { return 1; }
+    std::optional<hyremote::PlaneView> mapRead(std::size_t plane) const override
+    {
+        if (plane != 0)
+            return std::nullopt;
+        auto view = m_storage->mapRead(plane);
+        if (view) {
+            view->stride = m_stride;
+            view->bytes = m_bytes;
+        }
+        return view;
+    }
+    std::string_view externalDomain() const noexcept override { return "watermark-test"; }
+    std::shared_ptr<const hyremote::StorageExtension> extension(std::string_view) const override
+    { return {}; }
+private:
+    std::shared_ptr<const hyremote::FrameStorage> m_storage;
+    std::size_t m_stride;
+    std::size_t m_bytes;
+};
+
+void checkMappedPlaneBounds()
+{
+    const auto decorator = makeWatermarkFrameDecorator(enabledPolicy());
+    const auto valid = makeFrame();
+    constexpr std::size_t stride = kWidth * 4U;
+    constexpr std::size_t bytes = stride * kHeight;
+    auto invalid = valid;
+    hyremote::RemoteFrame decorated;
+    QString error;
+    invalid.storage = std::make_shared<MappedPlaneStorage>(valid.storage, stride, bytes - 1);
+    check(!decorator(invalid, decorated, error) && !error.isEmpty() && !decorated.storage,
+          QStringLiteral("truncated mapped external plane is rejected before reading rows"));
+    invalid.storage = std::make_shared<MappedPlaneStorage>(
+        valid.storage, std::numeric_limits<std::size_t>::max(), bytes);
+    check(!decorator(invalid, decorated, error) && !decorated.storage,
+          QStringLiteral("unrepresentable mapped stride is refused"));
+    invalid = valid;
+    invalid.geometry.size.width = std::numeric_limits<std::uint32_t>::max();
+    check(!decorator(invalid, decorated, error) && !decorated.storage,
+          QStringLiteral("unrepresentable image width is refused"));
+    invalid = valid;
+    invalid.geometry.size.height = 0;
+    check(!decorator(invalid, decorated, error) && !decorated.storage,
+          QStringLiteral("zero-height mapped plane is refused"));
+    check(decorator(valid, decorated, error) && decorated.storage && error.isEmpty(),
+          QStringLiteral("normal watermark composition recovers after invalid mappings"));
+}
+
 void checkTextThatCannotFitIsRefused()
 {
     auto policy = enabledPolicy();
@@ -371,6 +430,7 @@ int main(int argc, char **argv)
     checkReuseInvalidatesOnGeometryAndFailsClosed();
     checkReuseCacheDoesNotPinFrameMemory();
     checkUnusableFrameIsRefused();
+    checkMappedPlaneBounds();
     checkTextThatCannotFitIsRefused();
 
     QTextStream out(stdout);
