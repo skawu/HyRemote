@@ -39,7 +39,7 @@ struct CompositeRoutedPoint
 class CompositeTarget : public QObject, public ::HyRemote::detail::TargetComponentProvider
 {
 public:
-    enum class SurfaceLoss { Hidden, IdentityChanged };
+    enum class SurfaceLoss { Hidden, IdentityChanged, LayoutChanged };
     using SurfaceUnavailableHandler = std::function<void(SurfaceId, SurfaceLoss)>;
 
     explicit CompositeTarget(QObject *parent = nullptr);

@@ -1165,6 +1165,7 @@ private:
         s.pixelHeight = 0;
     }
 
+    template<bool InjectAllocationFailure = false>
     static void onInvalidated(const std::shared_ptr<State> &s, bool sceneGraph = true,
                               const char *reason = nullptr)
     {
@@ -1173,7 +1174,9 @@ private:
             return;
         // If Qt has already destroyed the GL context, its objects are
         // reclaimed by context destruction. Do not touch an invalid context.
-        std::vector<hyremote::CaptureRequest> revoked;
+        std::vector<hyremote::CaptureRequest> revokedQueued;
+        std::vector<hyremote::CaptureRequest> revokedInFlight;
+        std::vector<hyremote::CaptureRequest> revokedConverting;
         std::uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> guard(s->mutex);
@@ -1183,13 +1186,11 @@ private:
                 // A Scene Graph rebuild is a hard source-pixel epoch
                 // boundary. Do not carry an already queued/mapped request
                 // into a newly created GL context or wait 750ms to retire it.
-                revoked.swap(s->queued);
-                revoked.insert(revoked.end(),
-                               s->inFlight.begin(), s->inFlight.end());
-                s->inFlight.clear();
-                revoked.insert(revoked.end(),
-                               s->converting.begin(), s->converting.end());
-                s->converting.clear();
+                // Transfer existing storage without allocating before the
+                // worker/resource retirement below.
+                revokedQueued.swap(s->queued);
+                revokedInFlight.swap(s->inFlight);
+                revokedConverting.swap(s->converting);
             }
             // The worker's finished connection is installed before it starts.
             // Retire its GL resources even if this window never renders again.
@@ -1217,26 +1218,49 @@ private:
                 s->connected = false;
             }
         }
-        if (!revoked.empty())
-            reportUnavailable(s, generation, std::move(revoked),
-                              reason ? reason
-                              : (sceneGraph
-                                     ? "Qt GL Scene Graph surface invalidated"
-                                     : "Qt GL render target is not qualified for direct readback"));
+        const char *failureReason = reason ? reason
+            : (sceneGraph ? "Qt GL Scene Graph surface invalidated"
+                          : "Qt GL render target is not qualified for direct readback");
+        reportRevokedBatches<InjectAllocationFailure>(
+            s, generation, failureReason, revokedQueued, revokedInFlight, revokedConverting);
     }
 
+    template<bool InjectAllocationFailure = false, typename... Batches>
+    static void reportRevokedBatches(const std::shared_ptr<State> &s,
+                                     std::uint64_t generation,
+                                     const char *reason,
+                                     Batches &...batches)
+    {
+        bool notifyEvent = true;
+        // Keep the existing queue storage. Merging would allocate after the
+        // first queue was detached and could lose accepted request IDs.
+        for (auto *batch : {&batches...}) {
+            if (batch->empty())
+                continue;
+            reportUnavailable<InjectAllocationFailure>(
+                s, generation, std::move(*batch), reason, notifyEvent);
+            notifyEvent = false;
+        }
+    }
+
+    template<bool InjectAllocationFailure = false>
     static void reportUnavailable(const std::shared_ptr<State> &s,
                                   std::uint64_t generation,
                                   std::vector<hyremote::CaptureRequest> requests,
-                                  const char *reason)
+                                  const char *reason, bool notifyEvent = true)
     {
         std::shared_ptr<DeliveryBatch> batch;
-        try { batch = std::make_shared<DeliveryBatch>(std::move(requests)); }
-        catch (...) {
+        try {
+            // Test instantiation executes the actual allocation-exception
+            // recovery path; the production instantiation has no injection branch.
+            if constexpr (InjectAllocationFailure)
+                throw std::bad_alloc{};
+            batch = std::make_shared<DeliveryBatch>(std::move(requests));
+        } catch (...) {
             finishUndispatched(s, generation, requests);
             return;
         }
-        if (!postToDispatcher(s, [s, generation, batch, reason] {
+        if (!postToDispatcher(s, [s, generation, batch, reason, notifyEvent] {
             std::shared_ptr<const hyremote::FrameReadyHandler> callback;
             std::shared_ptr<const hyremote::CaptureEventHandler> eventCallback;
             CallbackDrain drain{s};
@@ -1250,7 +1274,7 @@ private:
                 ++s->callbacksInFlight;
                 drain.admitted = true;
             }
-            if (eventCallback && *eventCallback) {
+            if (notifyEvent && eventCallback && *eventCallback) {
                 try {
                     hyremote::CaptureEvent e;
                     e.code = hyremote::CaptureEventCode::TemporarilyUnavailable;
@@ -1464,6 +1488,7 @@ private:
             [s, identity, generation] {
                 std::unique_ptr<GlRetireWorker> finished;
                 std::vector<hyremote::CaptureRequest> revoked;
+                std::vector<hyremote::CaptureRequest> converting;
                 {
                     std::lock_guard<std::mutex> lock(s->mutex);
                     if (!s->active || s->generation != generation || s->retireWorker.get() != identity)
@@ -1472,8 +1497,7 @@ private:
                         s->workerFailed = true;
                         revoked.swap(s->queued);
                     }
-                    revoked.insert(revoked.end(), s->converting.begin(), s->converting.end());
-                    s->converting.clear();
+                    converting.swap(s->converting);
                     s->cpuConversionPending = false;
                     finished = std::move(s->retireWorker);
                     s->workerRenderContext.clear();
@@ -1483,9 +1507,8 @@ private:
                 finished->wait(); // already finished, on the GUI thread only
                 finished.reset();
                 ++g_quickGlPboWorkersRetired;
-                if (!revoked.empty())
-                    reportUnavailable(s, generation, std::move(revoked),
-                                      "Qt GL worker generation retired");
+                reportRevokedBatches(s, generation, "Qt GL worker generation retired",
+                                     revoked, converting);
                 requestFallbackRenderIfNoNormalFrame(s, s->window, generation);
             }, Qt::QueuedConnection);
         identity->moveToThread(s->dispatcher->thread());
@@ -1620,6 +1643,7 @@ private:
             return;
         if (entryAdmission.verdict != QuickCaptureVerdict::Admitted) {
             std::vector<hyremote::CaptureRequest> unsupported;
+            std::vector<hyremote::CaptureRequest> inFlight;
             std::uint64_t generation = 0;
             {
                 std::lock_guard<std::mutex> guard(s->mutex);
@@ -1627,9 +1651,7 @@ private:
                     return;
                 generation = s->generation;
                 unsupported.swap(s->queued);
-                unsupported.insert(unsupported.end(),
-                                   s->inFlight.begin(), s->inFlight.end());
-                s->inFlight.clear();
+                inFlight.swap(s->inFlight);
                 // No GL resource operations are safe without the qualified
                 // context. Retire stale PBO/fence objects ONLY when the
                 // next valid GL context enters this render callback.
@@ -1640,9 +1662,8 @@ private:
                     s->retireWorker->requestStop();
                 }
             }
-            if (!unsupported.empty())
-                reportUnavailable(s, generation, std::move(unsupported),
-                                  glReasonText(entryAdmission.reason));
+            reportRevokedBatches(s, generation, glReasonText(entryAdmission.reason),
+                                 unsupported, inFlight);
             return;
         }
         auto *gl = ctx->extraFunctions();
@@ -1686,6 +1707,8 @@ private:
             return;
         if (workerAdmission == WorkerAdmission::Unavailable) {
             std::vector<hyremote::CaptureRequest> unsupported;
+            std::vector<hyremote::CaptureRequest> inFlight;
+            std::vector<hyremote::CaptureRequest> converting;
             std::uint64_t generation = 0;
             {
                 std::lock_guard<std::mutex> guard(s->mutex);
@@ -1693,18 +1716,13 @@ private:
                     return;
                 generation = s->generation;
                 unsupported.swap(s->queued);
-                unsupported.insert(unsupported.end(),
-                                   s->inFlight.begin(), s->inFlight.end());
-                unsupported.insert(unsupported.end(),
-                                   s->converting.begin(), s->converting.end());
-                s->inFlight.clear();
-                s->converting.clear();
+                inFlight.swap(s->inFlight);
+                converting.swap(s->converting);
                 s->gpuPending = false;
                 s->cpuConversionPending = false;
             }
-            if (!unsupported.empty())
-                reportUnavailable(s, generation, std::move(unsupported),
-                                  "Qt shared OpenGL retire context unavailable");
+            reportRevokedBatches(s, generation, "Qt shared OpenGL retire context unavailable",
+                                 unsupported, inFlight, converting);
             return;
         }
         std::vector<hyremote::CaptureRequest> failed;
@@ -1932,8 +1950,41 @@ public:
             });
         reportUnavailable(rejected, 1, {{103, now}}, "dispatch refused");
         reportFrame(rejected, 1, 0, {{104, now}}, {}, 1, 1, 1.0f, now);
-        return first && second
-            && rejectedIds == std::vector<hyremote::CaptureRequestId>{103, 104}
+        // Invalidating three simultaneous queue stages must retire each ID
+        // once, without requiring a concatenated request allocation.
+        rejected->queued.push_back({105, now});
+        rejected->inFlight.push_back({106, now});
+        rejected->converting.push_back({107, now});
+        onInvalidated(rejected, false);
+        const bool dispatchRetired = rejectedIds
+            == std::vector<hyremote::CaptureRequestId>{103, 104, 105, 106, 107}
+            && rejected->queued.empty() && rejected->inFlight.empty()
+            && rejected->converting.empty() && rejected->callbacksInFlight == 0;
+
+        // A real C++ allocation exception at the DeliveryBatch creation point
+        // must not lose any of the three detached batches, even with a live
+        // dispatcher. Then exercise the ordinary valid-frame path again.
+        rejected->dispatcher = &dispatcher;
+        rejected->queued.push_back({108, now});
+        rejected->inFlight.push_back({109, now});
+        rejected->converting.push_back({110, now});
+        rejected->gpuPending = true;
+        onInvalidated<true>(rejected, false);
+        const bool allocationRetired = rejectedIds
+            == std::vector<hyremote::CaptureRequestId>{103, 104, 105, 106, 107, 108, 109, 110}
+            && rejected->queued.empty() && rejected->inFlight.empty()
+            && rejected->converting.empty() && !rejected->gpuPending
+            && rejected->callbacksInFlight == 0;
+        bool recovered = false;
+        rejected->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                recovered = frame.requestId == hyremote::CaptureRequestId{111}
+                    && frame.storage != nullptr;
+            });
+        reportFrame(rejected, 1, rejected->contextEpoch, {{111, now}},
+                    hyremote::CpuFrameStorage::createSinglePlane(4, 1), 1, 1, 1.0f, now);
+        QCoreApplication::processEvents();
+        return first && second && dispatchRetired && allocationRetired && recovered
             && rejected->callbacksInFlight == 0;
     }
 
