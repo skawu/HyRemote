@@ -192,6 +192,16 @@ int main(int argc, char **argv)
 #else
     QQuickWindow::setSceneGraphBackend(QSGRendererInterface::OpenGL);
 #endif
+    // The ordinary R4 source run already builds the native provider with
+    // its opt-in flags. Exercise its shared fault regression here too, so
+    // a default-off product CTest cannot silently omit R23 coverage.
+    if (!resizeScenario && !rebuildScenario && !destroyWindowScenario
+        && !quitActiveScenario && !quitConcurrentScenario && !stopRetryLiveScenario) {
+        const bool ok = HyRemote::detail::runQuickGlPboBatchOwnershipRegression();
+        std::cout << "R4_GL_BATCH_ALLOCATION_AND_DISPATCH=" << (ok ? "PASS" : "FAIL") << '\n';
+        if (!ok)
+            return 34;
+    }
 #endif
     if (destroyWindowScenario || quitActiveScenario || quitConcurrentScenario
         || stopRetryLiveScenario) {

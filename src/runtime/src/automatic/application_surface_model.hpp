@@ -33,11 +33,12 @@ struct RoutedPoint
 class ApplicationSurfaceModel
 {
 public:
-    void upsert(SurfaceId id, const QRect &globalGeometry, bool visible);
+    // Return true when the visible layout changed (not an identical refresh).
+    bool upsert(SurfaceId id, const QRect &globalGeometry, bool visible);
     void remove(SurfaceId id);
-    void setVisible(SurfaceId id, bool visible);
-    void setGeometry(SurfaceId id, const QRect &globalGeometry);
-    void raise(SurfaceId id);
+    bool setVisible(SurfaceId id, bool visible);
+    bool setGeometry(SurfaceId id, const QRect &globalGeometry);
+    bool raise(SurfaceId id);
 
     bool contains(SurfaceId id) const;
     bool empty() const noexcept { return m_surfaces.isEmpty(); }
