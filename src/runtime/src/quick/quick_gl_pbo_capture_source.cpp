@@ -1173,7 +1173,9 @@ private:
             return;
         // If Qt has already destroyed the GL context, its objects are
         // reclaimed by context destruction. Do not touch an invalid context.
-        std::vector<hyremote::CaptureRequest> revoked;
+        std::vector<hyremote::CaptureRequest> revokedQueued;
+        std::vector<hyremote::CaptureRequest> revokedInFlight;
+        std::vector<hyremote::CaptureRequest> revokedConverting;
         std::uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> guard(s->mutex);
@@ -1183,13 +1185,11 @@ private:
                 // A Scene Graph rebuild is a hard source-pixel epoch
                 // boundary. Do not carry an already queued/mapped request
                 // into a newly created GL context or wait 750ms to retire it.
-                revoked.swap(s->queued);
-                revoked.insert(revoked.end(),
-                               s->inFlight.begin(), s->inFlight.end());
-                s->inFlight.clear();
-                revoked.insert(revoked.end(),
-                               s->converting.begin(), s->converting.end());
-                s->converting.clear();
+                // Transfer existing storage without allocating before the
+                // worker/resource retirement below.
+                revokedQueued.swap(s->queued);
+                revokedInFlight.swap(s->inFlight);
+                revokedConverting.swap(s->converting);
             }
             // The worker's finished connection is installed before it starts.
             // Retire its GL resources even if this window never renders again.
@@ -1213,18 +1213,23 @@ private:
                 s->connected = false;
             }
         }
-        if (!revoked.empty())
-            reportUnavailable(s, generation, std::move(revoked),
-                              reason ? reason
-                              : (sceneGraph
-                                     ? "Qt GL Scene Graph surface invalidated"
-                                     : "Qt GL render target is not qualified for direct readback"));
+        const char *failureReason = reason ? reason
+            : (sceneGraph ? "Qt GL Scene Graph surface invalidated"
+                          : "Qt GL render target is not qualified for direct readback");
+        bool notifyEvent = true;
+        // Preserve one provider failure episode across all revoked request IDs.
+        for (auto *batch : {&revokedQueued, &revokedInFlight, &revokedConverting}) {
+            if (batch->empty())
+                continue;
+            reportUnavailable(s, generation, std::move(*batch), failureReason, notifyEvent);
+            notifyEvent = false;
+        }
     }
 
     static void reportUnavailable(const std::shared_ptr<State> &s,
                                   std::uint64_t generation,
                                   std::vector<hyremote::CaptureRequest> requests,
-                                  const char *reason)
+                                  const char *reason, bool notifyEvent = true)
     {
         std::shared_ptr<DeliveryBatch> batch;
         try { batch = std::make_shared<DeliveryBatch>(std::move(requests)); }
@@ -1232,7 +1237,7 @@ private:
             finishUndispatched(s, generation, requests);
             return;
         }
-        if (!postToDispatcher(s, [s, generation, batch, reason] {
+        if (!postToDispatcher(s, [s, generation, batch, reason, notifyEvent] {
             std::shared_ptr<const hyremote::FrameReadyHandler> callback;
             std::shared_ptr<const hyremote::CaptureEventHandler> eventCallback;
             CallbackDrain drain{s};
@@ -1246,7 +1251,7 @@ private:
                 ++s->callbacksInFlight;
                 drain.admitted = true;
             }
-            if (eventCallback && *eventCallback) {
+            if (notifyEvent && eventCallback && *eventCallback) {
                 try {
                     hyremote::CaptureEvent e;
                     e.code = hyremote::CaptureEventCode::TemporarilyUnavailable;
@@ -1928,9 +1933,16 @@ public:
             });
         reportUnavailable(rejected, 1, {{103, now}}, "dispatch refused");
         reportFrame(rejected, 1, 0, {{104, now}}, {}, 1, 1, 1.0f, now);
+        // Invalidating three simultaneous queue stages must retire each ID
+        // once, without requiring a concatenated request allocation.
+        rejected->queued.push_back({105, now});
+        rejected->inFlight.push_back({106, now});
+        rejected->converting.push_back({107, now});
+        onInvalidated(rejected, false);
         return first && second
-            && rejectedIds == std::vector<hyremote::CaptureRequestId>{103, 104}
-            && rejected->callbacksInFlight == 0;
+            && rejectedIds == std::vector<hyremote::CaptureRequestId>{103, 104, 105, 106, 107}
+            && rejected->queued.empty() && rejected->inFlight.empty()
+            && rejected->converting.empty() && rejected->callbacksInFlight == 0;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()
