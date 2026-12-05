@@ -159,6 +159,7 @@ private:
     bool m_inFlight = false;
 };
 
+template<bool InjectAllocationFailure = false>
 inline std::shared_ptr<const hyremote::FrameStorage> adoptReadbackFrameStorage(
     std::shared_ptr<std::byte> source,
     std::size_t sourceBytes,
@@ -199,6 +200,8 @@ inline std::shared_ptr<const hyremote::FrameStorage> adoptReadbackFrameStorage(
                 }
             }
         }
+        if constexpr (InjectAllocationFailure)
+            throw std::bad_alloc{};
         return std::make_shared<AdoptedReadbackFrameStorage>(
             std::move(source), sourceBytes, sourceStride);
     } catch (...) {
