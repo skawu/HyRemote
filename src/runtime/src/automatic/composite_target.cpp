@@ -136,8 +136,8 @@ public:
                 child = std::move(it->second);
                 m_state->children.erase(it);
             }
-            if (child && child->capture)
-                child->capture->stop();
+            if (child)
+                child->stop();
         }
         {
             std::lock_guard<std::mutex> lock(m_state->mutex);
@@ -250,8 +250,8 @@ public:
             if (!selected)
                 break;
             previous = selected;
-            if (child && child->capture)
-                child->capture->releaseIdleResources();
+            if (child)
+                child->releaseIdleResources();
         }
     }
 
@@ -261,6 +261,31 @@ private:
         QPointer<QObject> target;
         std::unique_ptr<hyremote::CaptureSource> capture;
         bool ownerRetired = false; // guarded by State::mutex
+
+        // Serialize the idle hook with retirement of this particular adapter.
+        // The idle path never waits for backend stop/worker join: stop marks
+        // retirement before releasing the lock and only then calls the provider.
+        std::mutex resourceMutex;
+        bool retiring = false;
+
+        void releaseIdleResources() noexcept
+        {
+            std::lock_guard<std::mutex> lock(resourceMutex);
+            if (!retiring && capture)
+                capture->releaseIdleResources();
+        }
+
+        void stop() noexcept
+        {
+            {
+                std::lock_guard<std::mutex> lock(resourceMutex);
+                if (retiring)
+                    return;
+                retiring = true;
+            }
+            if (capture)
+                capture->stop();
+        }
     };
 
     struct PendingRequest
@@ -741,10 +766,10 @@ private:
                 state->children[id] = runtime;
             }
         }
-        if (previous && previous != runtime && previous->capture)
-            previous->capture->stop();
+        if (previous && previous != runtime)
+            previous->stop();
         if (previous == runtime) {
-            runtime->capture->stop();
+            runtime->stop();
             return {};
         }
         return runtime;
@@ -815,8 +840,8 @@ private:
         }
 
         for (const auto &stale : staleChildren) {
-            if (stale && stale->capture)
-                stale->capture->stop();
+            if (stale)
+                stale->stop();
         }
 
         for (const auto &candidate : candidates) {
