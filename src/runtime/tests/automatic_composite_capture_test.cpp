@@ -20,14 +20,40 @@
 
 namespace {
 
+// Trigger a real model mutation after tryFinalize has detached the request,
+// but before the compositor publishes the mapped pixels.
+class MapReadHookStorage final : public hyremote::FrameStorage
+{
+public:
+    MapReadHookStorage(std::shared_ptr<const hyremote::FrameStorage> storage,
+                       std::function<void()> hook)
+        : m_storage(std::move(storage)), m_hook(std::move(hook)) {}
+    hyremote::StorageKind kind() const noexcept override { return m_storage->kind(); }
+    std::size_t planeCount() const noexcept override { return m_storage->planeCount(); }
+    std::optional<hyremote::PlaneView> mapRead(std::size_t plane) const override
+    {
+        if (auto hook = std::exchange(m_hook, {}))
+            hook();
+        return m_storage->mapRead(plane);
+    }
+    std::string_view externalDomain() const noexcept override { return m_storage->externalDomain(); }
+    std::shared_ptr<const hyremote::StorageExtension> extension(std::string_view id) const override
+    { return m_storage->extension(id); }
+private:
+    std::shared_ptr<const hyremote::FrameStorage> m_storage;
+    mutable std::function<void()> m_hook;
+};
+
 class SolidCapture final : public hyremote::CaptureSource
 {
 public:
     explicit SolidCapture(QRgb color, int pixelWidth = 2, int pixelHeight = 2, float dpr = 1.0F,
                           std::shared_ptr<const hyremote::FrameStorage> *observedStorage = nullptr,
-                          std::shared_ptr<std::atomic<int>> releaseCounter = nullptr)
+                          std::shared_ptr<std::atomic<int>> releaseCounter = nullptr,
+                          std::function<void()> *mapHook = nullptr)
         : m_color(color), m_pixelWidth(pixelWidth), m_pixelHeight(pixelHeight), m_dpr(dpr),
-          m_observedStorage(observedStorage), m_releaseCounter(std::move(releaseCounter))
+          m_observedStorage(observedStorage), m_releaseCounter(std::move(releaseCounter)),
+          m_mapHook(mapHook)
     {
     }
 
@@ -88,6 +114,9 @@ public:
         frame.geometry.planeCount = 1;
         frame.geometry.devicePixelRatio = m_dpr;
         frame.storage = std::move(storage);
+        if (m_mapHook && *m_mapHook)
+            frame.storage = std::make_shared<MapReadHookStorage>(frame.storage,
+                                                                std::exchange(*m_mapHook, {}));
         frame.timing.ptsSource = hyremote::PtsSource::Completion;
         frame.timing.requestTime = request.requestTime;
         frame.timing.completionTime = hyremote::Clock::now();
@@ -106,6 +135,7 @@ private:
     float m_dpr;
     std::shared_ptr<const hyremote::FrameStorage> *m_observedStorage = nullptr;
     std::shared_ptr<std::atomic<int>> m_releaseCounter;
+    std::function<void()> *m_mapHook = nullptr;
     hyremote::FrameReadyHandler m_onFrame;
 };
 
@@ -400,16 +430,18 @@ int main(int argc, char **argv)
     // clearing or drawing a second full-size picture. Verify semi-transparent
     // premultiplied samples, negative-origin canvas and per-request metadata.
     QObject singleTarget;
+    QObject replacementSingleTarget;
+    std::function<void()> mapHook;
     CompositeTarget single;
     single.upsertSurface(3, &singleTarget, QRect(-7, 3, 3, 2), true);
     std::shared_ptr<const hyremote::FrameStorage> childStorage;
     const HyRemote::detail::BuiltinTargetResolver singleResolver =
         [&](QObject *target, bool input) {
             HyRemote::detail::TargetComponents result;
-            if (!input && target == &singleTarget) {
+            if (!input && (target == &singleTarget || target == &replacementSingleTarget)) {
                 result.supported = true;
                 result.capture = std::make_unique<SolidCapture>(
-                    qRgba(64, 32, 16, 128), 3, 2, 1.0F, &childStorage);
+                    qRgba(64, 32, 16, 128), 3, 2, 1.0F, &childStorage, nullptr, &mapHook);
             }
             return result;
         };
@@ -486,6 +518,29 @@ int main(int argc, char **argv)
         singleComponents.capture->stop();
         return 6;
     }
+    // Inject loss after extraction: both hide and same-ID replacement must
+    // drop already-detached pixels while retiring the exact request once.
+    mapHook = [&] { single.setSurfaceVisible(3, false); };
+    if (!check(singleComponents.capture->requestFrame({46, hyremote::Clock::now()})
+                   && waitForFrame(singleFrames, 4)
+                   && singleFrames.size() == 4 && !singleFrames.back().storage
+                   && singleFrames.back().requestId == hyremote::CaptureRequestId{46},
+               "hide during detached frame mapping returns empty terminal"))
+        return 6;
+    single.setSurfaceVisible(3, true);
+    mapHook = [&] { single.upsertSurface(3, &replacementSingleTarget, QRect(-7, 3, 3, 2), true); };
+    if (!check(singleComponents.capture->requestFrame({47, hyremote::Clock::now()})
+                   && waitForFrame(singleFrames, 5)
+                   && singleFrames.size() == 5 && !singleFrames.back().storage
+                   && singleFrames.back().requestId == hyremote::CaptureRequestId{47},
+               "replacement during detached frame mapping returns empty terminal"))
+        return 6;
+    if (!check(singleComponents.capture->requestFrame({48, hyremote::Clock::now()})
+                   && waitForFrame(singleFrames, 6)
+                   && singleFrames.size() == 6 && singleFrames.back().storage
+                   && singleFrames.back().requestId == hyremote::CaptureRequestId{48},
+               "new surface identity captures normally after invalidation"))
+        return 6;
     singleComponents.capture->stop();
 
     // A single 2x-DPR child needs scaling into the logical canvas. It must
