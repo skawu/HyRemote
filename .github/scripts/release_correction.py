@@ -62,11 +62,11 @@ def validate(*, git, version, notes_name, base_notes, head_notes, head_cmake, de
             git=git, version=version, notes_name=notes_name,
             base_notes=base_notes, head_notes=head_notes, head_cmake=head_cmake,
             head_ref=head_ref, base_ref=base_ref, governance_ref=develop_ref)
-    if version == "0.3.5.2" and head_ref == "feature/95-release-preparation":
+    if version == "0.3.5.2" and head_ref in ("feature/95-release-preparation", V0352_SETTLE_HEAD_REF):
         return validate_v0352_review_notes(
             git=git, base_ref=base_ref, notes_name=notes_name,
             base_notes=base_notes, head_notes=head_notes, head_cmake=head_cmake,
-            governance_ref=develop_ref)
+            governance_ref=develop_ref, head_ref=head_ref)
     if not base_notes.startswith(CANDIDATE_MARKER) or head_notes != base_notes:
         raise SystemExit(
             "candidate correction must keep the pending bilingual notes unchanged; "
@@ -717,17 +717,36 @@ V0352_REVIEW_DOCS = {
 }
 V0352_REVIEW_GATE = ".github/scripts/release_correction.py"
 
+# #1105/#567: exact maintenance adaptation of #1189. Source 76b236c0,
+# direct parent 7d8c0591; no unrelated develop product changes or note finalization.
+V0352_SETTLE_BASE = "7d8c0591f02b7f6158a4e006b6d15b8c0da6fe76"
+V0352_SETTLE_HEAD_REF = "feature/567-release-preparation"
+V0352_SETTLE_FILES = {
+    "src/runtime/src/transport/rfb_delivery_state.hpp": "8cd97286a7024ece980c3c085976ce445ab07f41",
+    "src/runtime/src/transport/rfb_transport.cpp": "36877529bf6d76834ab9cd80a160577a3e4c2e42",
+    "src/runtime/tests/test_rfb_wire_robustness.cpp": "eec51cb5437d2025501d38678e7e4e5f9ff2258c",
+}
+
 
 def validate_v0352_review_notes(*, git, base_ref, notes_name, base_notes,
-                                head_notes, head_cmake, governance_ref):
+                                head_notes, head_cmake, governance_ref,
+                                head_ref="feature/95-release-preparation"):
+    if head_ref == "feature/95-release-preparation":
+        expected_base, expected_files = V0352_REVIEW_BASE, V0352_REVIEW_DOCS
+    elif head_ref == V0352_SETTLE_HEAD_REF:
+        expected_base, expected_files = V0352_SETTLE_BASE, V0352_SETTLE_FILES
+        if head_notes != base_notes:
+            raise SystemExit("V0352 settle correction denied: pending notes changed")
+    else:
+        raise SystemExit("V0352 correction denied: unapproved preparation branch")
     if base_ref != "release/v0.3.5.2" or notes_name != "docs/releases/v0.3.5.2.md":
         raise SystemExit("V0352 review notes denied: branch/version")
     try:
         pr = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))["pull_request"]
         base_sha, head_sha = pr["base"]["sha"], pr["head"]["sha"]
         if (pr["base"]["ref"] != base_ref
-                or pr["head"]["ref"] != "feature/95-release-preparation"
-                or base_sha != V0352_REVIEW_BASE
+                or pr["head"]["ref"] != head_ref
+                or base_sha != expected_base
                 or not re.fullmatch(r"[0-9a-f]{40}", head_sha)):
             raise ValueError("identity")
     except (OSError, KeyError, TypeError, ValueError) as exc:
@@ -747,18 +766,19 @@ def validate_v0352_review_notes(*, git, base_ref, notes_name, base_notes,
             or head_cmake != git("show", base_sha + ":CMakeLists.txt")):
         raise SystemExit("V0352 review notes denied: pending notes/version")
     surface = set(git("diff", "--no-renames", "--name-only", base_sha, candidate).decode().splitlines())
-    if surface != set(V0352_REVIEW_DOCS) | {V0352_REVIEW_GATE}:
+    if surface != set(expected_files) | {V0352_REVIEW_GATE}:
         raise SystemExit("V0352 review notes denied: changed-file scope")
-    for path, blob in V0352_REVIEW_DOCS.items():
+    for path, blob in expected_files.items():
         if _git_tree_entry_or_none(git, candidate, path) != ("100644", "blob", blob):
-            raise SystemExit("V0352 review notes denied: reviewed document " + path)
+            raise SystemExit("V0352 correction denied: reviewed file " + path)
     gate = _git_tree_entry_or_none(git, governance_ref, V0352_REVIEW_GATE)
     if (gate is None or gate[:2] != ("100644", "blob")
             or _git_tree_entry_or_none(git, candidate, V0352_REVIEW_GATE) != gate):
         raise SystemExit("V0352 review notes denied: unreviewed gate")
     if git("diff", "--no-renames", "--name-only", candidate, "HEAD").strip():
         raise SystemExit("V0352 review notes denied: merge tree differs from candidate")
-    return "v0352-exact-review-notes"
+    return ("v0352-exact-review-notes" if head_ref == "feature/95-release-preparation"
+            else "v0352-exact-settle-correction")
 
 
 def validate_v0352_maintenance_update_from_legacy_workflow(
@@ -1565,12 +1585,17 @@ def _test_v0352_maintenance_update_workflow_binding() -> tuple[int, int]:
             failures += 1
     return failures, tested
 
-def _test_v0352_review_notes():
+def _test_v0352_review_notes(settle=False):
+    base = V0352_SETTLE_BASE if settle else V0352_REVIEW_BASE
+    files = V0352_SETTLE_FILES if settle else V0352_REVIEW_DOCS
+    branch = V0352_SETTLE_HEAD_REF if settle else "feature/95-release-preparation"
     # Exercise the existing legacy workflow's synthetic merge checkout.
     head = "a" * 40
     failures = 0
     faults = (None, "event", "base", "parents", "tag", "rollback", "notes",
               "cmake", "extra", "doc", "mode", "gate", "merge")
+    if settle:
+        faults += ("notes-drift",)
     old_event = os.environ.get("GITHUB_EVENT_PATH")
     try:
         with tempfile.TemporaryDirectory() as directory:
@@ -1578,26 +1603,26 @@ def _test_v0352_review_notes():
             os.environ["GITHUB_EVENT_PATH"] = str(event)
             for fault in faults:
                 event.write_text(json.dumps({"pull_request": {
-                    "base": {"ref": "release/v0.3.5.2", "sha": V0352_REVIEW_BASE},
+                    "base": {"ref": "release/v0.3.5.2", "sha": base},
                     "head": {"ref": "wrong" if fault == "event" else
-                             "feature/95-release-preparation", "sha": head},
+                             branch, "sha": head},
                 }}), encoding="utf-8")
 
                 def git(*args):
                     if args == ("rev-parse", "refs/remotes/origin/release/v0.3.5.2"):
-                        return ("0" * 40 if fault == "base" else V0352_REVIEW_BASE).encode()
+                        return ("0" * 40 if fault == "base" else base).encode()
                     if args == ("rev-list", "--parents", "-n", "1", "HEAD"):
-                        return f'{"b" * 40} {V0352_REVIEW_BASE} {head}'.encode()
+                        return f'{"b" * 40} {base} {head}'.encode()
                     if args == ("rev-list", "--parents", "-n", "1", head):
-                        return (f'{head} {V0352_REVIEW_BASE}' + (" extra" if fault == "parents" else "")).encode()
+                        return (f'{head} {base}' + (" extra" if fault == "parents" else "")).encode()
                     if args == ("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2"):
                         return b"tag" if fault == "tag" else b""
                     if args == ("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.1^{}"):
                         return b"" if fault == "rollback" else f"{V0352_UPDATE_TAG_SHA} refs/tags/v0.3.5.1^{{}}".encode()
-                    if args == ("show", V0352_REVIEW_BASE + ":CMakeLists.txt"):
+                    if args == ("show", base + ":CMakeLists.txt"):
                         return b"cmake"
-                    if args == ("diff", "--no-renames", "--name-only", V0352_REVIEW_BASE, head):
-                        paths = set(V0352_REVIEW_DOCS) | {V0352_REVIEW_GATE}
+                    if args == ("diff", "--no-renames", "--name-only", base, head):
+                        paths = set(files) | {V0352_REVIEW_GATE}
                         if fault == "extra":
                             paths.add("unexpected.cpp")
                         return "\n".join(sorted(paths)).encode()
@@ -1605,11 +1630,11 @@ def _test_v0352_review_notes():
                         return b"unexpected.cpp" if fault == "merge" else b""
                     if args[0] == "ls-tree":
                         ref, path = args[1:]
-                        blob = V0352_REVIEW_DOCS.get(path, "c" * 40)
-                        if (fault == "doc" and path in V0352_REVIEW_DOCS
+                        blob = files.get(path, "c" * 40)
+                        if (fault == "doc" and path in files
                                 or fault == "gate" and path == V0352_REVIEW_GATE and ref == head):
                             blob = "d" * 40
-                        mode = "100755" if fault == "mode" and path in V0352_REVIEW_DOCS else "100644"
+                        mode = "100755" if fault == "mode" and path in files else "100644"
                         return f"{mode} blob {blob}\t{path}\n".encode()
                     raise AssertionError(args)
 
@@ -1618,14 +1643,16 @@ def _test_v0352_review_notes():
                         git=git, base_ref="release/v0.3.5.2",
                         notes_name="docs/releases/v0.3.5.2.md",
                         base_notes=CANDIDATE_MARKER,
-                        head_notes="accepted" if fault == "notes" else CANDIDATE_MARKER,
+                        head_notes=("accepted" if fault == "notes" else
+                                    CANDIDATE_MARKER + "\nchanged" if fault == "notes-drift" else
+                                    CANDIDATE_MARKER),
                         head_cmake=b"changed" if fault == "cmake" else b"cmake",
-                        governance_ref=DEVELOP_REF)
+                        governance_ref=DEVELOP_REF, head_ref=branch)
                     accepted = True
                 except SystemExit:
                     accepted = False
                 if accepted != (fault is None):
-                    print(f"FAIL V0352 review notes {fault}")
+                    print(f"FAIL V0352 {branch} {fault}")
                     failures += 1
     finally:
         if old_event is None:
@@ -2123,6 +2150,10 @@ def self_test() -> int:
     review_failures, review_cases = _test_v0352_review_notes()
     failures += review_failures
     cases += review_cases
+
+    settle_failures, settle_cases = _test_v0352_review_notes(settle=True)
+    failures += settle_failures
+    cases += settle_cases
 
     if failures:
         print(f"release-correction self test: {failures} of {cases} case(s) failed")
