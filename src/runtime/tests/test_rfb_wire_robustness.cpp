@@ -3833,6 +3833,219 @@ hyremote::RemoteFrame makeTexturedPageFrame(std::uint32_t width,
     return frame;
 }
 
+void testOverlappingDamageUnionCoverage()
+{
+    using HyRemote::detail::RfbDamageRegion;
+    using HyRemote::detail::coalesceRfbDamageForPaint;
+    using HyRemote::detail::rfbDamageCoversPercent;
+
+    // The rectangle sum reaches exactly 25%, but overlap leaves the actual
+    // viewer-visible union below 25%; this must not trigger large-damage settle.
+    RfbDamageRegion overlapping;
+    overlapping.add({0, 0, 64, 32});
+    overlapping.add({40, 0, 64, 32});
+    CHECK(overlapping.size() == 2U);
+    constexpr std::uint64_t frameArea = 128U * 128U;
+    constexpr std::uint64_t summedArea = 2U * 64U * 32U;
+    CHECK(summedArea * 100U >= frameArea * 25U);
+    CHECK(!rfbDamageCoversPercent(overlapping, frameArea, 25U));
+    CHECK(rfbDamageCoversPercent(overlapping, frameArea, 20U));
+    CHECK(coalesceRfbDamageForPaint(overlapping, 128U, 128U).size() == 2U);
+
+    // A true overlapping large region still crosses the threshold.
+    RfbDamageRegion large;
+    large.add({0, 0, 64, 64});
+    large.add({32, 0, 64, 64});
+    CHECK(rfbDamageCoversPercent(large, frameArea, 25U));
+    CHECK(coalesceRfbDamageForPaint(large, 128U, 128U).size() == 1U);
+
+    // Disjoint regions retain the inexpensive exact sum path.
+    RfbDamageRegion disjoint;
+    disjoint.add({0, 0, 64, 32});
+    disjoint.add({0, 64, 64, 32});
+    CHECK(disjoint.size() == 2U);
+    CHECK(rfbDamageCoversPercent(disjoint, frameArea, 25U));
+
+    using HyRemote::detail::recordRfbLargeUpdateWrite;
+    using Clock = std::chrono::steady_clock;
+    const auto first = Clock::time_point{} + std::chrono::milliseconds(100);
+    Clock::time_point lastLarge{};
+    const bool belowThreshold = rfbDamageCoversPercent(overlapping, frameArea, 25U);
+    const bool meetsThreshold = rfbDamageCoversPercent(large, frameArea, 25U);
+    recordRfbLargeUpdateWrite(lastLarge, belowThreshold, false, first);
+    CHECK(lastLarge == Clock::time_point{});
+    recordRfbLargeUpdateWrite(lastLarge, meetsThreshold, false, first);
+    CHECK(lastLarge == first);
+    const auto next = first + std::chrono::milliseconds(1);
+    recordRfbLargeUpdateWrite(lastLarge, belowThreshold, false, next);
+    CHECK(lastLarge == first);
+    recordRfbLargeUpdateWrite(lastLarge, false, true, next);
+    CHECK(lastLarge == Clock::time_point{});
+    recordRfbLargeUpdateWrite(lastLarge, meetsThreshold, true, next);
+    CHECK(lastLarge == next);
+}
+
+void testLargeDamageSettleWindow()
+{
+    constexpr std::uint16_t width = 128;
+    constexpr std::uint16_t height = 128;
+    const QByteArray settleEnv = "HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS";
+    const QByteArray previousSettle = qgetenv(settleEnv.constData());
+    const bool hadSettle = qEnvironmentVariableIsSet(settleEnv.constData());
+    struct RestoreSettleEnv {
+        QByteArray name;
+        QByteArray previous;
+        bool had;
+        ~RestoreSettleEnv()
+        {
+            if (had)
+                qputenv(name.constData(), previous);
+            else
+                qunsetenv(name.constData());
+        }
+    } restoreSettle{settleEnv, previousSettle, hadSettle};
+    qputenv(settleEnv.constData(), "40");
+
+    const quint16 port = freePort();
+    CHECK(port != 0);
+    if (port == 0)
+        return;
+
+    Recorder recorder;
+    auto transport = startTransport(port, recorder, makeFrame(width, height, 0x101010U));
+    CHECK(transport != nullptr);
+    if (!transport)
+        return;
+
+    QTcpSocket viewer;
+    std::uint16_t actualWidth = 0;
+    std::uint16_t actualHeight = 0;
+    const bool connected = connectRawRfb(viewer, port, false, &actualWidth, &actualHeight);
+    CHECK(connected);
+    if (!connected) {
+        transport->stop();
+        return;
+    }
+    CHECK(actualWidth == width && actualHeight == height);
+    CHECK(sendSetEncodings(viewer, {-313, 0}));
+    CHECK(readExact(viewer, 1) == QByteArray(1, char(150)));
+
+    TestFramebuffer frame;
+    frame.resize(width, height);
+    std::vector<UpdateRect> rectangles;
+    CHECK(sendUpdateRequest(viewer, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(viewer, frame, rectangles));
+    CHECK(sendContinuousUpdates(viewer, true, 0, 0, width, height));
+
+    std::atomic<bool> producerDone{false};
+    std::thread producer([&] {
+        for (int index = 0; index < 8; ++index) {
+            transport->enqueueFrame(makeFrame(
+                width, height,
+                static_cast<std::uint32_t>(0x200000U + index * 0x010101U)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        producerDone = true;
+    });
+
+    int fbuCount = 0;
+    QElapsedTimer deadline;
+    deadline.start();
+    while ((!producerDone || viewer.bytesAvailable() > 0) && deadline.elapsed() < 3000) {
+        if (viewer.bytesAvailable() == 0
+            && !viewer.waitForReadyRead(producerDone ? 50 : 1000))
+            continue;
+        if (!readFramebufferUpdate(viewer, frame, rectangles))
+            break;
+        ++fbuCount;
+        if (fbuCount > 16)
+            break;
+    }
+    producer.join();
+    transport->stop();
+
+    CHECK(fbuCount >= 1);
+    // Eight full-frame changes arrive within ~40 ms. The bounded large-damage
+    // settle window must collapse at least one pair; an unthrottled path sends
+    // one FBU per frame.
+    CHECK(fbuCount < 8);
+
+    // A longer window makes the socket-drain regression independent of the
+    // burst test's short coalescing interval. Synchronize with the actual
+    // frame comparison and then with a negotiated Fence on the same socket.
+    qputenv(settleEnv.constData(), "200");
+    const quint16 fencePort = freePort();
+    CHECK(fencePort != 0);
+    if (!fencePort)
+        return;
+    std::atomic<int> compared{0};
+    Recorder fenceRecorder;
+    auto fenced = startTransport(fencePort, fenceRecorder,
+        makeFrame(width, height, 0x101010U), {}, {},
+        [&](bool) { compared.fetch_add(1); });
+    CHECK(fenced != nullptr);
+    if (!fenced)
+        return;
+    QTcpSocket socket;
+    CHECK(connectRawRfb(socket, fencePort, false, &actualWidth, &actualHeight));
+    CHECK(sendSetEncodings(socket, {-312, -313, -223, 0}));
+    CHECK(readFence(socket) == makeFence(0U));
+    CHECK(readExact(socket, 1) == QByteArray(1, char(150)));
+    TestFramebuffer shown;
+    shown.resize(width, height);
+    QElapsedTimer window;
+    const auto fence = [&] {
+        const QByteArray barrier("settle", 6);
+        return writeAll(socket, makeFence(0x80000000U, barrier))
+            && readFence(socket) == makeFence(0U, barrier);
+    };
+    const auto publish = [&](hyremote::RemoteFrame next) {
+        const int before = compared.load();
+        fenced->enqueueFrame(std::move(next));
+        QElapsedTimer wait;
+        wait.start();
+        while (compared.load() == before && wait.elapsed() < 1000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(compared.load() > before);
+    };
+    window.start();
+    CHECK(sendUpdateRequest(socket, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(sendContinuousUpdates(socket, true, 0, 0, width, height));
+    CHECK(fence()); // enable has reached the worker
+    publish(makeFrame(width, height, 0x304050U));
+    CHECK(fence()); // its response drains the socket while damage is pending
+    CHECK(window.elapsed() < 150);
+    CHECK(noFramebufferData(socket, 25));
+    // New damage during the same window is sent at expiry even if no more
+    // frames arrive; the actual decoded pixels must be the latest.
+    publish(makeFrame(width, height, 0x607080U));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(shown.get(4, 4) == 0x607080U);
+
+    // Start a fresh window, then prove an explicit refresh is not delayed.
+    window.restart();
+    CHECK(sendUpdateRequest(socket, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    publish(makeFrame(width, height, 0x90a0b0U));
+    CHECK(fence());
+    CHECK(window.elapsed() < 150);
+    CHECK(sendUpdateRequest(socket, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(window.elapsed() < 200);
+    CHECK(shown.get(4, 4) == 0x90a0b0U);
+
+    // A geometry change also has priority over the recent large write.
+    window.restart();
+    publish(makeFrame(96, 80, 0xc0d0e0U));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(window.elapsed() < 150);
+    CHECK(!rectangles.empty() && rectangles.front().encoding == -223);
+    CHECK(shown.get(4, 4) == 0xc0d0e0U);
+    socket.disconnectFromHost();
+    fenced->stop();
+}
+
 void testFullPageTransitionSingleWireRectangle()
 {
     constexpr std::uint16_t width = 512;
@@ -4205,6 +4418,8 @@ int main(int argc, char **argv)
     testPendingDamageCoalescesAtDelivery();
     testLargeDamageCoalescesForPaint();
     testFullPageTransitionSingleWireRectangle();
+    testOverlappingDamageUnionCoverage();
+    testLargeDamageSettleWindow();
     testStaticViewerCaptureDemandFeedback();
     testRfbFeedbackUsesActualServedPixels();
     testStaticViewerCaptureDemandFeedback();
