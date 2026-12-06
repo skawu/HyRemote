@@ -689,19 +689,8 @@ public:
             } else if (damage) {
                 client.delivery.accumulate(*damage);
             }
-            // #567: after a recent large ContinuousUpdates paint, hold the next
-            // large damage briefly so a page transition coalesces instead of
-            // becoming one narrow FBU per captured frame. Small/local updates
-            // and the first large frame remain immediate.
-            if (shouldDeferSettledUpdate(client, served->geometry.size.width,
-                                         served->geometry.size.height, geometryChanged)) {
-                client.settleDeferred = true;
-                if (m_settleTimer && !m_settleTimer->isActive())
-                    m_settleTimer->start(m_largeDamageSettleMs);
-                continue;
-            }
-            client.settleDeferred = false;
             // #567: encode the exact frame the damage was computed from.
+            // All send paths share the settle decision in trySendUpdate().
             trySendUpdate(client, &*served);
         }
         m_observedFrame = *served;
@@ -1866,27 +1855,32 @@ private:
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 
-    bool shouldDeferSettledUpdate(const ClientState &client, int width, int height,
-                                  bool geometryChanged) const
+    bool deferLargeContinuousUpdate(ClientState &client, bool largeDamage,
+                                    bool resized)
     {
-        if (m_largeDamageSettleMs <= 0 || geometryChanged
-            || !client.continuousEnabled
-            || client.lastLargeUpdateSentAt.time_since_epoch().count() == 0)
+        if (!largeDamage || resized || !client.continuousEnabled
+            || !client.continuousRequestArmed
+            || !client.delivery.hasOutstandingIncrementalRequest()
+            || client.lastLargeUpdateSentAt == std::chrono::steady_clock::time_point{})
             return false;
 
         const auto now = std::chrono::steady_clock::now();
-        if (now - client.lastLargeUpdateSentAt
-            >= std::chrono::milliseconds(m_largeDamageSettleMs))
+        const auto deadline = client.lastLargeUpdateSentAt
+            + std::chrono::milliseconds(m_largeDamageSettleMs);
+        if (now >= deadline)
             return false;
 
-        const auto frameArea = static_cast<std::uint64_t>(width)
-            * static_cast<std::uint64_t>(height);
-        if (frameArea == 0)
-            return false;
-        return rfbDamageCoversPercent(
-            client.delivery.pendingDamage().intersected(client.continuousRegion),
-            frameArea,
-            kLargeDamageSettlePercent);
+        // The shared timer is only a wakeup. Every automatic send (including
+        // socket drain and timer expiry) rechecks this viewer's own deadline.
+        // Keep the earliest scheduled wakeup; an early timer cannot send early.
+        client.settleDeferred = true;
+        if (m_settleTimer) {
+            const int remaining = static_cast<int>(
+                std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count());
+            if (!m_settleTimer->isActive() || m_settleTimer->remainingTime() > remaining)
+                m_settleTimer->start(remaining);
+        }
+        return true;
     }
 
     void flushSettledUpdates()
@@ -1965,6 +1959,12 @@ private:
         const bool largeDamage = m_largeDamageSettleMs > 0
             && rfbDamageCoversPercent(selected, static_cast<std::uint64_t>(width) * height,
                                       kLargeDamageSettlePercent);
+
+        // Only actual selected large ContinuousUpdates pixels are deferred.
+        // Explicit full refreshes and DesktopSize retain their priority.
+        if (deferLargeContinuousUpdate(client, largeDamage, resized))
+            return;
+        client.settleDeferred = false;
 
         // Keep the GUI/Core capture scheduler out of an already saturated
         // single-viewer encoding interval; the worker itself is non-reentrant.
