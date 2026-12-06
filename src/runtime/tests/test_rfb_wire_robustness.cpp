@@ -3865,6 +3865,24 @@ void testOverlappingDamageUnionCoverage()
     disjoint.add({0, 64, 64, 32});
     CHECK(disjoint.size() == 2U);
     CHECK(rfbDamageCoversPercent(disjoint, frameArea, 25U));
+
+    using HyRemote::detail::recordRfbLargeUpdateWrite;
+    using Clock = std::chrono::steady_clock;
+    const auto first = Clock::time_point{} + std::chrono::milliseconds(100);
+    Clock::time_point lastLarge{};
+    const bool belowThreshold = rfbDamageCoversPercent(overlapping, frameArea, 25U);
+    const bool meetsThreshold = rfbDamageCoversPercent(large, frameArea, 25U);
+    recordRfbLargeUpdateWrite(lastLarge, belowThreshold, false, first);
+    CHECK(lastLarge == Clock::time_point{});
+    recordRfbLargeUpdateWrite(lastLarge, meetsThreshold, false, first);
+    CHECK(lastLarge == first);
+    const auto next = first + std::chrono::milliseconds(1);
+    recordRfbLargeUpdateWrite(lastLarge, belowThreshold, false, next);
+    CHECK(lastLarge == first);
+    recordRfbLargeUpdateWrite(lastLarge, false, true, next);
+    CHECK(lastLarge == Clock::time_point{});
+    recordRfbLargeUpdateWrite(lastLarge, meetsThreshold, true, next);
+    CHECK(lastLarge == next);
 }
 
 void testLargeDamageSettleWindow()
