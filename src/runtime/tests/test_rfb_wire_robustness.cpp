@@ -3969,6 +3969,81 @@ void testLargeDamageSettleWindow()
     // settle window must collapse at least one pair; an unthrottled path sends
     // one FBU per frame.
     CHECK(fbuCount < 8);
+
+    // A longer window makes the socket-drain regression independent of the
+    // burst test's short coalescing interval. Synchronize with the actual
+    // frame comparison and then with a negotiated Fence on the same socket.
+    qputenv(settleEnv.constData(), "200");
+    const quint16 fencePort = freePort();
+    CHECK(fencePort != 0);
+    if (!fencePort)
+        return;
+    std::atomic<int> compared{0};
+    Recorder fenceRecorder;
+    auto fenced = startTransport(fencePort, fenceRecorder,
+        makeFrame(width, height, 0x101010U), {}, {},
+        [&](bool) { compared.fetch_add(1); });
+    CHECK(fenced != nullptr);
+    if (!fenced)
+        return;
+    QTcpSocket socket;
+    CHECK(connectRawRfb(socket, fencePort, false, &actualWidth, &actualHeight));
+    CHECK(sendSetEncodings(socket, {-312, -313, -223, 0}));
+    CHECK(readFence(socket) == makeFence(0U));
+    CHECK(readExact(socket, 1) == QByteArray(1, char(150)));
+    TestFramebuffer shown;
+    shown.resize(width, height);
+    QElapsedTimer window;
+    const auto fence = [&] {
+        const QByteArray barrier("settle", 6);
+        return writeAll(socket, makeFence(0x80000000U, barrier))
+            && readFence(socket) == makeFence(0U, barrier);
+    };
+    const auto publish = [&](hyremote::RemoteFrame next) {
+        const int before = compared.load();
+        fenced->enqueueFrame(std::move(next));
+        QElapsedTimer wait;
+        wait.start();
+        while (compared.load() == before && wait.elapsed() < 1000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(compared.load() > before);
+    };
+    window.start();
+    CHECK(sendUpdateRequest(socket, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(sendContinuousUpdates(socket, true, 0, 0, width, height));
+    CHECK(fence()); // enable has reached the worker
+    publish(makeFrame(width, height, 0x304050U));
+    CHECK(fence()); // its response drains the socket while damage is pending
+    CHECK(window.elapsed() < 150);
+    CHECK(noFramebufferData(socket, 25));
+    // New damage during the same window is sent at expiry even if no more
+    // frames arrive; the actual decoded pixels must be the latest.
+    publish(makeFrame(width, height, 0x607080U));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(shown.get(4, 4) == 0x607080U);
+
+    // Start a fresh window, then prove an explicit refresh is not delayed.
+    window.restart();
+    CHECK(sendUpdateRequest(socket, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    publish(makeFrame(width, height, 0x90a0b0U));
+    CHECK(fence());
+    CHECK(window.elapsed() < 150);
+    CHECK(sendUpdateRequest(socket, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(window.elapsed() < 200);
+    CHECK(shown.get(4, 4) == 0x90a0b0U);
+
+    // A geometry change also has priority over the recent large write.
+    window.restart();
+    publish(makeFrame(96, 80, 0xc0d0e0U));
+    CHECK(readFramebufferUpdate(socket, shown, rectangles));
+    CHECK(window.elapsed() < 150);
+    CHECK(!rectangles.empty() && rectangles.front().encoding == -223);
+    CHECK(shown.get(4, 4) == 0xc0d0e0U);
+    socket.disconnectFromHost();
+    fenced->stop();
 }
 
 void testFullPageTransitionSingleWireRectangle()
