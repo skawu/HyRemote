@@ -467,6 +467,7 @@ int main(int argc, char **argv)
     bool rebuildVerified = false;
     int revokedEvents = 0;
     int revokedFrames = 0;
+    bool revokedByHiddenWindow = false;
     std::atomic<int> graphInitializations{0};
     std::atomic<int> graphInvalidations{0};
     QMetaObject::Connection graphInitialized;
@@ -492,8 +493,13 @@ int main(int argc, char **argv)
     const auto onFrame = [&](hyremote::RemoteFrame frame) {
 #if !defined(HYREMOTE_R4_D3D11)
         if (rebuildRequested && frame.requestId && *frame.requestId == 888) {
-            if (rebuildVerified || frame.storage || revokedEvents != 1 || ++revokedFrames != 1) {
+            ++revokedFrames;
+            if (rebuildVerified || frame.storage || revokedEvents != 1 || revokedFrames != 1
+                || !frame.timing.requestTime || !frame.timing.completionTime
+                || *frame.timing.completionTime < *frame.timing.requestTime) {
                 ++errors;
+                std::cerr << "R4=FAIL_REBUILD_TERMINAL_FRAME_CONTRACT events="
+                          << revokedEvents << " frames=" << revokedFrames << '\n';
                 app.exit(31);
             }
             return;
@@ -539,8 +545,16 @@ int main(int argc, char **argv)
 
     const auto onEvent = [&](const hyremote::CaptureEvent &event) {
 #if !defined(HYREMOTE_R4_D3D11)
-        if (rebuildRequested && !rebuildVerified && event.recoverable
-            && event.message == "Qt GL Scene Graph surface invalidated") {
+        // requestFrame posts a GUI kick, then the fixture hides/destroys the
+        // window before that kick can run. Either the hidden-window check or
+        // sceneGraphInvalidated may retire the queued ID first. Both must
+        // complete it exactly once; the graph rebuild itself is checked below.
+        if (rebuildRequested && !rebuildVerified
+            && event.code == hyremote::CaptureEventCode::TemporarilyUnavailable
+            && event.recoverable
+            && (event.message == "Qt GL Scene Graph surface invalidated"
+                || event.message == "GL PBO capture target is not visible")) {
+            revokedByHiddenWindow = event.message == "GL PBO capture target is not visible";
             ++revokedEvents;
             return;
         }
@@ -576,7 +590,9 @@ int main(int argc, char **argv)
                     && hiddenUnavailableEvents == 1 && hiddenTerminalFrames == 1
 #if !defined(HYREMOTE_R4_D3D11)
                     && pboCleanupWhileWindowAlive
-                    && (!rebuildScenario || (rebuildVerified && revokedFrames == 1))
+                    && (!rebuildScenario || (rebuildVerified && revokedEvents == 1
+                        && revokedFrames == 1 && graphInvalidations.load() > 0
+                        && graphInitializations.load() >= 2))
 #endif
                     ;
                 std::cout << "R4_RESULT_JSON={"
@@ -611,6 +627,14 @@ int main(int argc, char **argv)
                     << (pboCleanupWhileWindowAlive ? "true" : "false") << ","
                     << "\"scene_graph_rebuilt\":"
                     << (rebuildVerified ? "true" : "false") << ","
+                    << "\"rebuild_revoked_events\":" << revokedEvents << ","
+                    << "\"rebuild_revoked_frames\":" << revokedFrames << ","
+                    << "\"rebuild_revoke_route\":\""
+                    << (revokedEvents == 0 ? "none"
+                        : revokedByHiddenWindow ? "hidden-window" : "scene-graph-invalidated")
+                    << "\","
+                    << "\"graph_initializations\":" << graphInitializations.load() << ","
+                    << "\"graph_invalidations\":" << graphInvalidations.load() << ","
 #endif
                     << "\"errors\":" << errors << ","
                     << "\"qualified_for_product\":false"
