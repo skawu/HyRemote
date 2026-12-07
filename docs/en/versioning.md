@@ -12,6 +12,12 @@ Major.Minor.Feature.Maintenance
 
 The version describes externally meaningful product capability and compatibility. It does not encode internal architecture work, frontend names, Qt versions, platforms, or CI/WBS order.
 
+## Public release presentation
+
+The product name is HyRemote. Every public release title uses exactly `HyRemote V<Major.Minor.Feature.Maintenance>`, for example `HyRemote V0.3.5.2`. Do not append internal classifications such as customer maintenance release, native-capture productization or developer workbench, implementation task names or development-stage labels. Maintenance, Feature, candidate/acceptance status and qualified support remain separate internal or user-facing scope facts; the four-part version semantics and lowercase `v<version>` Git tag are unchanged.
+
+GitHub Release copy addresses product users in semantically equivalent Chinese and English: user-relevant changes and fixes, applicable compatibility, actual delivery method, upgrade and rollback, security and truthful known limitations. Do not substitute engineering acceptance reports for release copy; commit SHAs, gate names, test counts, work-item status, artifact identities and technical attribution belong in linked, version-pinned engineering evidence. Plain language must not expand qualification or hide security limits. See the [release policy](../internal/git-flow-release.md#8-release-acceptance-and-finalization) for execution and read-back requirements.
+
 ## Version fields
 
 ### Major: product generation or incompatible boundary
@@ -111,7 +117,7 @@ The V0.3 family carries two separate classes of work:
 
 ### Mandatory pre-GA V0.3 baseline
 
-**Current product roadmap (December 4, 2026):** [sole SDK/Runtime version roadmap](../internal/product-version-delivery-roadmap-2026-10-23.md). Human option B assigns V0.3.6.0 to native capture productization #609, V0.3.7.0 to the developer workbench, and V0.3.8.0 to conditional Docker deployment. V0.3.5.1 is published; V0.3.5.2 remains independent maintenance, unreleased. First GA remains limited to qualified Qt 5.15/6.8 cells; Qt 6.5/6.12 follow GA. V0.4 is qualification only.
+**Current product roadmap (December 4, 2026):** [sole SDK/Runtime version roadmap](../internal/product-version-delivery-roadmap-2026-10-23.md). Human option B assigns V0.3.6.0 to native capture productization #609, V0.3.7.0 to the developer workbench, and V0.3.8.0 to conditional Docker deployment. V0.3.5.1 and V0.3.5.2 are published source releases. First GA remains limited to qualified Qt 5.15/6.8 cells; Qt 6.5/6.12 follow GA. V0.4 is qualification only.
 
 Only **Windows x86_64 Qt 5.15 and Qt 6.8 applicable supported cells** require physical/real-runtime pre-GA qualification, alongside RFB Raw/TRLE incremental damage, maintained Viewer interoperability, #370 performance, SDK installation and packaging. Linux/ARM64/qxcb/Wayland/EGLFS remain user-validation pending and non-blocking (#563). Qt6.5/6.12 are not pre-RC or first-GA conditions.
 
@@ -134,12 +140,12 @@ First-GA Qt5.15/Qt6.8 compatibility was the **V0.3.4.0** outcome, released on 20
 
 ## Current maintenance/development Feature: V0.3.5.2 → V0.3.6.0 (December 4, 2026)
 
-The latest published release is V0.3.5.1. V0.3.5.2 remains independent maintenance, unreleased. V0.3.6.0 native capture remains under qualification and trial HOLD. V0.3.7.0 inherits the entire H-T01=B scope; the old Tool candidate is superseded and cannot be promoted. Exact-candidate acceptance remains required.
+The latest published release is V0.3.5.2 (December 7, 2026), distributed as source. V0.3.6.0 native capture remains under qualification and trial HOLD. V0.3.7.0 inherits the entire H-T01=B scope; the old Tool candidate is superseded and cannot be promoted. Exact-candidate acceptance remains required.
 
 - **V0.3.4.0: released** (2026-10-29). Post-release correction: the D05 record cited by its notes was added to the released tree and the tag was re-pointed to the corrected `main` HEAD before any announcement.
 - **V0.3.5.0: released** (November 24, 2026), host configuration/state and static text watermark #591/#589.
-- **V0.3.5.1: latest published release** (November 27, 2026), source distribution.
-- **V0.3.5.2: activated customer-maintenance train**, unreleased; #790 first, #567 after attribution.
+- **V0.3.5.1: published release** (November 27, 2026), source distribution.
+- **V0.3.5.2: latest published release** (December 7, 2026), source distribution; unqualified field outcomes #790/#567 remain open.
 - **V0.3.6.0: native capture productization #609**, unreleased.
 - **V0.3.7.0: SDK development and diagnostics workbench**, existing results retained; final candidate qualification pending.
 - **V0.3.8.0: conditional Docker plan**.
