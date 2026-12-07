@@ -874,17 +874,7 @@ public:
             } else if (damage) {
                 client.delivery.accumulate(*damage);
             }
-            // #567: after a recent large ContinuousUpdates paint, hold the next
-            // large damage briefly so a page transition coalesces instead of
-            // becoming one narrow FBU per captured frame. Small/local updates
-            // and the first large frame remain immediate.
-            if (shouldDeferSettledUpdate(client, served->geometry.size.width,
-                                         served->geometry.size.height, geometryChanged)) {
-                client.settleDeferred = true;
-                continue;
-            }
-            client.settleDeferred = false;
-            client.settleDeadline = {};
+            // All automatic send paths share the actual selected-damage decision.
             // #567: encode the exact frame the damage was computed from.
             trySendUpdate(client, &*served);
         }
@@ -2203,12 +2193,11 @@ private:
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 
-    bool shouldDeferSettledUpdate(ClientState &client, int width, int height,
-                                  bool geometryChanged)
+    bool shouldDeferSettledUpdate(ClientState &client, bool largeDamage, bool resized)
     {
-        if (m_largeDamageSettleMs <= 0 || geometryChanged
-            || client.awaitingResizeRefresh || !client.continuousEnabled
-            || !client.continuousRequestArmed
+        if (!largeDamage || resized || client.awaitingResizeRefresh
+            || !client.continuousEnabled || !client.continuousRequestArmed
+            || !client.delivery.hasOutstandingIncrementalRequest()
             || client.lastLargeUpdateSentAt.time_since_epoch().count() == 0)
             return false;
 
@@ -2217,21 +2206,12 @@ private:
         if (std::chrono::steady_clock::now() >= deadline)
             return false;
 
-        const auto frameArea = static_cast<std::uint64_t>(width)
-            * static_cast<std::uint64_t>(height);
-        if (frameArea == 0)
-            return false;
-        // Only damage inside the ContinuousUpdates region can reach this
-        // viewer. Out-of-region damage must not trigger a display delay.
-        if (!rfbDamageCoversPercent(
-                client.delivery.pendingDamage().intersected(client.continuousRegion),
-                frameArea,
-                kLargeDamageSettlePercent))
-            return false;
-
-        // Each Viewer owns its own settle deadline. A shared QTimer below is
-        // only a scheduler; another Viewer's timer must never shorten this one.
+        // The shared timer only schedules the earliest per-Viewer deadline.
         client.settleDeadline = deadline;
+        client.settleDeferred = true;
+        if (!client.shouldHoldSettledContinuous())
+            return false;
+        armSettledUpdateTimer();
         return true;
     }
 
@@ -2289,12 +2269,6 @@ private:
         armContinuousRequest(client);
         if (!client.delivery.hasOutstandingRequest())
             return;
-        // A synthetic ContinuousUpdates request may not bypass this Viewer's
-        // large-damage settle deadline through bytesWritten/Enable wakeups.
-        // An explicit full/incremental request has continuousRequestArmed=false
-        // and stays immediate; the shared timer owns the deferred wakeup.
-        if (client.shouldHoldSettledContinuous())
-            return;
         if (client.socket->bytesToWrite() != 0)
             return;
 
@@ -2350,6 +2324,11 @@ private:
         const bool largeDamage = m_largeDamageSettleMs > 0 && !resized
             && rfbDamageCoversPercent(selected, static_cast<std::uint64_t>(width) * height,
                                       kLargeDamageSettlePercent);
+
+        // Recheck the actual selected large update for every send path,
+        // including a replacement Enable and a socket-drain wakeup.
+        if (shouldDeferSettledUpdate(client, largeDamage, resized))
+            return;
 
         // A viewer can request the same Core FrameId multiple times. Trace
         // each FBU separately; do not mispair one encode with another write.
