@@ -56,6 +56,16 @@ def validate(*, git, version, notes_name, base_notes, head_notes, head_cmake, de
     """
     head_ref = os.environ.get("HEAD_REF", "")
     base_ref = os.environ.get("BASE_REF", "")
+    if (version == "0.3.6.0" and base_ref == V036_NATIVE_BASE_REF
+            and head_ref == V036_NATIVE_HEAD_REF):
+        try:
+            payload = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise SystemExit("V036 native replacement denied: invalid PR event") from exc
+        return validate_v036_native(
+            git=git, version=version, notes_name=notes_name,
+            base_notes=base_notes, head_notes=head_notes, head_cmake=head_cmake,
+            payload=payload, governance_ref=develop_ref)
     if (version == "0.3.5.2" and base_ref == "release/v0.3.5.2"
             and head_ref == V0352_UPDATE_HEAD_REF):
         return validate_v0352_maintenance_update_from_legacy_workflow(
@@ -91,6 +101,136 @@ def validate(*, git, version, notes_name, base_notes, head_notes, head_cmake, de
         raise SystemExit("candidate correction head cannot be the develop commit itself")
 
     return "candidate-correction"
+
+
+
+# #609 / #594 option B: replace the unpublished, superseded Tool candidate.
+# The old protected workflow imports validate() from its checked-out PR tree.
+# Keep its legacy entry point; admit only this immutable native source tree
+# with its version token and the independently merged validator.
+V036_NATIVE_BASE_REF = "release/v0.3.6.0"
+V036_NATIVE_HEAD_REF = "feature/609-release-preparation"
+V036_NATIVE_BASE_SHA = "650a5b10edd628201985291b2356c0a8954c745f"
+V036_NATIVE_SOURCE_SHA = "04767963f986bec6bafc3f261298792dbc24605d"
+V036_NATIVE_TAG_SHA = "6019363043f34bce8873cde6944462c468222911"
+V036_NATIVE_VALIDATOR = ".github/scripts/release_correction.py"
+V036_NATIVE_NOTES = "docs/releases/v0.3.6.0.md"
+
+
+def validate_v036_native(*, git, version, notes_name, base_notes, head_notes,
+                         head_cmake, payload, governance_ref=DEVELOP_REF):
+    def require(condition, reason):
+        if not condition:
+            raise SystemExit("V036 native replacement denied: " + reason)
+
+    try:
+        pr = payload["pull_request"]
+        base, head = pr["base"], pr["head"]
+        base_ref, base_sha = base["ref"], base["sha"]
+        head_ref, head_sha = head["ref"], head["sha"]
+        repositories = (base["repo"]["full_name"], head["repo"]["full_name"])
+    except (KeyError, TypeError) as exc:
+        raise SystemExit("V036 native replacement denied: malformed PR event") from exc
+
+    require(version == "0.3.6.0" and notes_name == V036_NATIVE_NOTES, "version/notes path")
+    require((base_ref, head_ref, base_sha) ==
+            (V036_NATIVE_BASE_REF, V036_NATIVE_HEAD_REF, V036_NATIVE_BASE_SHA),
+            "exact PR base/branch")
+    require(repositories == ("skawu/HyRemote", "skawu/HyRemote"), "repository identity")
+    require(isinstance(head_sha, str) and re.fullmatch(r"[0-9a-f]{40}", head_sha),
+            "PR head SHA")
+    require(git("rev-parse", "refs/remotes/origin/" + base_ref).decode().strip()
+            == V036_NATIVE_BASE_SHA, "fetched protected base")
+    require(git("show", "-s", "--format=%P", head_sha).decode().split()
+            == [V036_NATIVE_BASE_SHA, V036_NATIVE_SOURCE_SHA], "exact ordered candidate parents")
+    require(not git("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0").strip(),
+            "candidate already tagged")
+    require(git("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2^{}").decode().split()
+            == [V036_NATIVE_TAG_SHA, "refs/tags/v0.3.5.2^{}"], "accepted maintenance tag")
+    require(git("ls-remote", "--heads", "origin", "refs/heads/main").decode().split()
+            == [V036_NATIVE_TAG_SHA, "refs/heads/main"], "accepted main moved")
+    git("merge-base", "--is-ancestor", V036_NATIVE_TAG_SHA, V036_NATIVE_SOURCE_SHA)
+
+    require(base_notes.startswith(CANDIDATE_MARKER)
+            and head_notes.startswith(CANDIDATE_MARKER)
+            and head_notes == git("show", V036_NATIVE_SOURCE_SHA + ":" + notes_name).decode("utf-8"),
+            "exact pending native notes")
+    require(head_cmake == versioned_cmake(
+                git("show", V036_NATIVE_SOURCE_SHA + ":CMakeLists.txt"), version),
+            "exact root VERSION substitution")
+    require(git("ls-tree", head_sha, "--", "CMakeLists.txt").split()[0:2]
+            == [b"100644", b"blob"], "root CMake mode/type")
+    require(set(git("diff", "--no-renames", "--name-only",
+                    V036_NATIVE_SOURCE_SHA, head_sha).decode().splitlines())
+            == {"CMakeLists.txt", V036_NATIVE_VALIDATOR}, "exact source tree surface")
+    require(not git("diff", "--no-renames", "--name-only", governance_ref, head_sha,
+                    "--", V036_NATIVE_VALIDATOR).strip(), "validator not independently merged")
+    require(not git("diff", "--no-renames", "--name-only", head_sha, "HEAD").strip(),
+            "actual checkout differs from PR head tree")
+    return "v036-exact-native-candidate-replacement"
+
+
+def _test_v036_native_validator() -> tuple[int, int]:
+    # Reuse this module's self-test; no additional runner or test identity.
+    candidate = "1" * 40
+    notes = CANDIDATE_MARKER + "\n# 中文\n# English\n"
+    cmake = b"project(HyRemote VERSION 0.0.0 LANGUAGES CXX)\n"
+    root = versioned_cmake(cmake, "0.3.6.0")
+    faults = ("none", "base", "repo", "parents", "tagged", "lineage", "main",
+              "notes", "version", "mode", "extra", "validator", "merge-tree")
+    failures = 0
+    for fault in faults:
+        payload = {"pull_request": {
+            "base": {"ref": V036_NATIVE_BASE_REF, "sha": V036_NATIVE_BASE_SHA,
+                     "repo": {"full_name": "skawu/HyRemote"}},
+            "head": {"ref": V036_NATIVE_HEAD_REF, "sha": candidate,
+                     "repo": {"full_name": "skawu/HyRemote"}}}}
+        if fault == "base":
+            payload["pull_request"]["base"]["sha"] = "2" * 40
+        if fault == "repo":
+            payload["pull_request"]["head"]["repo"]["full_name"] = "other/HyRemote"
+        responses = {
+            ("rev-parse", "refs/remotes/origin/" + V036_NATIVE_BASE_REF):
+                V036_NATIVE_BASE_SHA.encode(),
+            ("show", "-s", "--format=%P", candidate):
+                (V036_NATIVE_BASE_SHA + " " +
+                 ("2" * 40 if fault == "parents" else V036_NATIVE_SOURCE_SHA)).encode(),
+            ("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0"):
+                b"already tagged" if fault == "tagged" else b"",
+            ("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2^{}"):
+                (("2" * 40 if fault == "lineage" else V036_NATIVE_TAG_SHA)
+                 + " refs/tags/v0.3.5.2^{}").encode(),
+            ("ls-remote", "--heads", "origin", "refs/heads/main"):
+                (("2" * 40 if fault == "main" else V036_NATIVE_TAG_SHA)
+                 + " refs/heads/main").encode(),
+            ("merge-base", "--is-ancestor", V036_NATIVE_TAG_SHA, V036_NATIVE_SOURCE_SHA): b"",
+            ("show", V036_NATIVE_SOURCE_SHA + ":" + V036_NATIVE_NOTES): notes.encode(),
+            ("show", V036_NATIVE_SOURCE_SHA + ":CMakeLists.txt"): cmake,
+            ("ls-tree", candidate, "--", "CMakeLists.txt"):
+                b"100755 blob x\tCMakeLists.txt" if fault == "mode" else b"100644 blob x\tCMakeLists.txt",
+            ("diff", "--no-renames", "--name-only", V036_NATIVE_SOURCE_SHA, candidate):
+                ("CMakeLists.txt\n" + V036_NATIVE_VALIDATOR +
+                 ("\nsrc/extra.cpp" if fault == "extra" else "")).encode(),
+            ("diff", "--no-renames", "--name-only", DEVELOP_REF, candidate, "--",
+             V036_NATIVE_VALIDATOR): V036_NATIVE_VALIDATOR.encode() if fault == "validator" else b"",
+            ("diff", "--no-renames", "--name-only", candidate, "HEAD"):
+                b"src/extra.cpp" if fault == "merge-tree" else b"",
+        }
+
+        def git(*args):
+            return responses[args]
+
+        try:
+            stage = validate_v036_native(
+                git=git, version="0.3.6.0", notes_name=V036_NATIVE_NOTES,
+                base_notes=notes, head_notes=notes + ("changed" if fault == "notes" else ""),
+                head_cmake=cmake if fault == "version" else root, payload=payload)
+            passed = fault == "none" and stage == "v036-exact-native-candidate-replacement"
+        except SystemExit:
+            passed = fault != "none"
+        print(("ok" if passed else "FAIL") + ": V036 native " + fault)
+        failures += not passed
+    return failures, len(faults)
 
 
 # #806: a previously accepted RC6 note must be explicitly reopened after newly verified release-blocking
@@ -2148,6 +2288,10 @@ def self_test() -> int:
             failures += 1
         else:
             print(f"ok: V036 lineage {fault}")
+
+    native_failures, native_cases = _test_v036_native_validator()
+    failures += native_failures
+    cases += native_cases
 
     v036_h01b_failures, v036_h01b_cases = _test_v036_h_t01_b_validator()
     failures += v036_h01b_failures
