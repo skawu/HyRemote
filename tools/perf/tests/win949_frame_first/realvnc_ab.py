@@ -481,8 +481,9 @@ def dismiss_encryption_dialog(viewer_pids):
     servers; the connection does not render until Continue is pressed.
     Buttons are driven by BM_CLICK window messages instead of synthesised
     cursor clicks: this desktop runs concurrent full-screen automation, so a
-    cursor click can land on an overlapping top-most window. Tick 'Don't warn
-    me about this again' first, then Continue."""
+    cursor click can land on an overlapping top-most window. Continue only
+    for this test connection; never change the Viewer's persistent warning
+    preference."""
     import ctypes
     import ctypes.wintypes as wt
     user32 = ctypes.windll.user32
@@ -516,10 +517,6 @@ def dismiss_encryption_dialog(viewer_pids):
                     return True
                 CHILDFUNC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
                 user32.EnumChildWindows(hwnd, CHILDFUNC(child_cb), None)
-                for text, child in buttons:
-                    if "warn" in text:
-                        user32.SendMessageW(child, 0xF5, 0, 0)  # BM_CLICK
-                        time.sleep(0.15)
                 for text, child in buttons:
                     if "continue" in text:
                         user32.SendMessageW(child, 0xF5, 0, 0)  # BM_CLICK
