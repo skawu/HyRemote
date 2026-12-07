@@ -4,6 +4,8 @@
 
 > Language / 语言: **English** | [中文](../compatibility.md)
 
+> **Current release status (2026-11-28):** The latest published release is `V0.3.5.1` (source distribution). This maintenance release declares no new Qt/platform/integration qualification cells; the qualified cells below remain the evidence-backed baseline. `V0.3.6.0` is an in-development workbench train, not a published release or a new platform-support claim. See the [V0.3.5.1 release notes](../releases/v0.3.5.1.md) for current maintenance evidence.
+
 HyRemote states compatibility only for environments with an explicit product status. Similar Qt APIs, a nearby patch version, another operating system, or a comparable graphics backend do not create a support claim.
 
 ## Status definitions
@@ -40,9 +42,9 @@ The V0.3.0.0 publication historically named **Qt 6.8.3 on Windows and Linux x86_
 
 The table describes the current product line only. It does not imply that every graphics configuration inside a Widgets or Quick application is qualified. Its 5.15.2 row is the original V0.3.0.0-era legacy record; the current state of every Qt 5 route was decided by Owner D2 (2026-10-27) and is stated in the current development-line table below.
 
-## Current development line: V0.3.4.0 exact cells (V0.3.4.0 released 2026-10-29)
+## Current development line: V0.3.4.0 exact cells (historical qualification baseline; V0.3.5.1 declares no new cells)
 
-V0.3.4.0 was **released on 2026-10-29**: annotated tag `v0.3.4.0` points at `main` `27bf97d`, the candidate and acceptance SHA is `c57dae0`, and both the same-SHA L2 (run `40812083626`) and the RealVNC Viewer 7.15.1 D05 physical run passed. A cell is the full combination of exact Qt patch, compiler/ABI, OS/architecture, integration route and UI target. One passing cell never implies another cell of the same Qt family; the next version, V0.3.5.0, is not released.
+The table below records the exact Qt/platform/integration qualification evidence obtained on the V0.3.4.0 candidate `c57dae0`; it remains the historical baseline for the currently declared support cells. V0.3.5.1 carries these existing cells forward but its maintenance notes do not declare additional Qt/platform qualification. The V0.3.4.0 D05 physical evidence must not be described as rerun on V0.3.5.1. Current maintenance evidence is in the [V0.3.5.1 release notes](../releases/v0.3.5.1.md). A cell is the full combination of exact Qt patch, compiler/ABI, OS/architecture, integration route and UI target; one passing cell never implies another combination.
 
 | Exact Qt | Compiler / ABI | Platform | Integration | UI target | Status | Evidence and boundary |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -73,7 +75,9 @@ Current state:
 - **Qt 5.15 LTS:** Limited legacy lane on the exact Qt 5.15.2 Windows x86_64 cell (msvc2019_64): C++/Widgets Runtime, Tool, examples and installed consumer are build/install/test qualified. Qt 5 Quick is **Experimental** (internal opt-in only, normal entry hidden); Qt 5 QML and Generic are **Unsupported** and Qt 5 QPA is **Not applicable** (Owner D2, 2026-10-27); Linux and ARM64 Qt 5 are user-validation pending and are not implied by the Windows Widgets cell.
 - other Qt LTS or non-LTS families: no support claim without an explicit compatibility row; Qt 6.5 and 6.12 stay detected-but-not-qualified before V1.0 GA.
 
-Public Qt frontends and QPA follow different rules:
+Public Qt frontends and QPA follow different rules. **Note: the shared Runtime currently contains a narrowly scoped Qt Private window-system remote-input/high-DPI implementation** (Human `AR-04=A`). This does not introduce the QPA platform-entry ABI into the C++/QML/Generic frontend sources, but it does constrain binary reuse of the shared SDK across Qt Kits. Require exact relevant Qt Kit/platform evidence before claiming additional supported cells. See [ADR-0008](adr/0008-stage02-human-approved-architecture-decisions.md).
+
+The additional frontend distinctions are:
 
 - C++, QML, and Generic primarily depend on public Qt APIs and can be qualified by Qt family or version range;
 - QPA depends on the Qt private ABI and must be qualified per exact Qt patch and platform combination.

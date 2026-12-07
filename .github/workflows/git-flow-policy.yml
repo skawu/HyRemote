@@ -14,6 +14,7 @@ on:
       - reopened
       - ready_for_review
       - converted_to_draft
+      - edited # Issue metadata changes must revalidate the topology gate.
   push:
     branches:
       - main
@@ -31,6 +32,8 @@ on:
         type: string
 
 permissions:
+  actions: read
+  checks: read
   contents: read
   issues: read
   pull-requests: read
@@ -134,6 +137,11 @@ jobs:
 
   pull-request-topology:
     if: github.event_name == 'pull_request'
+    # Required checks are commit-SHA scoped. Serialize PRs that share a head
+    # SHA so the later run sees the full PR association set and fails closed.
+    concurrency:
+      group: git-flow-pr-head-${{ github.event.pull_request.head.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -144,6 +152,10 @@ jobs:
       - name: Self-test the branch family gate
         shell: bash
         run: bash .github/scripts/check-pr-branch-name.sh --self-test
+
+      - name: Self-test PR head SHA isolation
+        shell: bash
+        run: bash .github/scripts/check-pr-head-sha-uniqueness.sh --self-test
 
       - name: Self-test SHA-locked candidate correction and reopen gates
         shell: bash
@@ -161,6 +173,14 @@ jobs:
           # develop, which is how fix/*, refactor/*, chore/* and one-off names accumulated; the check lives in a script
           # so its matrix is tested rather than reviewed by eye.
           bash .github/scripts/check-pr-branch-name.sh "${HEAD_REF}" "${BASE_REF}"
+
+      - name: Require a unique pull-request head SHA
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .github/scripts/check-pr-head-sha-uniqueness.sh
 
       # The pull request gate must validate the tree that will actually land. A merge commit is built from the pull
       # request head against the base's CURRENT tip, so a hosted run recorded against an older base no longer
@@ -189,19 +209,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.head_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
-          topic="${HEAD_REF#feature/}"
-          topic="${topic#hotfix/}"
-          issue="${topic%%-*}"
-          if [[ -z "$(gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}" --jq .number 2>/dev/null || true)" ]]; then
-            echo "${HEAD_REF} references issue #${issue}, which does not exist" >&2
+          issue="$(bash .github/scripts/check-pr-branch-name.sh --issue "${HEAD_REF}" "${PR_BODY}")" || {
+            echo "::error::semantic branch requires exactly one same-repository Issue: #N line"
             exit 1
-          fi
-          # Pull requests are issues in the REST API, so the reference has to be checked against the pulls endpoint too:
-          # a branch named after a pull request number would otherwise pass as if it named an issue.
-          if gh api "repos/${GITHUB_REPOSITORY}/pulls/${issue}" --jq .number >/dev/null 2>&1; then
-            echo "${HEAD_REF} references #${issue}, which is a pull request, not an issue" >&2
+          }
+          # GitHub REST issues also contain pull requests. Validate both
+          # properties from the same successful API response, fail closed.
+          actual="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${issue}" --jq 'select(has("pull_request") | not) | .number')"
+          if [[ "$actual" != "$issue" ]]; then
+            echo "::error::Issue #${issue} is missing or is a pull request"
             exit 1
           fi
           echo "issue reference accepted: #${issue}"
@@ -211,6 +230,21 @@ jobs:
       # constrained to the exact version change/notes plus the initial
       # governance bootstrap for this protection fix. This is NOT the
       # release/v* -> main promotion or permission to cut a release tag.
+      - name: Check out the actual PR head for protected release validation
+        if: (github.base_ref == 'release/v0.3.6.0' && github.head_ref == 'feature/594-release-preparation') || (github.base_ref == 'release/v0.3.5.2' && (github.head_ref == 'feature/1105-release-preparation' || github.head_ref == 'feature/790-release-preparation'))
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "${PR_HEAD_SHA}^{commit}"
+          git checkout --detach "${PR_HEAD_SHA}"
+          actual="$(git rev-parse HEAD)"
+          if [ "${actual}" != "${PR_HEAD_SHA}" ]; then
+            echo "::error::protected release validation must inspect the actual PR head SHA"
+            exit 1
+          fi
+          echo "protected release validation commit: ${actual}"
       - name: Validate protected release preparation PR
         if: startsWith(github.base_ref, 'release/v')
         shell: python
@@ -223,9 +257,12 @@ jobs:
           head = os.environ["HEAD_REF"]
           base = os.environ["BASE_REF"]
           branch = re.fullmatch(r"release/v([0-9]+(?:\.[0-9]+){3})", base)
-          if not branch or not re.fullmatch(r"feature/[0-9]+-release-preparation", head):
-              raise SystemExit("only issue-linked feature/<issue>-release-preparation may target an exact release branch")
+          if not branch:
+              raise SystemExit("protected release PR base must be an exact release/vX.Y.Z.W branch")
           version = branch.group(1)
+          if not (re.fullmatch(r"feature/[0-9]+-release-preparation", head)
+                  or (version == "0.3.5.2" and head == "feature/790-release-preparation")):
+              raise SystemExit("only the exact issue-linked release-preparation branch or the V0.3.5.2 maintenance-update bootstrap may target this release")
 
           def git(*args):
               # Read the committed Git blob bytes, never the checkout's
@@ -254,14 +291,42 @@ jobs:
 
           notes_name = f"docs/releases/v{version}.md"
           marker = "Status: **candidate / acceptance pending**"
-          old_notes = git("show", base_tree + ":" + notes_name).decode("utf-8")
+          actual_base = git("rev-parse", base_tree).decode("ascii").strip()
+          # Load release validators before any protected-preparation branch so
+          # one-time bootstrap paths cannot hit a NameError before the generic
+          # candidate-correction import block below.
+          sys.path.insert(0, ".github/scripts")
+          from release_correction import validate as validate_correction
+          from release_correction import validate_reopen, validate_reopen_rc7
+          from release_correction import validate_v035_numeric_watermark, validate_v036_notes
+          from release_correction import validate_v0351_maintenance, validate_v036_lineage
+          from release_correction import V036_H_T01_B_BASE_SHA, validate_v036_h_t01_b
+          from release_correction import V0352_BOOTSTRAP_BASE_SHA, V0352_BOOTSTRAP_HEAD_REF
+          from release_correction import V0352_UPDATE_BASE_SHA, V0352_UPDATE_HEAD_REF
+          from release_correction import validate_v0352_maintenance_bootstrap
+          try:
+              old_notes = git("show", base_tree + ":" + notes_name).decode("utf-8")
+          except subprocess.CalledProcessError:
+              # Early trial release branches may predate their bilingual notes.
+              old_notes = ""
           notes = git("show", "HEAD:" + notes_name).decode("utf-8")
           for required in (f"release/v{version}", f"`v{version}`", "## Security boundary", "# 中文", "# English"):
               if required not in notes:
                   raise SystemExit(f"release-preparation notes missing {required}")
 
           changed = set(git("diff", "--name-only", base_tree, "HEAD").decode("utf-8").splitlines())
-          if base_version == "0.0.0":
+          if (base_version == "0.3.5.1" and version == "0.3.5.2"
+                  and actual_base == V0352_BOOTSTRAP_BASE_SHA
+                  and head == V0352_BOOTSTRAP_HEAD_REF):
+              # One-time V0.3.5.2 maintenance bootstrap: exact reviewed
+              # preparation commit only; not a general release-preparation path.
+              stage = validate_v0352_maintenance_bootstrap(
+                  git=git, version=version, notes_name=notes_name,
+                  base_notes=old_notes, head_notes=notes,
+                  base_cmake=old_cmake, head_cmake=new_cmake,
+                  actual_base_sha=actual_base, head_ref=head)
+              allowed = changed
+          elif base_version == "0.0.0":
               # Stage 1: exact source VERSION token bump, but still unaccepted.
               stage = "version-preparation"
               updated_cmake = (old_cmake[:base_version_match.start("version")] + version.encode("ascii")
@@ -335,7 +400,12 @@ jobs:
                       from release_correction import validate as validate_correction
                       from release_correction import validate_reopen, validate_reopen_rc7
                       from release_correction import validate_v035_numeric_watermark, validate_v036_notes
-                      from release_correction import validate_v0351_maintenance
+                      from release_correction import validate_v0351_maintenance, validate_v036_lineage
+                      from release_correction import V036_H_T01_B_BASE_SHA, validate_v036_h_t01_b
+                      from release_correction import V0352_BOOTSTRAP_BASE_SHA, V0352_BOOTSTRAP_HEAD_REF
+                      from release_correction import V0352_UPDATE_BASE_SHA, V0352_UPDATE_HEAD_REF
+                      from release_correction import validate_v0352_maintenance_bootstrap
+                      from release_correction import validate_v0352_maintenance_update
                       if old_notes.startswith("Status: **accepted for V0.3.5.0**"):
                           # Only two exact independently reviewed exceptions exist:
                           # #806 accepted RC6->RC7, and #812/#768 accepted RC7->next
@@ -373,6 +443,13 @@ jobs:
                               base_notes=old_notes, head_notes=notes,
                               base_cmake=old_cmake, head_cmake=new_cmake,
                               actual_base_sha=actual_base, head_ref=head)
+                      elif (actual_base == "1f4db80bd683d8f5aebbf77fa5ecb7391e7e2749"
+                            and head == "feature/95-release-preparation"):
+                          stage = validate_v036_lineage(
+                              git=git, version=version, notes_name=notes_name,
+                              base_notes=old_notes, head_notes=notes,
+                              base_cmake=old_cmake, head_cmake=new_cmake,
+                              actual_base_sha=actual_base, head_ref=head)
                       elif (actual_base == "75e2d2fff0500fcc6bb301dd0b81ba7f03e280e0"
                             and head == "feature/95-release-preparation"):
                           stage = validate_v036_notes(
@@ -386,6 +463,33 @@ jobs:
                           # the two governance files must already be on develop.
                           # Never import unrelated #609/#876/Qt native work.
                           stage = validate_v035_numeric_watermark(
+                              git=git, version=version, notes_name=notes_name,
+                              base_notes=old_notes, head_notes=notes,
+                              base_cmake=old_cmake, head_cmake=new_cmake,
+                              actual_base_sha=actual_base, head_ref=head)
+                      elif (actual_base == V0352_UPDATE_BASE_SHA
+                            and head == V0352_UPDATE_HEAD_REF):
+                          # One exact conservative #790 correction. Fetch the immutable source proposal
+                          # and current reviewed develop gate files before checking exact blobs/tree scope.
+                          subprocess.check_output(
+                              ("git", "fetch", "origin",
+                               "develop:refs/remotes/origin/develop", "--force"),
+                              stderr=subprocess.STDOUT)
+                          subprocess.check_output(
+                              ("git", "fetch", "origin",
+                               "feature/1105-release-preparation:refs/remotes/origin/feature/1105-release-preparation",
+                               "--force"),
+                              stderr=subprocess.STDOUT)
+                          stage = validate_v0352_maintenance_update(
+                              git=git, version=version, notes_name=notes_name,
+                              base_notes=old_notes, head_notes=notes,
+                              base_cmake=old_cmake, head_cmake=new_cmake,
+                              actual_base_sha=actual_base, head_ref=head)
+                      elif (actual_base == V036_H_T01_B_BASE_SHA
+                            and head == "feature/594-release-preparation"):
+                          # H-T01=B: admit only the exact reviewed selective file map on the current
+                          # V0.3.6.0 release base. The generic path below requires the entire develop tree.
+                          stage = validate_v036_h_t01_b(
                               git=git, version=version, notes_name=notes_name,
                               base_notes=old_notes, head_notes=notes,
                               base_cmake=old_cmake, head_cmake=new_cmake,

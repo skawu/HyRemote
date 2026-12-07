@@ -58,7 +58,27 @@ constexpr qint64 kPostInitUsefulnessDeadlineMs = 10000;
 using OccupancyClock = std::chrono::steady_clock;
 // How long a failing handshake waits for its final SecurityResult to reach the client before the socket is aborted.
 constexpr int kHandshakeFlushMs = 1000;
+// #567: after a large ContinuousUpdates paint, hold immediately following large
+// damage for this bounded window so a page transition is delivered as a small
+// number of coalesced FBUs rather than one narrow band per captured frame.
+// Default 0 keeps existing interaction latency unchanged until field evidence
+// proves the window helps; the env override is clamped to keep the delay bounded.
+constexpr int kLargeDamageSettleDefaultMs = 0;
+constexpr int kLargeDamageSettleMaxMs = 200;
+constexpr std::uint64_t kLargeDamageSettlePercent = 25;
 constexpr qsizetype kMaxClientInputBytes = 256 * 1024;
+
+int largeDamageSettleMsFromEnv()
+{
+    const char *value = std::getenv("HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS");
+    if (!value || !*value)
+        return kLargeDamageSettleDefaultMs;
+    char *end = nullptr;
+    const long parsed = std::strtol(value, &end, 10);
+    if (end == value || parsed < 0)
+        return kLargeDamageSettleDefaultMs;
+    return static_cast<int>(std::min<long>(parsed, kLargeDamageSettleMaxMs));
+}
 constexpr std::uint16_t kMaxEncodings = 1024;
 constexpr std::uint32_t kMaxCutTextBytes = 64 * 1024;
 constexpr std::size_t kMaxHeldKeys = 64;
@@ -432,6 +452,8 @@ struct ClientState
     RfbRect continuousRegion;
     ClientEncoding preferredEncoding = ClientEncoding::Raw;
     RfbUpdateState delivery;
+    std::chrono::steady_clock::time_point lastLargeUpdateSentAt{};
+    bool settleDeferred = false;
     std::uint16_t framebufferWidth = 0;
     std::uint16_t framebufferHeight = 0;
     std::uint8_t buttonMask = 0;
@@ -479,12 +501,16 @@ public:
         , m_onInput(std::move(onInput))
         , m_onEvent(std::move(onEvent))
     {
+        m_largeDamageSettleMs = largeDamageSettleMsFromEnv();
     }
 
     bool startServer()
     {
         if (m_server)
             return false;
+        m_settleTimer = new QTimer(this);
+        m_settleTimer->setSingleShot(true);
+        connect(m_settleTimer, &QTimer::timeout, this, [this] { flushSettledUpdates(); });
         m_server = new QTcpServer(this);
         m_server->setMaxPendingConnections(kMaxClients);
         connect(m_server, &QTcpServer::newConnection, this, [this] { acceptPendingClients(); });
@@ -500,6 +526,8 @@ public:
     void shutdown()
     {
         m_stopping = true;
+        if (m_settleTimer)
+            m_settleTimer->stop();
         if (m_occupancySweep)
             m_occupancySweep->stop();
         if (m_server)
@@ -514,7 +542,6 @@ public:
         m_clients.clear();
         publishCaptureBackpressure();
         m_observedFrame.reset();
-        m_servedFrame.reset();
         m_lastComparedFrameUnchanged = false;
         m_decorationFailed = false;
         m_keyHolderCounts.fill(0);
@@ -560,7 +587,6 @@ public:
         // their last observed/marked pixels for immediate first-FBU and exact
         // incremental damage, even when no Viewer is connected.
         m_observedFrame.reset();
-        m_servedFrame.reset();
         m_lastComparedFrameUnchanged = false;
         std::lock_guard<std::mutex> lock(m_frames->mutex);
         m_frames->latest.reset();
@@ -614,10 +640,8 @@ public:
                 return;
             }
             served = std::move(decorated);
-            m_servedFrame = served;
         } else {
             served = frame;
-            m_servedFrame.reset();
         }
 
         const bool geometryChanged = !m_observedFrame
@@ -654,11 +678,15 @@ public:
             if (client.phase != ClientPhase::Normal)
                 continue;
 
-            if (geometryChanged)
+            if (geometryChanged) {
                 client.delivery.invalidateFull(served->geometry.size.width, served->geometry.size.height);
-            else if (damage)
+                client.settleDeferred = false;
+                client.lastLargeUpdateSentAt = {};
+            } else if (damage) {
                 client.delivery.accumulate(*damage);
+            }
             // #567: encode the exact frame the damage was computed from.
+            // All send paths share the settle decision in trySendUpdate().
             trySendUpdate(client, &*served);
         }
         m_observedFrame = *served;
@@ -671,7 +699,6 @@ public:
         if (m_decorationFailed)
             return;
         m_decorationFailed = true;
-        m_servedFrame.reset();
         m_observedFrame.reset();
         m_lastComparedFrameUnchanged = false;
 
@@ -737,13 +764,12 @@ private:
         return m_frames->latest;
     }
 
-    // #589: the only frame a viewer may ever be given. With a decorator installed this is the composed frame that
-    // frameAvailable() produced for the current capture; without one it is the capture frame, untouched.
+    // #902: producer mailbox publication is not committed damage. Viewer
+    // requests and socket drains use only the processed framebuffer; the
+    // frameAvailable path passes its exact damage/pixel snapshot explicitly.
     std::optional<hyremote::RemoteFrame> servedFrame() const
     {
-        if (!m_security.frameDecorator)
-            return latestFrame();
-        return m_servedFrame;
+        return m_observedFrame;
     }
 
     hyremote::InputModifiers aggregateModifiers() const
@@ -1357,7 +1383,9 @@ private:
     {
         if (!client.socket)
             return;
-        const auto frame = latestFrame();
+        // Use processed geometry if available; an initial queued frame may
+        // still supply bootstrap dimensions before the worker observes it.
+        const auto frame = m_observedFrame ? m_observedFrame : latestFrame();
         const auto width = frame ? frame->geometry.size.width : m_security.initialFramebufferWidth;
         const auto height = frame ? frame->geometry.size.height : m_security.initialFramebufferHeight;
         if (width == 0 || height == 0 || width > std::numeric_limits<std::uint16_t>::max()
@@ -1823,6 +1851,47 @@ private:
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
     }
 
+    bool deferLargeContinuousUpdate(ClientState &client, bool largeDamage,
+                                    bool resized)
+    {
+        if (!largeDamage || resized || !client.continuousEnabled
+            || !client.continuousRequestArmed
+            || !client.delivery.hasOutstandingIncrementalRequest()
+            || client.lastLargeUpdateSentAt == std::chrono::steady_clock::time_point{})
+            return false;
+
+        const auto now = std::chrono::steady_clock::now();
+        const auto deadline = client.lastLargeUpdateSentAt
+            + std::chrono::milliseconds(m_largeDamageSettleMs);
+        if (now >= deadline)
+            return false;
+
+        // The shared timer is only a wakeup. Every automatic send (including
+        // socket drain and timer expiry) rechecks this viewer's own deadline.
+        // Keep the earliest scheduled wakeup; an early timer cannot send early.
+        client.settleDeferred = true;
+        if (m_settleTimer) {
+            const int remaining = static_cast<int>(
+                std::chrono::ceil<std::chrono::milliseconds>(deadline - now).count());
+            if (!m_settleTimer->isActive() || m_settleTimer->remainingTime() > remaining)
+                m_settleTimer->start(remaining);
+        }
+        return true;
+    }
+
+    void flushSettledUpdates()
+    {
+        if (m_stopping)
+            return;
+        for (auto &entry : m_clients) {
+            ClientState &client = *entry.second;
+            if (!client.settleDeferred)
+                continue;
+            client.settleDeferred = false;
+            trySendUpdate(client);
+        }
+    }
+
     void trySendUpdate(ClientState &client,
                        const hyremote::RemoteFrame *frameSnapshot = nullptr)
     {
@@ -1883,6 +1952,16 @@ private:
             return;
         }
 
+        const bool largeDamage = m_largeDamageSettleMs > 0
+            && rfbDamageCoversPercent(selected, static_cast<std::uint64_t>(width) * height,
+                                      kLargeDamageSettlePercent);
+
+        // Only actual selected large ContinuousUpdates pixels are deferred.
+        // Explicit full refreshes and DesktopSize retain their priority.
+        if (deferLargeContinuousUpdate(client, largeDamage, resized))
+            return;
+        client.settleDeferred = false;
+
         // Keep the GUI/Core capture scheduler out of an already saturated
         // single-viewer encoding interval; the worker itself is non-reentrant.
         m_encodingSocket = client.socket;
@@ -1917,6 +1996,8 @@ private:
             protocolFailure(client, "RFB socket write failed");
             return;
         }
+        recordRfbLargeUpdateWrite(client.lastLargeUpdateSentAt, largeDamage, resized,
+                                  std::chrono::steady_clock::now());
         client.delivery.commitDelivered(selected);
         client.continuousRequestArmed = false;
         // A continuously enabled viewer keeps one outstanding incremental
@@ -1935,12 +2016,13 @@ private:
     hyremote::TransportEventHandler m_onEvent;
     QTcpServer *m_server = nullptr;
     QTimer *m_occupancySweep = nullptr;
+    QTimer *m_settleTimer = nullptr;
+    int m_largeDamageSettleMs = kLargeDamageSettleDefaultMs;
     std::unordered_map<QTcpSocket *, std::unique_ptr<ClientState>> m_clients;
     std::optional<hyremote::RemoteFrame> m_observedFrame;
     bool m_lastComparedFrameUnchanged = false; // worker-thread-only static hint
-    // #589: the composed frame currently shared by every viewer, and the one-shot latch that stops the transport
-    // from ever falling back to undecorated pixels after a composition failure.
-    std::optional<hyremote::RemoteFrame> m_servedFrame;
+    // #589: decoration failure stays fail-closed. m_observedFrame is the
+    // single committed, immutable served-pixel baseline.
     bool m_decorationFailed = false;
     std::array<std::size_t, kKeyCodeCount> m_keyHolderCounts{};
     std::array<std::size_t, kButtons.size()> m_buttonHolderCounts{};
