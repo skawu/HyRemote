@@ -218,6 +218,13 @@ After all gates pass:
 
 Do not tag a release-branch commit that was never merged to `main`; do not create lightweight milestone tags; do not move/reuse release tags.
 
+### Public GitHub Release presentation / 正式发行展示
+
+- The public Release title must equal `HyRemote V<Major.Minor.Feature.Maintenance>` exactly (for example `HyRemote V0.3.5.2`). Do not append customer-maintenance, Feature, implementation, qualification or development-stage labels. The version digits, annotated tag name and internal train classifications are not changed.
+- Before final release promotion, the Cloud Owner prepares and independently reviews the Chinese and English public copy against the exact accepted engineering scope. The public copy is **not** a dump of candidate/acceptance notes: present user-relevant changes, qualified compatibility, actual delivery, upgrade/rollback, security and known limitations in plain language; keep internal statuses, commit IDs, CI job names, test counts, artifact identities and technical diagnosis in the tagged engineering record or Issues/CI. Link the exact tagged record. Chinese headings must be Chinese and English headings English; both languages must convey the same factual scope. Never imply unmeasured performance gains, new platform support, binary redistribution compliance or stronger security than established.
+- After post-tag audit passes, create the GitHub Release with the reviewed public title and copy, the existing annotated tag and only authorized assets. Read back the actual title, body, tag/peeled identity, draft/prerelease state, target and asset list; compare against the approved copy and accepted release. Record the read-back evidence in the owning release Issue. A tag audit alone does not verify public presentation. Correct presentation defects by editing the existing Release metadata only, then read back again; do not move a tag, rewrite tagged files, reissue the version or rerun product tests for metadata-only corrections.
+- 本节为既有正式发行验收中的公开展示审查与回读要求，不增加独立测试矩阵、改变任何发行保护或要求 Human 额外审批。内部候选/验收说明继续满足现有机器门禁，已发布历史记录保持不变。
+
 ## 9. Maintenance releases
 
 After V1 GA, a maintenance release such as:

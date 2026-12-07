@@ -10,6 +10,12 @@ Major.Minor.Feature.Maintenance
 
 版本号描述外部可理解的产品能力和兼容边界，不编码内部架构工作、接入前端名称、Qt 版本、平台或 CI/WBS 顺序。
 
+## 正式发行展示
+
+正式产品名称为 HyRemote，公开发行标题统一为 `HyRemote V<Major.Minor.Feature.Maintenance>`，例如 `HyRemote V0.3.5.2`。版本号之外不得附加“客户维护版”“原生采集产品化版”“开发诊断工作台版”等内部分类、技术任务名或研发阶段名称。Maintenance、Feature、候选/验收状态及适用支持范围继续在内部版本管理和实际用户说明中分别记录，不改变四段版本语义；Git tag 仍为小写 `v<版本号>`。
+
+GitHub Release 正文面向产品使用者，中英文语义一致：概述用户可感知的改进与修复、适用兼容范围、源码或实际提供的交付方式、升级与回退、安全及真实已知限制。不以内部验收报告代替发行说明；提交 SHA、门禁名称、测试计数、工作单状态、构件身份和具体技术归因放在工程记录中，正文可链接对应固定版本记录。不得为简化措辞扩大产品资格或隐去安全限制。详细执行及发布后回读见 [发行规范](internal/git-flow-release.md#8-release-acceptance-and-finalization)。
+
 ## 版本字段
 
 ### Major：产品代际或非兼容边界
