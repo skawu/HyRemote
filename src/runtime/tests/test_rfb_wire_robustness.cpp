@@ -5059,6 +5059,13 @@ void testLargeDamageSettleDeadlineIsPerViewer()
     transport->enqueueFrame(std::move(lateDamage));
     CHECK(waitForChanged(beforeLateDamage + 1));
 
+    // Replacing Enable clears the old deferral state. It must not bypass
+    // the recent large write's deadline when the same region remains pending.
+    CHECK(sendContinuousUpdates(lateViewer, true, 0, 0, width, height));
+    const QByteArray replacementBarrier("replace-enable");
+    CHECK(writeAll(lateViewer, makeFence(0x80000000U, replacementBarrier)));
+    CHECK(readFence(lateViewer) == makeFence(0U, replacementBarrier));
+
     QElapsedTimer arrivalWait;
     arrivalWait.start();
     std::chrono::steady_clock::time_point lateSettledWrite{};
