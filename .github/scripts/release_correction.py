@@ -732,6 +732,13 @@ V0352_SETTLE_SEND_FILES = {
     "src/runtime/src/transport/rfb_transport.cpp": "f561d21398e915008c2395026d35dac592a8adf3",
     "src/runtime/tests/test_rfb_wire_robustness.cpp": "9a5ff48abeafc8e1abf5b6473469cd3ef303b8b2",
 }
+# #1105: FULL_GATE page-transition failure; exact committed-frame adaptation
+# from source proposal 0dc75f9d, no unrelated product or release changes.
+V0352_COMMITTED_FRAME_BASE = "cc83356a44a3fe266bd078795266e3bbfc5485d7"
+V0352_COMMITTED_FRAME_FILES = {
+    "src/runtime/src/transport/rfb_transport.cpp": "7f88eff250a280790e859dcbe811b2100b2b4c61",
+    "src/runtime/tests/test_rfb_wire_robustness.cpp": "4fbcddceabcea7a28d76e62a53fd407b1fa8b679",
+}
 
 
 def validate_v0352_review_notes(*, git, base_ref, notes_name, base_notes,
@@ -742,13 +749,15 @@ def validate_v0352_review_notes(*, git, base_ref, notes_name, base_notes,
     if head_ref == "feature/95-release-preparation":
         expected_base, expected_files = V0352_REVIEW_BASE, V0352_REVIEW_DOCS
     elif head_ref == V0352_SETTLE_HEAD_REF:
-        # Select only the two reviewed immutable base/file pairs, never an
+        # Select only reviewed immutable base/file pairs, never an
         # arbitrary PR-provided path set. The protected ref is checked below.
         expected_base = git("rev-parse", "refs/remotes/origin/" + base_ref).decode().strip()
         if expected_base == V0352_SETTLE_BASE:
             expected_files = V0352_SETTLE_FILES
         elif expected_base == V0352_SETTLE_SEND_BASE:
             expected_files = V0352_SETTLE_SEND_FILES
+        elif expected_base == V0352_COMMITTED_FRAME_BASE:
+            expected_files = V0352_COMMITTED_FRAME_FILES
         else:
             raise SystemExit("V0352 settle correction denied: unapproved base")
         if head_notes != base_notes:
@@ -1599,18 +1608,21 @@ def _test_v0352_maintenance_update_workflow_binding() -> tuple[int, int]:
             failures += 1
     return failures, tested
 
-def _test_v0352_review_notes(settle=False, settle_send=False):
-    base = (V0352_SETTLE_SEND_BASE if settle_send else
+def _test_v0352_review_notes(settle=False, settle_send=False, committed_frame=False):
+    base = (V0352_COMMITTED_FRAME_BASE if committed_frame else
+            V0352_SETTLE_SEND_BASE if settle_send else
             V0352_SETTLE_BASE if settle else V0352_REVIEW_BASE)
-    files = (V0352_SETTLE_SEND_FILES if settle_send else
+    files = (V0352_COMMITTED_FRAME_FILES if committed_frame else
+             V0352_SETTLE_SEND_FILES if settle_send else
              V0352_SETTLE_FILES if settle else V0352_REVIEW_DOCS)
-    branch = V0352_SETTLE_HEAD_REF if settle or settle_send else "feature/95-release-preparation"
+    maintenance = settle or settle_send or committed_frame
+    branch = V0352_SETTLE_HEAD_REF if maintenance else "feature/95-release-preparation"
     # Exercise the existing legacy workflow's synthetic merge checkout.
     head = "a" * 40
     failures = 0
     faults = (None, "event", "base", "parents", "tag", "rollback", "notes",
               "cmake", "extra", "doc", "mode", "gate", "merge")
-    if settle or settle_send:
+    if maintenance:
         faults += ("notes-drift", "other-settle-base")
     old_event = os.environ.get("GITHUB_EVENT_PATH")
     try:
@@ -1620,7 +1632,7 @@ def _test_v0352_review_notes(settle=False, settle_send=False):
             for fault in faults:
                 event.write_text(json.dumps({"pull_request": {
                     "base": {"ref": "release/v0.3.5.2",
-                             "sha": (V0352_SETTLE_BASE if settle_send else V0352_SETTLE_SEND_BASE)
+                             "sha": (V0352_SETTLE_BASE if settle_send or committed_frame else V0352_SETTLE_SEND_BASE)
                              if fault == "other-settle-base" else base},
                     "head": {"ref": "wrong" if fault == "event" else
                              branch, "sha": head},
@@ -2176,6 +2188,10 @@ def self_test() -> int:
     settle_send_failures, settle_send_cases = _test_v0352_review_notes(settle_send=True)
     failures += settle_send_failures
     cases += settle_send_cases
+
+    committed_failures, committed_cases = _test_v0352_review_notes(committed_frame=True)
+    failures += committed_failures
+    cases += committed_cases
 
     if failures:
         print(f"release-correction self test: {failures} of {cases} case(s) failed")
