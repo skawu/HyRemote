@@ -34,7 +34,10 @@ Usage (from the repo root):
 
 `--source-sha` must appear in both distribution manifests; the summary is
 bound to that exact SHA instead of historical task identities. Outputs
-`result.json` plus per-segment probe JSONL and host logs.
+`result.json` plus per-segment probe JSONL and host logs. The explicit
+`--product-resources` mode uses one installed tree, probe/trace/proof OFF,
+matched A1/B/A2 durations and no window observer. It measures Host process
+resources only; it does not qualify physical presentation or latency.
 """
 
 from __future__ import annotations
@@ -370,7 +373,70 @@ def resource_summary(samples):
             "rss_mb_max": round(max(s["rss_mb"] for s in samples), 1)}
 
 
+def resource_plan(scope, product_resources):
+    if scope == "one-viewer":
+        return [("A1-1v", "A", 1, 20), ("B-1v", "B", 1, 20),
+                ("A2-1v", "A", 1, 20)]
+    if product_resources:
+        return [(f"{label}-{n}v", arm, n, seconds)
+                for label, arm in (("A1", "A"), ("B", "B"), ("A2", "A"))
+                for n, seconds in ((0, 10), (1, 20), (2, 14))]
+    return [("A-0v", "A", 0, 10), ("A-1v", "A", 1, 20),
+            ("A-2v", "A", 2, 14), ("B-0v", "B", 0, 10),
+            ("B-1v", "B", 1, 20), ("B-2v", "B", 2, 14),
+            ("A-rollback-1v", "A", 1, 12)]
+
+
+def configure_capture_env(env, label, product_resources, outdir):
+    for name in ("HYREMOTE_QUICK_CAPTURE_BACKEND",
+                 "HYREMOTE_QUICK_DISABLE_NATIVE_CAPTURE",
+                 "HYREMOTE_QUICK_DISABLE_GL_PBO",
+                 "HYREMOTE_QUICK_DISABLE_D3D11",
+                 "HYREMOTE_QUICK_ACTIVITY_WAKE",
+                 "HYREMOTE_CPU_PROBE_FILE",
+                 "HYREMOTE_FRAME_TRACE_FILE",
+                 "HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF"):
+        env.pop(name, None)
+    if label.startswith("A"):
+        env["HYREMOTE_QUICK_CAPTURE_BACKEND"] = "public"
+    if product_resources:
+        return None, None
+    probe = (outdir / f"{label}-probe.jsonl").resolve()
+    trace = (outdir / f"{label}-frame-trace.jsonl").resolve()
+    env["HYREMOTE_CPU_PROBE_FILE"] = str(probe)
+    env["HYREMOTE_FRAME_TRACE_FILE"] = str(trace)
+    env["HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF"] = "1"
+    return probe, trace
+
+
 def observation_self_test():
+    inherited = {"HYREMOTE_CPU_PROBE_FILE": "old",
+                 "HYREMOTE_FRAME_TRACE_FILE": "old",
+                 "HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF": "1",
+                 "HYREMOTE_QUICK_ACTIVITY_WAKE": "1",
+                 "HYREMOTE_QUICK_DISABLE_NATIVE_CAPTURE": "1",
+                 "HYREMOTE_QUICK_CAPTURE_BACKEND": "public"}
+    for label in ("A1", "B", "A2"):
+        env = inherited.copy()
+        assert configure_capture_env(env, label, True, Path(".")) == (None, None)
+        assert env == ({"HYREMOTE_QUICK_CAPTURE_BACKEND": "public"}
+                       if label.startswith("A") else {})
+    env = inherited.copy()
+    probe, trace = configure_capture_env(env, "B", False, Path("."))
+    assert env["HYREMOTE_CPU_PROBE_FILE"] == str(probe)
+    assert env["HYREMOTE_FRAME_TRACE_FILE"] == str(trace)
+    assert env["HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF"] == "1"
+    assert "HYREMOTE_QUICK_CAPTURE_BACKEND" not in env
+    plan = resource_plan("full", True)
+    assert len(plan) == 9
+    for n in (0, 1, 2):
+        matching = [(label.split("-")[0], arm, seconds)
+                    for label, arm, viewers, seconds in plan if viewers == n]
+        assert [x[:2] for x in matching] == [("A1", "A"), ("B", "B"), ("A2", "A")]
+        assert len({x[2] for x in matching}) == 1
+    assert len(resource_plan("full", False)) == 7
+    assert resource_plan("one-viewer", True) == resource_plan("one-viewer", False)
+
     missing = resource_summary([])
     assert missing["resource_sample_status"] == "NOT_MEASURED"
     assert missing["resource_sample_count"] == 0
@@ -635,21 +701,11 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     env["QML_IMPORT_PATH"] = str(active / "qml")
     env["QML2_IMPORT_PATH"] = str(active / "qml")
     env["QSG_RHI_BACKEND"] = args.backend
-    for name in ("HYREMOTE_QUICK_CAPTURE_BACKEND",
-                 "HYREMOTE_QUICK_DISABLE_NATIVE_CAPTURE",
-                 "HYREMOTE_QUICK_DISABLE_GL_PBO",
-                 "HYREMOTE_QUICK_DISABLE_D3D11"):
-        env.pop(name, None)
-    if label.startswith("A"):
-        env["HYREMOTE_QUICK_CAPTURE_BACKEND"] = "public"
-    env["HYREMOTE_QUICK_ACCEPTED_FRAME_PROOF"] = "1"
+    probe_file, trace_file = configure_capture_env(
+        env, label, args.product_resources, outdir)
     env["QT_LOGGING_RULES"] = "qt.qpa.*=false"
     env["QT_FORCE_STDERR_LOGGING"] = "1"
     env["QT_LOGGING_TO_CONSOLE"] = "1"
-    env.pop("HYREMOTE_QUICK_ACTIVITY_WAKE", None)
-    probe_file = (outdir / f"{label}-probe.jsonl").resolve()
-    env["HYREMOTE_CPU_PROBE_FILE"] = str(probe_file)
-    env["HYREMOTE_FRAME_TRACE_FILE"] = str((outdir / f"{label}-frame-trace.jsonl").resolve())
 
     # P2 review: viewer setup (dialog handling + locate) can take ~10 s, so
     # the fixture lifetime buffer must exceed it for every segment.
@@ -743,7 +799,10 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
                             if line.startswith("HYREMOTE_QUICK_ACCEPTED_FRAME=")]
     res = {"label": label, "viewers": viewers, "seconds": seconds,
            "backend": args.backend,
-           "requested_capture_backend": ("public" if label.startswith("A") else "native"),
+           "requested_capture_backend": ("public" if label.startswith("A")
+                                         else "default" if args.product_resources else "native"),
+           "measurement_mode": "product-resources" if args.product_resources else "diagnostic",
+           "diagnostic_probe_requested": not args.product_resources,
            "route_transition_lines": route_transition_lines,
            "fixture_sha256": file_sha256(active / "bin" / "win949-frame-fixture.exe"),
            "remoteaccess_sha256": file_sha256(active / "bin" / "HyRemoteRemoteAccess.dll"),
@@ -751,16 +810,16 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
            "viewer_sha256": file_sha256(Path(args.vncviewer)),
            "generic_plugin_sha256": {f.name: file_sha256(f) for f in
                                       sorted((active / "plugins" / "generic").glob("*.dll"))},
-           "frame_trace_file": env["HYREMOTE_FRAME_TRACE_FILE"],
-           "frame_trace_sha256": file_sha256(Path(env["HYREMOTE_FRAME_TRACE_FILE"])),
-           "probe_sha256": file_sha256(probe_file),
-           "accepted_frame_counts": {
+           "frame_trace_file": str(trace_file) if trace_file is not None else None,
+           "frame_trace_sha256": file_sha256(trace_file) if trace_file is not None else None,
+           "probe_sha256": file_sha256(probe_file) if probe_file is not None else None,
+           "accepted_frame_counts": None if args.product_resources else {
                "NATIVE": sum(line.endswith("=NATIVE") for line in accepted_frame_lines),
                "PUBLIC": sum(line.endswith("=PUBLIC") for line in accepted_frame_lines),
            },
            **resource_summary(samples),
            "marks_total": len(seg_marks),
-           "probe_file": str(probe_file),
+           "probe_file": str(probe_file) if probe_file is not None else None,
            "host_log_file": str(host_log_file),
            "host_log_sha256": file_sha256(host_log_file),
            "host_log": reader.lines[-25:]}
@@ -839,7 +898,12 @@ def main():
     ap.add_argument("--gate-scope", choices=("full", "one-viewer"),
                     default="full", help="one-viewer performs the three 1V A/B/A arms; "
                                          "no seven-segment rerun")
+    ap.add_argument("--product-resources", action="store_true",
+                    help="same installed tree, no diagnostic probes or window observer; "
+                         "resource comparison only, not physical presentation")
     args = ap.parse_args()
+    if args.product_resources and Path(args.dist_a).resolve() != Path(args.dist_b).resolve():
+        ap.error("--product-resources requires the same directory for --dist-a and --dist-b")
     args.port = args.port or None
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -854,14 +918,7 @@ def main():
 
     results = []
     partial = outdir / "partial-results.jsonl"
-    if args.gate_scope == "one-viewer":
-        plan = [("A1-1v", "A", 1, 20), ("B-1v", "B", 1, 20),
-                ("A2-1v", "A", 1, 20)]
-    else:
-        plan = [("A-0v", "A", 0, 10), ("A-1v", "A", 1, 20),
-                ("A-2v", "A", 2, 14), ("B-0v", "B", 0, 10),
-                ("B-1v", "B", 1, 20), ("B-2v", "B", 2, 14),
-                ("A-rollback-1v", "A", 1, 12)]
+    plan = resource_plan(args.gate_scope, args.product_resources)
     dists = {"A": Path(args.dist_a), "B": Path(args.dist_b)}
     for name, dist in dists.items():
         manifest = dist / "HYREMOTE-MANIFEST.txt"
@@ -870,22 +927,23 @@ def main():
         if f"SOURCE_SHA={args.source_sha}" not in manifest.read_text(
                 encoding="utf-8", errors="replace"):
             raise RuntimeError(f"dist-{name} is not bound to {args.source_sha}")
-    # Each arm transition, INCLUDING rollback A, is a fresh installation.
-    # Reusing the first A directory would only prove a cached old install can
-    # still start; it would not exercise the actual rollback operation.
+    # Diagnostic mode retains fresh installations at every arm transition.
+    # Product resource comparisons change only the capture route, reusing the
+    # same fresh installation (not a version upgrade or rollback rehearsal).
     install_token = f"{int(time.time() * 1000)}-{os.getpid()}"
     current = None
     installed_dir = None
     try:
         for label, arm, viewers, seconds in plan:
-            if current != arm:
+            if installed_dir is None or (not args.product_resources and current != arm):
                 installed_dir = Path(f"{args.active_dir}-{install_token}-{label}")
                 log(f"installing dist-{arm} -> {installed_dir}")
                 materialize(dists[arm], installed_dir, Path(args.fixture_exe))
                 current = arm
                 time.sleep(0.5)
             r = run_segment(label, args, viewers, seconds, port,
-                            capture_marks=True, active_dir=str(installed_dir))
+                            capture_marks=not args.product_resources,
+                            active_dir=str(installed_dir))
             results.append(r)
             with partial.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(r) + "\n")
@@ -902,6 +960,8 @@ def main():
     summary = {"source_sha_b": args.source_sha,
                "source_sha_a": args.source_sha,
                "backend": args.backend,
+               "measurement_mode": "product-resources" if args.product_resources else "diagnostic",
+               "physical_presentation_qualification_eligible": False,
                "scenario": args.scenario, "size": args.size,
                "phase_ms": args.phase_ms, "vnc": args.vncviewer,
                "segments": results}
