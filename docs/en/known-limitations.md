@@ -8,7 +8,7 @@ See [`../compatibility.md`](../compatibility.md) for the exact current matrix.
 
 ## Current product line
 
-The current product line is **V0.3.0.0 Product Preview**. It references:
+The latest published release is **V0.3.5.1** (source distribution); V0.3.5.2 is an activated but unreleased customer-maintenance train. The current product line continues the V0.3.0.0 productization baseline and references:
 
 - Windows x86_64;
 - Linux x86_64;
@@ -19,7 +19,7 @@ Qt 5.15 LTS, embedded Linux, ARM64, and additional QPA private-ABI combinations 
 
 ## Security
 
-V0.3.0.0 is not an Internet-facing remote-access server.
+The current product line is not an Internet-facing remote-access server.
 
 Current limitations:
 
@@ -97,7 +97,7 @@ Held supported key and button state is cleaned up across disconnect and Runtime 
 
 ## Session model
 
-V0.3.0.0 exposes an operational connection count, not a full authenticated session-management API.
+The current product line exposes an operational connection count, not a full authenticated session-management API.
 
 `connectedClientCount()` tells the application how many clients are currently connected. It does not provide:
 
@@ -111,7 +111,7 @@ V0.3.0.0 exposes an operational connection count, not a full authenticated sessi
 
 ## QML API
 
-The QML API is a peer integration technology in the V0.3.0.0 line and uses the same Shared Runtime as the C++ API.
+The QML API is a peer integration technology in the current product line and uses the same Shared Runtime as the C++ API.
 
 It does not create a second Runtime. The installed-SDK learning and deployment experience, plus broader qualification, are still being completed.
 
@@ -119,7 +119,7 @@ It does not create a second Runtime. The installed-SDK learning and deployment e
 
 ## Generic Plugin
 
-Generic Plugin is a peer zero-code integration technology in the V0.3.0.0 line.
+Generic Plugin is a peer zero-code integration technology in the current product line.
 
 Its contract is that the application's native Qt platform remains authoritative. A deployment that unexpectedly changes the application platform identity to `hyremote` is not a valid Generic configuration.
 
@@ -127,7 +127,7 @@ Generic does not inherit QPA private-ABI compatibility claims.
 
 ## QPA
 
-QPA is a peer integration technology in the V0.3.0.0 line. It is narrower than Generic because it depends on the exact Qt private ABI.
+QPA is a peer integration technology in the current product line. It is narrower than Generic because it depends on the exact Qt private ABI.
 
 Limitations:
 
@@ -153,7 +153,7 @@ This does not create a blanket claim for arbitrary native or foreign windows.
 
 ## Performance
 
-V0.3.0.0 is a correctness-first, CPU-readable baseline.
+The current product line is a correctness-first, CPU-readable baseline.
 
 It does not promise:
 

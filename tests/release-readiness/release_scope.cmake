@@ -407,7 +407,9 @@ if(DEFINED HYREMOTE_SCOPE_SELF_TEST AND HYREMOTE_SCOPE_SELF_TEST)
             "0.3.0.0|264,240,335||0.2.0.0"
             "0.3.4.0|265,566,603||0.3.3.0"
             "0.3.5.0|591,589||0.3.4.0"
-            "0.3.6.0|581,582,583,584,585,590,586||0.3.5.0")
+            "0.3.5.2|1105||0.3.5.1"
+            "0.3.6.0|609||0.3.5.2"
+            "0.3.7.0|581,582,583,584,585,590,586||0.3.6.0")
         string(REPLACE "|" ";" parts "${expectation}")
         list(GET parts 0 expectation_version)
         list(GET parts 1 expectation_children)
@@ -482,6 +484,7 @@ if(DEFINED HYREMOTE_SCOPE_SELF_TEST AND HYREMOTE_SCOPE_SELF_TEST)
     expect_refusal("1.1.0.0 refuses: no post-GA fixed technical slot" "1.1.0.0")
     # 0.3.5.0 is an admitted train since 2026-10-29 (asserted by the exact-train table above); a version that was
     # merely planned and never admitted still never resolves.
+    expect_refusal("conditional Docker not yet admitted" "0.3.8.0")
     expect_refusal("unknown future 0.3.9.0 is refused until independently admitted" "0.3.9.0")
 
     # 15. A malformed authority is refused.

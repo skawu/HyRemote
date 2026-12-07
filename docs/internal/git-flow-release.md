@@ -61,16 +61,21 @@ Remove that marker only after the complete milestone gate passes and before the 
 
 ## 3. Short-lived branches
 
-### `feature/<issue>-<topic>`
+### `feature/<topic>`
+
+New ordinary feature and hotfix branches use a semantic lowercase kebab-case topic (for example `feature/qt-quick-capture`). Put exactly one owning `Issue: #N` line in the PR body. The gate validates a real Issue in this repository, not a PR. Previously created numbered branches remain compatible during transition; do not create new ones. The exact numbered protected release-preparation exception and release/backmerge names are unchanged. If an older release/main base still runs the old policy, retain its required format until the reviewed policy reaches that base.
 
 - create from `develop`;
 - link an Issue/WBS item;
 - target `develop`;
 - stay Draft while mandatory evidence is unavailable;
 - include bounded implementation/tests/docs in the same line when practical;
-- delete the branch ref after its PR is merged, superseded or closed, provided it is not the head of another open PR.
+- 分支引用只有在关联 PR 已合并、当前 HEAD 与该已合并 PR 的 HEAD 完全一致，且该分支不是其他开放 PR 的头分支时才允许删除。PR 关闭但未合并不证明提交已进入已接受历史；必须保留分支，等待 Owner 根据独立证据处置。补丁被复制或 cherry-pick 到其他 PR，不会改变原 PR 的合并状态，也不构成删除依据。
+- delete the branch ref only when its PR is merged, the current branch HEAD exactly matches that merged PR head, and it is not the head of another open PR. A PR closed without merging does not prove that its commits reached accepted history; retain the branch for explicit Owner disposition. Copying or cherry-picking the same patch to another PR does not change the original PR's merge state or authorize deletion.
 
-Historical Issue/PR/commit evidence is durable audit history; a stale branch ref is not. Do not force-push historical refs merely to make ancestry look linear, but do prune refs whose work line is no longer active. See `docs/internal/branch-lifecycle.md`.
+历史 Issue/PR/commit 证据是持久审计记录；陈旧分支引用不是。不得仅为让提交祖先关系看起来线性而强制推送历史引用。分支清理必须遵循 `docs/internal/branch-lifecycle.md` 的“已合并 PR 精确 HEAD”规则；关闭但未合并、HEAD 超前或归属不明的引用必须保留，等待 Owner 依据证据处置。
+
+Historical Issue/PR/commit evidence is durable audit history; a stale branch ref is not. Do not force-push historical refs merely to make ancestry look linear. Branch cleanup must follow the exact merged-PR HEAD rule in `docs/internal/branch-lifecycle.md`; closed-unmerged, advanced-head or unattributed refs must be retained for evidence-based Owner disposition.
 
 ### `release/vX.Y.Z.W`
 
@@ -93,7 +98,7 @@ Create only for a feature-complete milestone candidate.
 - must contain the tagged release commit;
 - restore the development version sentinel `0.0.0` before merging.
 
-### `hotfix/<issue>-<topic>`
+### `hotfix/<topic>`
 
 Use only for corrections to an already released `main` version. A hotfix may not smuggle in a new integration mode or platform capability.
 
@@ -157,7 +162,6 @@ Local Developer Agent/physical hosts are used only for genuinely local-only evid
 | `V0.1.0.0` | `release/v0.1.0.0` | `docs/releases/v0.1.0.0.md` | `v0.1.0.0` |
 | `V0.2.0.0` | `release/v0.2.0.0` | `docs/releases/v0.2.0.0.md` | `v0.2.0.0` |
 | `V0.3.0.0` | `release/v0.3.0.0` | `docs/releases/v0.3.0.0.md` | `v0.3.0.0` |
-| `V0.3.6.0` | `release/v0.3.6.0` | `docs/releases/v0.3.6.0.md` | `v0.3.6.0` |
 | `V0.4.0.0` (+ `V0.4.0.x`) | `release/v0.4.0.0` | `docs/releases/v0.4.0.0.md` | `v0.4.0.0` |
 | `V1.0.0.0` | `release/v1.0.0.0` | `docs/releases/v1.0.0.0.md` | `v1.0.0.0` |
 
@@ -213,6 +217,13 @@ After all gates pass:
 10. backmerge/reconcile to `develop` and restore `0.0.0`.
 
 Do not tag a release-branch commit that was never merged to `main`; do not create lightweight milestone tags; do not move/reuse release tags.
+
+### Public GitHub Release presentation / 正式发行展示
+
+- The public Release title must equal `HyRemote V<Major.Minor.Feature.Maintenance>` exactly (for example `HyRemote V0.3.5.2`). Do not append customer-maintenance, Feature, implementation, qualification or development-stage labels. The version digits, annotated tag name and internal train classifications are not changed.
+- Before final release promotion, the Cloud Owner prepares and independently reviews the Chinese and English public copy against the exact accepted engineering scope. The public copy is **not** a dump of candidate/acceptance notes: present user-relevant changes, qualified compatibility, actual delivery, upgrade/rollback, security and known limitations in plain language; keep internal statuses, commit IDs, CI job names, test counts, artifact identities and technical diagnosis in the tagged engineering record or Issues/CI. Link the exact tagged record. Chinese headings must be Chinese and English headings English; both languages must convey the same factual scope. Never imply unmeasured performance gains, new platform support, binary redistribution compliance or stronger security than established.
+- After post-tag audit passes, create the GitHub Release with the reviewed public title and copy, the existing annotated tag and only authorized assets. Read back the actual title, body, tag/peeled identity, draft/prerelease state, target and asset list; compare against the approved copy and accepted release. Record the read-back evidence in the owning release Issue. A tag audit alone does not verify public presentation. Correct presentation defects by editing the existing Release metadata only, then read back again; do not move a tag, rewrite tagged files, reissue the version or rerun product tests for metadata-only corrections.
+- 本节为既有正式发行验收中的公开展示审查与回读要求，不增加独立测试矩阵、改变任何发行保护或要求 Human 额外审批。内部候选/验收说明继续满足现有机器门禁，已发布历史记录保持不变。
 
 ## 9. Maintenance releases
 

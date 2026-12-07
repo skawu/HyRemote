@@ -1,3 +1,0 @@
-# Archived evidence is byte-exact. Never normalize its line endings: the
-# raw Work records are CRLF and must hash identically to the original run.
-* -text

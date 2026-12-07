@@ -13,8 +13,10 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
 #include <QQuickPaintedItem>
 #include <QQuickWindow>
+#include <QThread>
 #include <QTimer>
 #include <QWheelEvent>
 #include <QSysInfo>
@@ -45,6 +47,7 @@
 #include <vector>
 
 #include "detail/component_factories.hpp"
+#include "detail/hy_gui_run_receiver.hpp"
 #include "detail/readback_frame_storage.hpp"
 #include "detail/cursor_mapping.hpp"
 #include "quick/quick_capture_backend.hpp"
@@ -113,6 +116,7 @@ class ControlledQuickSource final : public hyremote::CaptureSource
 public:
     bool running = false;
     bool startsSuccessfully = true;
+    std::optional<hyremote::CaptureEvent> eventOnStart;
     bool acceptsRequests = true;
     int releaseCalls = 0; // #790 zero-viewer idle-resource releases
     std::vector<hyremote::CaptureRequestId> accepted;
@@ -133,11 +137,15 @@ public:
     {
         if (!startsSuccessfully)
             return false;
-        std::lock_guard<std::mutex> lock(callbackMutex);
-        running = true;
-        accepted.clear();
-        onFrame = std::move(frame);
-        onEvent = std::move(event);
+        {
+            std::lock_guard<std::mutex> lock(callbackMutex);
+            running = true;
+            accepted.clear();
+            onFrame = std::move(frame);
+            onEvent = std::move(event);
+        }
+        if (eventOnStart)
+            emitEvent(*eventOnStart);
         return true;
     }
     void stop() noexcept override
@@ -257,6 +265,34 @@ void testAdaptiveQuickSceneGraphInvalidationFailClosed()
     source.stop();
 }
 
+void testAdaptiveQuickPublicOnlyRunHasNoSceneGraphSlot()
+{
+    QQuickWindow window;
+    auto native = std::make_unique<ControlledQuickSource>();
+    auto publicQt = std::make_unique<ControlledQuickSource>();
+    native->startsSuccessfully = false;
+    auto *primary = native.get();
+    auto *backup = publicQt.get();
+    HyRemote::detail::AdaptiveQuickCaptureSource source(
+        &window, std::move(native), std::move(publicQt));
+    std::vector<hyremote::RemoteFrame> frames;
+    CHECK(source.start([&](hyremote::RemoteFrame f) {
+        frames.push_back(std::move(f));
+    }, [](const hyremote::CaptureEvent &) {}));
+    CHECK(!primary->running); // a failed native start owns no render slot
+    CHECK(source.requestFrame({83, hyremote::Clock::now()}));
+    CHECK(backup->accepted.size() == 1 && backup->accepted[0] == 83);
+    // The render-thread signal must not revoke a public-only run's surface
+    // epoch: Qt delivers it on the render thread, and no started native
+    // backend exists to service the slot.
+    const bool invalidated = QMetaObject::invokeMethod(
+        &window, "sceneGraphInvalidated", Qt::DirectConnection);
+    CHECK(invalidated);
+    backup->complete(83, true);
+    CHECK(frames.size() == 1 && frames[0].storage);
+    source.stop();
+}
+
 void testNativeReadbackBatchTimeoutIsOneFailure()
 {
     using hyremote::CaptureRequest;
@@ -277,6 +313,27 @@ void testNativeReadbackBatchTimeoutIsOneFailure()
     CHECK(HyRemote::detail::retireTimedOutReadbackBatch(
         queued, 103, expired));
     CHECK(expired.size() == 3 && queued.empty());
+}
+
+void testAdaptiveSameStackStopInsideEvent()
+{
+    auto native = std::make_unique<ControlledQuickSource>();
+    auto publicQt = std::make_unique<ControlledQuickSource>();
+    auto *primary = native.get();
+    HyRemote::detail::AdaptiveQuickCaptureSource source(
+        nullptr, std::move(native), std::move(publicQt));
+    bool stoppedFromCallback = false;
+    CHECK(source.start([](hyremote::RemoteFrame) {},
+                       [&](const hyremote::CaptureEvent &) {
+                           stoppedFromCallback = true;
+                           // Must not wait for this same callback.
+                           source.stop();
+                       }));
+    primary->emitEvent({hyremote::CaptureEventCode::TemporarilyUnavailable,
+                        "same-stack stop", true});
+    CHECK(stoppedFromCallback);
+    // Stop is idempotent and all admitted callbacks have now drained.
+    source.stop();
 }
 
 void testAdaptiveNativeFailureEventCountsOncePerGpuBatch()
@@ -605,6 +662,26 @@ void testAdaptiveQuickCapabilityStartRejectionAndBoundedAdmission()
     {
         auto native = std::make_unique<ControlledQuickSource>();
         auto publicQt = std::make_unique<ControlledQuickSource>();
+        auto *primary = native.get();
+        auto *backup = publicQt.get();
+        native->eventOnStart = hyremote::CaptureEvent{
+            hyremote::CaptureEventCode::BackendFailure, "native startup invalidated", false};
+        HyRemote::detail::AdaptiveQuickCaptureSource source(
+            nullptr, std::move(native), std::move(publicQt));
+        std::vector<hyremote::RemoteFrame> received;
+        CHECK(source.start([&](hyremote::RemoteFrame f) {
+            received.push_back(std::move(f));
+        }, [](const hyremote::CaptureEvent &) {}));
+        CHECK(source.requestFrame({40, hyremote::Clock::now()}));
+        CHECK(primary->accepted.empty());
+        CHECK(backup->accepted.size() == 1 && backup->accepted.back() == 40);
+        backup->complete(40, true);
+        CHECK(received.size() == 1 && received.back().storage);
+        source.stop();
+    }
+    {
+        auto native = std::make_unique<ControlledQuickSource>();
+        auto publicQt = std::make_unique<ControlledQuickSource>();
         auto *backup = publicQt.get();
         native->startsSuccessfully = false; // unsupported native capability
         HyRemote::detail::AdaptiveQuickCaptureSource source(
@@ -711,6 +788,55 @@ void testAdoptReadbackStorageNoSecondFullFrame()
     auto invalid = adoptReadbackFrameStorage(
         std::shared_ptr<std::byte>{}, 24, 12, 8, 2, ReadbackRowOrder::TopDown);
     CHECK(!invalid);
+
+    // The D3D11 render callback reuses a slot only while no published frame
+    // still owns its pixels; otherwise it must allocate instead of mutating
+    // bytes already delivered to Core/transport.
+    using HyRemote::detail::ReadbackBufferSlot;
+    ReadbackBufferSlot slot;
+    auto first = slot.acquire(24);
+    CHECK(first != nullptr);
+    if (!first)
+        return;
+    const auto *firstBytes = first.get();
+    slot.complete(firstBytes);
+    first.reset(); // only the slot owns it after the readback is terminal
+    auto reused = slot.acquire(24);
+    CHECK(reused != nullptr);
+    CHECK(reused.get() == firstBytes);
+    if (!reused)
+        return;
+    auto published = adoptReadbackFrameStorage(
+        reused, 24, 12, 8, 2, ReadbackRowOrder::TopDown,
+        ReadbackPixelOrder::Bgra8888);
+    CHECK(published != nullptr);
+    slot.complete(reused.get());
+    reused.reset();
+    auto whilePublished = slot.acquire(24);
+    CHECK(whilePublished != nullptr);
+    CHECK(whilePublished.get() != firstBytes);
+    slot.complete(whilePublished.get());
+    whilePublished.reset();
+    published.reset();
+    slot.reset();
+    CHECK(slot.acquire(8) != nullptr);
+
+    ReadbackBufferSlot active;
+    auto pending = active.acquire(8);
+    auto another = active.acquire(8);
+    CHECK(pending != nullptr);
+    CHECK(another != nullptr);
+    CHECK(another.get() != pending.get()); // in-flight bytes are never reused
+
+    // A late completion from a released generation must not unlock a new one.
+    const auto *staleBytes = pending.get();
+    active.reset(); // full source release path
+    auto fresh = active.acquire(8);
+    CHECK(fresh != nullptr);
+    active.complete(staleBytes);
+    auto stillInFlight = active.acquire(8);
+    CHECK(stillInFlight != nullptr);
+    CHECK(stillInFlight.get() != fresh.get());
 }
 
 void testReadbackFrameStorageRowOrderAndPitch()
@@ -2220,6 +2346,7 @@ void testQuickGlPboSessionReuseAndInvalidationRecovery(bool requireGl)
         return;
     }
     CHECK(result.pixelsOk);
+    CHECK(result.rowOrderOk);
     CHECK(result.zeroViewerNoReadback);
     CHECK(result.buffersCreated == 2);
     CHECK(result.bufferDataCalls == 2);
@@ -2262,6 +2389,8 @@ void testQuickGlPboFallbackPolicy()
     CHECK(result.ran);
     CHECK(result.oneArmPerRender);
     CHECK(result.armReleasedByRender);
+    CHECK(result.staleTimerIsNoOp);
+    CHECK(result.noDemandSkipsGl);
     CHECK(result.glFallbackDelayMs == 0);
     CHECK(result.d3dFallbackDelayMs == 17);
     CHECK(result.ok);
@@ -2374,13 +2503,17 @@ void testQuickGlPboStopFromNonGuiThread(bool requireGl)
     CHECK(source->requestFrame({601, hyremote::Clock::now()}));
     QCoreApplication::processEvents();
 
-    std::atomic<bool> done{false};
-    std::thread caller([&] {
+    const auto before = HyRemote::detail::quickGlPboStopPostEvidence();
+    HyRemote::detail::quickGlPboRejectNextStopPostForTest(1);
+    std::atomic<unsigned> done{0};
+    auto stop = [&] {
         source->stop();
-        done.store(true);
-    });
+        ++done;
+    };
+    std::thread caller(stop);
+    std::thread secondCaller(stop);
     const auto startedAt = std::chrono::steady_clock::now();
-    while (!done.load()) {
+    while (done.load() != 2) {
         QCoreApplication::processEvents();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (std::chrono::duration<double, std::milli>(
@@ -2388,8 +2521,12 @@ void testQuickGlPboStopFromNonGuiThread(bool requireGl)
             break;
     }
     caller.join();
-    CHECK(done.load());
-    std::cerr << "WIN962_NONGUI_STOP=" << (done.load() ? "PASS" : "TIMEOUT")
+    secondCaller.join();
+    const auto after = HyRemote::detail::quickGlPboStopPostEvidence();
+    CHECK(done.load() == 2);
+    CHECK(after.failures == before.failures + 1);
+    CHECK(after.accepted == before.accepted + 1);
+    std::cerr << "WIN962_NONGUI_STOP=" << (done.load() == 2 ? "PASS" : "TIMEOUT")
               << std::endl;
 }
 
@@ -2476,6 +2613,104 @@ void testD3d11RetirementGateSingleFlightAcrossEpochs()
     CHECK(!gate.timerArmed());
     CHECK(gate.forcedRenders() == 0);
     CHECK(gate.arm(true).has_value()); // fallback remains possible
+
+    // #1177 review P1: the final bounded retirement frame decides at its own
+    // post-Present edge. Failing at that frame's afterRendering would destroy
+    // a readback that only becomes mappable once that frame is submitted.
+    using HyRemote::detail::QuickReadbackNotReady;
+    CHECK(HyRemote::detail::quickReadbackNotReadyAction(false, 0)
+          == QuickReadbackNotReady::PumpNextRender);
+    CHECK(HyRemote::detail::quickReadbackNotReadyAction(
+              true, QuickReadbackTiming::maxExtraRenders - 1)
+          == QuickReadbackNotReady::PumpNextRender);
+    CHECK(HyRemote::detail::quickReadbackNotReadyAction(
+              false, QuickReadbackTiming::maxExtraRenders)
+          == QuickReadbackNotReady::AwaitFrameEnd);
+    CHECK(HyRemote::detail::quickReadbackNotReadyAction(
+              true, QuickReadbackTiming::maxExtraRenders)
+          == QuickReadbackNotReady::Fail);
+    std::cerr << "WIN1177_FRAME_END_RETIRE=PASS" << std::endl;
+}
+
+// P1 (#1170 review): a direct Qt quit must retire the run receiver before
+// aboutToQuit returns. exec() only processes DeferredDelete afterwards, so a
+// stop that posted a blocking call at that point would never be served.
+void testQuickRunReceiverRetiresAtQtQuit()
+{
+    HyRemote::detail::resetFactories();
+
+    QQuickWindow window;
+    window.resize(64, 48);
+
+    // The shared mechanism the public capture, Quick input and cursor
+    // providers now use: the receiver must be gone once exec() returns, and a
+    // closure parked on it must never run.
+    HyRemote::detail::GuiRunReceiver run;
+    CHECK(run.begin(QThread::currentThread(), [] {}));
+    QPointer<QObject> receiver = run.receiver();
+    CHECK(!receiver.isNull());
+    std::atomic<int> queuedRuns{0};
+
+    // A real public capture run uses the same mechanism.
+    const QByteArray previousBackend = qgetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", "public");
+    HyRemote::detail::TargetComponents components =
+        HyRemote::detail::createTargetComponents(&window, true);
+    if (previousBackend.isNull())
+        qunsetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    else
+        qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", previousBackend);
+    CHECK(components.capture != nullptr);
+    CHECK(components.input != nullptr);
+    std::atomic<int> frames{0};
+    CHECK(components.capture->start([&](hyremote::RemoteFrame) { ++frames; },
+                                    [](const hyremote::CaptureEvent &) {}));
+
+    // Quit first, then park the sender: aboutToQuit retires the run receivers
+    // during exit(), so neither the parked closure nor the admitted capture
+    // batch is delivered after exec() returned.
+    QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(0); });
+    CHECK(QMetaObject::invokeMethod(run.receiver(), [&] { ++queuedRuns; },
+                                    Qt::QueuedConnection));
+    CHECK(components.capture->requestFrame({901, hyremote::Clock::now()}));
+
+    CHECK(QCoreApplication::exec() == 0);
+    CHECK(run.retired());
+    CHECK(receiver.isNull());
+    CHECK(queuedRuns.load() == 0);
+    CHECK(frames.load() == 0);
+
+    // Nothing may be posted to an application that already stopped
+    // dispatching: a worker stop must complete on its own, not time out.
+    if (receiver.isNull()) {
+        std::atomic<bool> stoppedOnWorker{false};
+        std::thread stopper([&] {
+            components.capture->stop();
+            components.input->shutdown();
+            stoppedOnWorker.store(true);
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!stoppedOnWorker.load() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(stoppedOnWorker.load());
+        if (stoppedOnWorker.load())
+            stopper.join();
+        else
+            stopper.detach(); // a regression must fail here, not hang the run
+        std::cerr << "QTDIRECTQUIT_RETIRE="
+                  << (stoppedOnWorker.load() ? "PASS" : "FAIL") << std::endl;
+    }
+
+    // A host can enter a new event loop after Qt retired the previous run.
+    // A new run must be admitted when that event loop services GUI calls.
+    bool restarted = false;
+    QTimer::singleShot(0, qApp, [&] {
+        restarted = run.begin(QThread::currentThread(), [] {});
+        QCoreApplication::exit(0);
+    });
+    CHECK(QCoreApplication::exec() == 0);
+    CHECK(restarted);
+    CHECK(run.retired());
 }
 
 int main(int argc, char **argv)
@@ -2513,6 +2748,8 @@ int main(int argc, char **argv)
     testQuickGlPboIdleSubmissionRejectionKeepsEdge();
 #endif
     if (qEnvironmentVariableIsSet("HYREMOTE_QUICK_PUBLIC_PROFILE")) {
+        // 公共采集基准必须明确选择公共路径，不能随产品默认值改变。
+        qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", "public");
         runPublicQuickProfile();
         HyRemote::detail::resetFactories();
         return failures == 0 ? 0 : 1;
@@ -2521,6 +2758,8 @@ int main(int argc, char **argv)
     testD3d11RetirementGateSingleFlightAcrossEpochs();
     testUpstreamQtGrabTargetDprVersionContract();
     testAdaptiveQuickSceneGraphInvalidationFailClosed();
+    testAdaptiveQuickPublicOnlyRunHasNoSceneGraphSlot();
+    testAdaptiveSameStackStopInsideEvent();
     testNativeReadbackBatchTimeoutIsOneFailure();
     testAdaptiveNativeFailureEventCountsOncePerGpuBatch();
     testAdaptiveQuickMalformedNativeFramesTriggerFallback();
@@ -2536,10 +2775,19 @@ int main(int argc, char **argv)
     testQuickRendererCapabilityRouting();
     testCaptureCapabilityContract();
     testD3d11TargetAdmission();
+    // 这两个用例验证 grabToImage 特定契约：resize 后一次请求
+    // 即重试成功、不同 GUI 批次使用独立 grab storage。
+    // 原生按 surface epoch 撤销旧请求、同次 GPU 读回可以共享 storage。
+    const QByteArray previousBackend = qgetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", "public");
     testQuickFactoryAndOwnedFrame();
+    testQuickDeferredRequestsKeepOrderAndFreshPixels();
+    if (previousBackend.isNull())
+        qunsetenv("HYREMOTE_QUICK_CAPTURE_BACKEND");
+    else
+        qputenv("HYREMOTE_QUICK_CAPTURE_BACKEND", previousBackend);
     testQuickQueuedRequestsCoalesceWithoutReplayingStalePixels();
     testQuickSingleFlightDispatchPolicy();
-    testQuickDeferredRequestsKeepOrderAndFreshPixels();
     testQuickSingleFlightHiddenRetryQueuesAndDrains();
     testQuickQueuedRequestsDoNotCrossStopRestart();
     testCompletedQuickGrabsCancelTimeouts();
@@ -2549,6 +2797,9 @@ int main(int argc, char **argv)
     testQuickHiddenBatchCompletesEveryAcceptedRequest();
     testQuickInputIsQueuedToWindow();
     testQueuedQuickInputIsDroppedWhenSinkIsDestroyed();
+    // Last: a real quit ends the process-wide event dispatch, so this case
+    // must not run before the ordinary Quick scenarios.
+    testQuickRunReceiverRetiresAtQtQuit();
 
     HyRemote::detail::resetFactories();
     if (failures != 0)

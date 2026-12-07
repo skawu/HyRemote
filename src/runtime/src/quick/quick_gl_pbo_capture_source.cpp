@@ -7,6 +7,9 @@
 #include "quick/quick_gl_pbo_map_policy.hpp"
 #include "quick/quick_readback_timing.hpp"
 #include "quick/quick_readback_batch.hpp"
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+#  include "quick/quick_target.hpp"
+#endif
 
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -135,13 +138,19 @@ inline bool hasRequiredPboFenceApi(const QOpenGLContext *ctx) noexcept
     if (!ctx)
         return false;
     const auto version = ctx->format();
-    // GLES 3.0 provides PBO, mapBufferRange and GLsync in core.
-    // Desktop GLsync is only core as of OpenGL 3.2; advertising GL 3.0
-    // alone is NOT sufficient for glFenceSync or a safe async provider.
-    if (ctx->isOpenGLES())
-        return version.majorVersion() >= 3;
-    return version.majorVersion() > 3
-        || (version.majorVersion() == 3 && version.minorVersion() >= 2);
+    // GL 3.0 supplies the buffer/map operations; ARB_sync can supply
+    // the remaining fence operations without a 3.2 core context.
+    if (version.majorVersion() < 3)
+        return false;
+    if (!ctx->isOpenGLES() && version.majorVersion() == 3
+        && version.minorVersion() < 2
+        && !ctx->hasExtension(QByteArrayLiteral("GL_ARB_sync")))
+        return false;
+    return ctx->getProcAddress("glMapBufferRange")
+        && ctx->getProcAddress("glUnmapBuffer")
+        && ctx->getProcAddress("glFenceSync")
+        && ctx->getProcAddress("glClientWaitSync")
+        && ctx->getProcAddress("glDeleteSync");
 }
 
 inline qreal captureWindowDpr(QQuickWindow *window) noexcept
@@ -175,6 +184,8 @@ struct GlRetireJob {
 
 struct GlRetireResult {
     GlRetireJob job;
+    // Owned RGBA rows in top-down order. GL readPixels writes bottom-up, so
+    // the retire worker normalizes row order inside the mapped PBO window.
     std::shared_ptr<std::byte> pixels; // null on failure
     const char *failure = nullptr;
 };
@@ -268,6 +279,13 @@ protected:
     {
         if (!m_context || !m_surface || !m_context->makeCurrent(m_surface)) {
             failQueued("GL shared context worker could not become current");
+            delete m_context;
+            m_context = nullptr;
+            return;
+        }
+        if (!hasRequiredPboFenceApi(m_context)) {
+            failQueued("GL shared context lacks required PBO/fence operations");
+            m_context->doneCurrent();
             delete m_context;
             m_context = nullptr;
             return;
@@ -389,8 +407,20 @@ private:
                 }
                 if (!owned)
                     mapFailure = "GL PBO CPU frame allocation failed";
-                else
-                    std::memcpy(owned.get(), mapped, bytes);
+                else {
+                    // #1152 review: read each GPU bottom-up row once and write
+                    // it straight into its top-down CPU destination. This
+                    // removes the later in-place row-swap scratch/2x copies;
+                    // the mapped pointer never outlives this scope.
+                    HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
+                    const std::size_t rowBytes =
+                        static_cast<std::size_t>(readbackWidth) * 4u;
+                    for (std::size_t y = 0; y < readbackHeight; ++y) {
+                        std::memcpy(owned.get()
+                                        + (readbackHeight - y - 1u) * rowBytes,
+                                    mapped + y * rowBytes, rowBytes);
+                    }
+                }
                 if (!gl->glUnmapBuffer(kPackTarget) && mapFailure == nullptr)
                     mapFailure = "GL PBO unmap failed";
             }
@@ -447,6 +477,10 @@ private:
 class GlPboCaptureSource final : public hyremote::CaptureSource
 {
 public:
+    // Which lifecycle edge reached the GUI teardown. Only the target's own
+    // destruction is exempt from the render-loop barrier.
+    enum class StopOrigin : unsigned char { Gui, Foreign, TargetDestroyed };
+
     // #790 review (P1): deterministic GPU-free rejection probe. It runs the
     // real maybeQueueIdleRelease decision against a private State; the class is
     // internal (anonymous namespace), so this seam never leaks into any API.
@@ -463,6 +497,8 @@ public:
         // in that case; it would deadlock the source destructor.
         bool stopComplete = true;
         bool stopInProgress = false;
+        bool foreignStopInFlight = false;
+        QObject *stopDispatcher = nullptr;
         bool windowBound = false;
         bool connected = false;
         bool kickPosted = false;
@@ -493,6 +529,9 @@ public:
         QPointer<QOpenGLContext> workerRenderContext;
         QObject *dispatcher = nullptr;
         QMetaObject::Connection workerFinished;
+        // One-shot identity for the GL fallback QTimer. A late callback from
+        // an earlier arm may not clear or act on a newer arm in the same run.
+        std::uint64_t fallbackArmTicket = 0;
         std::uint64_t contextEpoch = 0;
         bool workerStopRequested = false;
         bool workerFailed = false;
@@ -524,9 +563,9 @@ public:
                 ++state.renderCallbacksInFlight;
                 // A natural or fallback Qt frame has arrived; the single
                 // fallback update armed for this generation is now consumed.
-                // Do not release it in the timer callback, or every request
-                // arriving before the frame would force another update().
-                state.fallbackRenderTimerArmed = false;
+                // Advancing the ticket also invalidates any late timer that
+                // was armed before this render.
+                invalidateFallbackArm(state);
             }
         }
         ~RenderCallbackGuard()
@@ -633,7 +672,7 @@ public:
         auto eventHandler = std::make_shared<const hyremote::CaptureEventHandler>(
             std::move(event));
         std::lock_guard<std::mutex> guard(s->mutex);
-        if (s->active || s->window.isNull() || !QCoreApplication::instance())
+        if (!s->stopComplete || s->foreignStopInFlight || s->active || s->window.isNull() || !QCoreApplication::instance())
             return false;
         if (s->window->thread() != QCoreApplication::instance()->thread())
             return false;
@@ -642,6 +681,10 @@ public:
         // calling thread, not just the window's affinity.
         if (QThread::currentThread() != QCoreApplication::instance()->thread())
             return false;
+        s->stopDispatcher = QObject::staticMetaObject.newInstance();
+        if (!s->stopDispatcher)
+            return false;
+        s->stopDispatcher->setParent(QCoreApplication::instance());
         s->stopComplete = false; // includes partially-started GUI objects
         ++s->generation;
         s->queued.clear();
@@ -661,6 +704,12 @@ public:
             surface->create();
             if (!surface->isValid()) {
                 delete surface;
+                // A start that never became active must leave no stop receiver
+                // behind: the receiver is created on this GUI thread and has no
+                // pending stop event of its own.
+                delete s->stopDispatcher;
+                s->stopDispatcher = nullptr;
+                s->stopComplete = true;
                 return false;
             }
             s->offscreen = surface;
@@ -680,7 +729,8 @@ public:
         // the worker before the target or application is torn down.
         s->targetDestroyedConnection = QObject::connect(
             s->window.data(), &QObject::destroyed, s->window.data(),
-            [s] { stopOnGuiThread(s); }, Qt::DirectConnection);
+            [s] { stopOnGuiThread(s, StopOrigin::TargetDestroyed); },
+            Qt::DirectConnection);
         s->appQuitConnection = QObject::connect(
             QCoreApplication::instance(), &QCoreApplication::aboutToQuit,
             QCoreApplication::instance(), [s] { stopOnGuiThread(s); },
@@ -691,78 +741,73 @@ public:
     void stop() noexcept override
     {
         auto s = m_state;
-        bool onGuiThread = false;
-        {
-            std::unique_lock<std::mutex> lock(s->mutex);
-            if (s->stopComplete)
-                return;
-            if (s->stopInProgress) {
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
-            }
-            auto *app = QCoreApplication::instance();
-            if (!app)
-                return; // Qt must outlive an active native CaptureSource
-            onGuiThread = QThread::currentThread() == app->thread();
-        }
-        if (onGuiThread) {
+        auto *app = QCoreApplication::instance();
+        if (app && QThread::currentThread() == app->thread()) {
             stopOnGuiThread(s);
             return;
         }
 
         for (;;) {
-            std::unique_lock<std::mutex> lock(s->mutex);
-            if (s->stopComplete)
-                return;
-            if (s->stopInProgress) {
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
-            }
-            // Hold State::mutex from reading the Qt receiver to the END of
-            // the QUEUED invoke. aboutToQuit() must first acquire this same
-            // lock inside stopOnGuiThread(); thus it cannot complete teardown
-            // and destroy QCoreApplication between our check and Qt post.
-            // Do not cache the QObject* across retry sleeps. Qt::QueuedConnection
-            // posts asynchronously, so the GUI lambda cannot reenter this
-            // mutex while invokeMethod itself is running.
-            auto *app = QCoreApplication::instance();
-            if (!app)
-                return; // abnormal owner-first destruction cannot use Qt
-
-            bool posted = false;
-            if (!consumeNativeStopPostTestRejection(g_quickGlStopPostRejectBudget)) {
-                try {
-                    posted = QMetaObject::invokeMethod(
-                        app, [s] { stopOnGuiThread(s); },
-                        Qt::QueuedConnection);
-                } catch (...) {
-                    // The Qt post allocation can fail; stop() is noexcept.
-                    // Retry after a bounded backoff, not a terminal wait.
+            bool admitted = false;
+            {
+                // A short-lived sender on the calling thread supplies a Qt
+                // blocking signal. Unlike a raw blocking invoke on a pointer,
+                // Qt serializes posting against receiver disconnection/deletion.
+                QObject request;
+                std::unique_lock<std::mutex> lock(s->mutex);
+                if (s->foreignStopInFlight || s->stopInProgress) {
+                    s->drained.wait(lock, [&] {
+                        return s->stopComplete && !s->foreignStopInFlight;
+                    });
+                    return;
                 }
-            }
-            if (posted)
+                if (s->stopComplete)
+                    return;
+                if (!s->stopDispatcher)
+                    return; // Qt must outlive the active source
+
+                if (!consumeNativeStopPostTestRejection(g_quickGlStopPostRejectBudget)) {
+                    try {
+                        admitted = bool(QObject::connect(
+                            &request, &QObject::destroyed, s->stopDispatcher,
+                            [s] { stopOnGuiThread(s, StopOrigin::Foreign); },
+                            Qt::BlockingQueuedConnection));
+                    } catch (...) {
+                        // Connection allocation failed; retry while the run is live.
+                    }
+                }
+                if (!admitted) {
+                    ++g_quickGlStopPostsFailed;
+                    s->drained.wait_for(lock, std::chrono::milliseconds(20),
+                                        [&] { return s->stopComplete; });
+                    continue;
+                }
+                s->foreignStopInFlight = true;
                 ++g_quickGlStopPostsAccepted;
-            else
-                ++g_quickGlStopPostsFailed;
-            if (posted) {
-                // An accepted GUI post (or Qt's direct lifecycle hook)
-                // owns the actual worker/GPU quiescence. Do not return before
-                // the source's terminal stop state has been published.
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
+                lock.unlock();
+                // request's destructor emits destroyed() after the state lock
+                // is released. Qt waits for the metacall event to be destroyed,
+                // or cancels delivery if the direct GUI shutdown won the race.
             }
-            s->drained.wait_for(lock, std::chrono::milliseconds(20),
-                                [&] { return s->stopComplete; });
-            if (s->stopComplete)
-                return;
+
+            {
+                std::unique_lock<std::mutex> lock(s->mutex);
+                s->drained.wait(lock, [&] { return s->stopComplete; });
+                s->foreignStopInFlight = false;
+            }
+            s->drained.notify_all();
+            return;
         }
     }
 
-    static void stopOnGuiThread(const std::shared_ptr<State> &s) noexcept
+    static void stopOnGuiThread(const std::shared_ptr<State> &s,
+                                StopOrigin origin = StopOrigin::Gui) noexcept
     {
+        const bool foreignStop = origin == StopOrigin::Foreign;
         std::unique_ptr<GlRetireWorker> worker;
         QOffscreenSurface *surface = nullptr;
         QObject *dispatcher = nullptr;
+        QObject *stopDispatcher = nullptr;
         {
             std::unique_lock<std::mutex> guard(s->mutex);
             if (s->stopComplete || s->stopInProgress)
@@ -790,10 +835,27 @@ public:
             s->idleRelease.clear();
             s->onFrame = {};
             s->onEvent = {};
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+            // This provider owns its render slots, so it also owns the barrier
+            // that must run between disconnect and resource release. A direct
+            // GUI stop and a Qt quit (aboutToQuit handler) both arrive here on
+            // the GUI thread; a foreign stop arrives through stopDispatcher.
+            // A target being destroyed is already joined by Qt inside its own
+            // render loop and must never be touched. Never hold State::mutex
+            // across Qt's wait.
+            if (origin != StopOrigin::TargetDestroyed) {
+                QQuickWindow *window = s->window.data();
+                guard.unlock();
+                if (quickNativeWindowEligible(window))
+                    window->releaseResources();
+                guard.lock();
+            }
+#endif
             s->drained.wait(guard, [&] { return s->renderCallbacksInFlight == 0; });
             worker = std::move(s->retireWorker);
             surface = std::exchange(s->offscreen, nullptr);
             dispatcher = std::exchange(s->dispatcher, nullptr);
+            stopDispatcher = std::exchange(s->stopDispatcher, nullptr);
             s->workerRenderContext.clear();
             resetReadbackState(*s);
         }
@@ -807,6 +869,22 @@ public:
             ++g_quickGlPboWorkersRetired;
         }
         delete dispatcher; // cancel pending GUI callbacks before unload
+        // The ordinary receiver has no stop event executing on it. The
+        // separate stop receiver is a plain Qt QObject with no timers or
+        // other Runtime work. Never delete it inside its own metacall.
+        if (stopDispatcher) {
+            if (foreignStop) {
+                // The stop receiver is constructed by Qt's own metaobject
+                // (QObject's Q_INVOKABLE constructor), not by Runtime code.
+                // Its deferred deletion contains only Qt code. The blocking
+                // metacall and the short-lived sender retire every Runtime
+                // closure before the foreign caller returns. A destroyed()
+                // observer is not an after-destructor barrier.
+                stopDispatcher->deleteLater();
+            } else {
+                delete stopDispatcher;
+            }
+        }
         if (surface) {
             surface->destroy();
             delete surface;
@@ -953,6 +1031,31 @@ public:
     }
 
 private:
+    // Caller holds s.mutex. A natural Qt render with no capture demand and no
+    // worker lifecycle work has no reason to touch GL or create a worker.
+    static bool hasGlRenderWork(const State &s) noexcept
+    {
+        return !s.queued.empty() || !s.inFlight.empty() || !s.converting.empty()
+            || s.gpuPending || s.cpuConversionPending
+            || s.retireWorker != nullptr || s.workerStopRequested
+            || s.workerFailed || s.idleRelease.pending();
+    }
+
+    // Caller holds s.mutex. Every arm/render/abandon advances the ticket, so
+    // a queued QTimer can only consume the exact arm that created it.
+    static std::uint64_t armFallbackRender(State &s) noexcept
+    {
+        ++s.fallbackArmTicket;
+        s.fallbackRenderTimerArmed = true;
+        return s.fallbackArmTicket;
+    }
+
+    static void invalidateFallbackArm(State &s) noexcept
+    {
+        ++s.fallbackArmTicket;
+        s.fallbackRenderTimerArmed = false;
+    }
+
     static bool shouldArmFallbackRender(const State &s) noexcept
     {
         return s.active && s.dispatcher && !s.fallbackRenderTimerArmed
@@ -977,9 +1080,13 @@ private:
     // Caller holds s.mutex. #967 P95 tail: share the fallback timer decision
     // with the GPU-free state-machine regression so the timer path and its
     // regression cannot drift apart.
+    // Caller holds s.mutex. A stale ticket is ignored without touching the
+    // newer arm; only the owning timer may release its own arm.
     static bool evaluateFallbackRender(
-        State &s, FallbackWindowState windowState) noexcept
+        State &s, FallbackWindowState windowState, std::uint64_t ticket) noexcept
     {
+        if (ticket != s.fallbackArmTicket)
+            return false;
         // #967 review: an invalid or hidden window cannot produce a Qt frame,
         // so it must not keep the arm alive. windowState is a GUI-thread
         // snapshot taken before s->mutex; no QWindow call happens under lock.
@@ -988,14 +1095,20 @@ private:
             && !s.gpuPending
             && !s.cpuConversionPending
             && !s.queued.empty();
-        // #967 P95 tail: an arm whose timer requested no Qt frame must not
-        // outlive that timer. RenderCallbackGuard still owns the release when
-        // a real update is issued, so one render generation keeps at most one
-        // forced update. Releasing here lets the next Core request arm again
-        // instead of waiting for a natural Qt frame on a static surface.
         if (!needsFallbackRender)
-            s.fallbackRenderTimerArmed = false;
+            invalidateFallbackArm(s);
         return needsFallbackRender;
+    }
+
+    static bool fireFallbackRender(State &s, FallbackWindowState windowState,
+                                   std::uint64_t generation,
+                                   std::uint64_t ticket) noexcept
+    {
+        std::lock_guard<std::mutex> guard(s.mutex);
+        if (!s.active || s.generation != generation
+            || !s.fallbackRenderTimerArmed || ticket != s.fallbackArmTicket)
+            return false;
+        return evaluateFallbackRender(s, windowState, ticket);
     }
 
     static void requestFallbackRenderIfNoNormalFrame(
@@ -1009,34 +1122,32 @@ private:
         // A quiet source still uses a bounded explicit update as fallback.
         if (!window)
             return;
-        std::lock_guard<std::mutex> guard(s->mutex);
-        if (s->generation != generation || !shouldArmFallbackRender(*s))
-            return;
-        s->fallbackRenderTimerArmed = true;
-        QTimer::singleShot(kNormalFrameOpportunityMs, s->dispatcher,
-            [s, window, generation] {
-                const FallbackWindowState windowState =
-                    fallbackWindowState(window);
-                bool needsFallbackRender = false;
-                {
-                    std::lock_guard<std::mutex> guard(s->mutex);
-                    if (!s->active || s->generation != generation)
-                        return;
-                    // #967 P95 tail: an arm whose timer produced no Qt frame
-                    // must not survive its own callback. evaluateFallbackRender
-                    // releases it only when no forced update is requested; a
-                    // real update keeps it until RenderCallbackGuard.
-                    needsFallbackRender =
-                        evaluateFallbackRender(*s, windowState);
-                }
-                // needsFallbackRender already implies the Usable snapshot, so
-                // update() is the only post-unlock GUI action. No second
-                // lifetime check can strand a live arm here.
-                if (needsFallbackRender) {
-                    HYREMOTE_P1_COUNT(QuickGlExplicitRender);
-                    window->update();
-                }
-            });
+        std::uint64_t ticket = 0;
+        {
+            std::lock_guard<std::mutex> guard(s->mutex);
+            if (s->generation != generation || !shouldArmFallbackRender(*s))
+                return;
+            ticket = armFallbackRender(*s);
+        }
+        try {
+            QTimer::singleShot(kNormalFrameOpportunityMs, s->dispatcher,
+                [s, window, generation, ticket] {
+                    const FallbackWindowState windowState =
+                        fallbackWindowState(window);
+                    // A stale timer is a no-op: it neither updates nor
+                    // clears the arm owned by a later request.
+                    if (fireFallbackRender(*s, windowState, generation, ticket)) {
+                        HYREMOTE_P1_COUNT(QuickGlExplicitRender);
+                        window->update();
+                    }
+                });
+        } catch (...) {
+            // Qt timer allocation failed; clear only this arm when no newer
+            // arm has already replaced it.
+            std::lock_guard<std::mutex> guard(s->mutex);
+            if (s->fallbackArmTicket == ticket)
+                invalidateFallbackArm(*s);
+        }
     }
 
     static void resetReadbackState(State &s)
@@ -1054,6 +1165,7 @@ private:
         s.pixelHeight = 0;
     }
 
+    template<bool InjectAllocationFailure = false>
     static void onInvalidated(const std::shared_ptr<State> &s, bool sceneGraph = true,
                               const char *reason = nullptr)
     {
@@ -1062,7 +1174,9 @@ private:
             return;
         // If Qt has already destroyed the GL context, its objects are
         // reclaimed by context destruction. Do not touch an invalid context.
-        std::vector<hyremote::CaptureRequest> revoked;
+        std::vector<hyremote::CaptureRequest> revokedQueued;
+        std::vector<hyremote::CaptureRequest> revokedInFlight;
+        std::vector<hyremote::CaptureRequest> revokedConverting;
         std::uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> guard(s->mutex);
@@ -1072,13 +1186,11 @@ private:
                 // A Scene Graph rebuild is a hard source-pixel epoch
                 // boundary. Do not carry an already queued/mapped request
                 // into a newly created GL context or wait 750ms to retire it.
-                revoked.swap(s->queued);
-                revoked.insert(revoked.end(),
-                               s->inFlight.begin(), s->inFlight.end());
-                s->inFlight.clear();
-                revoked.insert(revoked.end(),
-                               s->converting.begin(), s->converting.end());
-                s->converting.clear();
+                // Transfer existing storage without allocating before the
+                // worker/resource retirement below.
+                revokedQueued.swap(s->queued);
+                revokedInFlight.swap(s->inFlight);
+                revokedConverting.swap(s->converting);
             }
             // The worker's finished connection is installed before it starts.
             // Retire its GL resources even if this window never renders again.
@@ -1089,6 +1201,10 @@ private:
             if (sceneGraph)
                 ++g_quickGlPboInvalidations;
             s->gpuPending = false;
+            // The revoked batch owned the conversion slot. Leaving it set
+            // makes onRender() skip a newly queued request until its 750ms
+            // deadline.
+            s->cpuConversionPending = false;
             s->pbo = 0;
             s->fence = nullptr;
             s->pboCapacityBytes = 0;
@@ -1102,26 +1218,49 @@ private:
                 s->connected = false;
             }
         }
-        if (!revoked.empty())
-            reportUnavailable(s, generation, std::move(revoked),
-                              reason ? reason
-                              : (sceneGraph
-                                     ? "Qt GL Scene Graph surface invalidated"
-                                     : "Qt GL render target is not qualified for direct readback"));
+        const char *failureReason = reason ? reason
+            : (sceneGraph ? "Qt GL Scene Graph surface invalidated"
+                          : "Qt GL render target is not qualified for direct readback");
+        reportRevokedBatches<InjectAllocationFailure>(
+            s, generation, failureReason, revokedQueued, revokedInFlight, revokedConverting);
     }
 
+    template<bool InjectAllocationFailure = false, typename... Batches>
+    static void reportRevokedBatches(const std::shared_ptr<State> &s,
+                                     std::uint64_t generation,
+                                     const char *reason,
+                                     Batches &...batches)
+    {
+        bool notifyEvent = true;
+        // Keep the existing queue storage. Merging would allocate after the
+        // first queue was detached and could lose accepted request IDs.
+        for (auto *batch : {&batches...}) {
+            if (batch->empty())
+                continue;
+            reportUnavailable<InjectAllocationFailure>(
+                s, generation, std::move(*batch), reason, notifyEvent);
+            notifyEvent = false;
+        }
+    }
+
+    template<bool InjectAllocationFailure = false>
     static void reportUnavailable(const std::shared_ptr<State> &s,
                                   std::uint64_t generation,
                                   std::vector<hyremote::CaptureRequest> requests,
-                                  const char *reason)
+                                  const char *reason, bool notifyEvent = true)
     {
         std::shared_ptr<DeliveryBatch> batch;
-        try { batch = std::make_shared<DeliveryBatch>(std::move(requests)); }
-        catch (...) {
+        try {
+            // Test instantiation executes the actual allocation-exception
+            // recovery path; the production instantiation has no injection branch.
+            if constexpr (InjectAllocationFailure)
+                throw std::bad_alloc{};
+            batch = std::make_shared<DeliveryBatch>(std::move(requests));
+        } catch (...) {
             finishUndispatched(s, generation, requests);
             return;
         }
-        if (!postToDispatcher(s, [s, generation, batch, reason] {
+        if (!postToDispatcher(s, [s, generation, batch, reason, notifyEvent] {
             std::shared_ptr<const hyremote::FrameReadyHandler> callback;
             std::shared_ptr<const hyremote::CaptureEventHandler> eventCallback;
             CallbackDrain drain{s};
@@ -1135,7 +1274,7 @@ private:
                 ++s->callbacksInFlight;
                 drain.admitted = true;
             }
-            if (eventCallback && *eventCallback) {
+            if (notifyEvent && eventCallback && *eventCallback) {
                 try {
                     hyremote::CaptureEvent e;
                     e.code = hyremote::CaptureEventCode::TemporarilyUnavailable;
@@ -1202,42 +1341,32 @@ private:
                 }
                 if (!callback || !*callback)
                     return;
-                try {
-                    hyremote::RemoteFrame prototype;
-                    prototype.geometry.size = {
-                        static_cast<std::uint32_t>(width),
-                        static_cast<std::uint32_t>(height)};
-                    prototype.geometry.pixelFormat = hyremote::PixelFormat::Rgba8888;
-                    prototype.geometry.alphaMode = hyremote::AlphaMode::Premultiplied;
-                    prototype.geometry.planeCount = 1;
-                    prototype.geometry.devicePixelRatio = dpr;
-                    prototype.damage = hyremote::Damage::fullFrame();
-                    if (current)
-                        prototype.storage = storage;
-                    prototype.timing.pts = renderTime;
-                    prototype.timing.ptsSource = hyremote::PtsSource::Render;
-                    prototype.timing.completionTime = hyremote::Clock::now();
-                    for (const auto &req : batch->requests) {
-                        try {
-                            auto frame = prototype;
-                            frame.requestId = req.id;
-                            frame.timing.requestTime = req.requestTime;
-                            (*callback)(std::move(frame));
-                        } catch (...) {}
+                // Build each terminal directly from scalar metadata. FullFrame
+                // has no regions, so no potentially throwing vector copy is
+                // needed before calling Core for this accepted identity.
+                const auto completionTime = hyremote::Clock::now();
+                for (const auto &req : batch->requests) {
+                    hyremote::RemoteFrame frame;
+                    frame.requestId = req.id;
+                    frame.timing.requestTime = req.requestTime;
+                    frame.timing.completionTime = completionTime;
+                    frame.timing.ptsSource = hyremote::PtsSource::Completion;
+                    if (current && storage) {
+                        frame.geometry.size = {
+                            static_cast<std::uint32_t>(width),
+                            static_cast<std::uint32_t>(height)};
+                        frame.geometry.pixelFormat = hyremote::PixelFormat::Rgba8888;
+                        frame.geometry.alphaMode = hyremote::AlphaMode::Premultiplied;
+                        frame.geometry.planeCount = 1;
+                        frame.geometry.devicePixelRatio = dpr;
+                        frame.damage.kind = hyremote::DamageKind::FullFrame;
+                        frame.storage = storage;
+                        frame.timing.pts = renderTime;
+                        frame.timing.ptsSource = hyremote::PtsSource::Render;
                     }
-                } catch (...) {
-                    // Prototype allocation failed before the first delivery.
-                    // A later callback is not retried: Core owns its boundary.
-                    for (const auto &req : batch->requests) {
-                        try {
-                            hyremote::RemoteFrame empty;
-                            empty.requestId = req.id;
-                            empty.timing.requestTime = req.requestTime;
-                            empty.timing.completionTime = hyremote::Clock::now();
-                            empty.timing.ptsSource = hyremote::PtsSource::Completion;
-                            (*callback)(std::move(empty));
-                        } catch (...) {}
-                    }
+                    try {
+                        (*callback)(std::move(frame));
+                    } catch (...) {} // an invoked external callback is never retried
                 }
             })) {
             if (!batch->claimed.exchange(true, std::memory_order_acq_rel))
@@ -1245,6 +1374,7 @@ private:
         }
     }
 
+    template<bool InjectStorageAllocationFailure = false>
     static void finishCpuConversion(
         const std::shared_ptr<State> &s,
         std::uint64_t generation,
@@ -1253,13 +1383,13 @@ private:
         int width, int height, float dpr,
         hyremote::TimePoint renderTime)
     {
-        // Pool worker only: the PBO is unmapped and the bytes are CPU-owned.
-        // Neither Qt's render thread nor the GUI thread flips the image rows.
-        HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
+        // Pool worker only: GlRetireResult pixels are already top-down. The
+        // row normalization work is attributed to the retire worker scope;
+        // this path only adopts the owned CPU buffer without another flip.
         const auto stride = static_cast<std::size_t>(width) * 4u;
-        const auto storage = raw ? adoptReadbackFrameStorage(
+        const auto storage = raw ? adoptReadbackFrameStorage<InjectStorageAllocationFailure>(
             raw, stride * static_cast<std::size_t>(height), stride, stride,
-            static_cast<std::size_t>(height), ReadbackRowOrder::BottomUp)
+            static_cast<std::size_t>(height), ReadbackRowOrder::TopDown)
             : std::shared_ptr<const hyremote::FrameStorage>{};
 
         std::vector<hyremote::CaptureRequest> requests;
@@ -1349,6 +1479,7 @@ private:
             [s, identity, generation] {
                 std::unique_ptr<GlRetireWorker> finished;
                 std::vector<hyremote::CaptureRequest> revoked;
+                std::vector<hyremote::CaptureRequest> converting;
                 {
                     std::lock_guard<std::mutex> lock(s->mutex);
                     if (!s->active || s->generation != generation || s->retireWorker.get() != identity)
@@ -1357,8 +1488,7 @@ private:
                         s->workerFailed = true;
                         revoked.swap(s->queued);
                     }
-                    revoked.insert(revoked.end(), s->converting.begin(), s->converting.end());
-                    s->converting.clear();
+                    converting.swap(s->converting);
                     s->cpuConversionPending = false;
                     finished = std::move(s->retireWorker);
                     s->workerRenderContext.clear();
@@ -1368,9 +1498,8 @@ private:
                 finished->wait(); // already finished, on the GUI thread only
                 finished.reset();
                 ++g_quickGlPboWorkersRetired;
-                if (!revoked.empty())
-                    reportUnavailable(s, generation, std::move(revoked),
-                                      "Qt GL worker generation retired");
+                reportRevokedBatches(s, generation, "Qt GL worker generation retired",
+                                     revoked, converting);
                 requestFallbackRenderIfNoNormalFrame(s, s->window, generation);
             }, Qt::QueuedConnection);
         identity->moveToThread(s->dispatcher->thread());
@@ -1406,18 +1535,28 @@ private:
             state.idleRelease.latch();
     }
 
+    template<bool InjectStorageAllocationFailure = false>
     static void onRetireResult(
         const std::shared_ptr<State> &s, GlRetireResult &&result,
         void (*beforeCpuAdoption)(const std::shared_ptr<State> &) = nullptr)
     {
+        // A worker owns precisely one retirement count even if a callback
+        // throws or its epoch has already been revoked.
+        struct ResultDrain {
+            State &state;
+            ~ResultDrain() noexcept
+            {
+                std::lock_guard<std::mutex> guard(state.mutex);
+                if (state.cpuWorkersInFlight > 0)
+                    --state.cpuWorkersInFlight;
+                state.drained.notify_all();
+            }
+        } drain{*s};
         std::vector<hyremote::CaptureRequest> revoked;
         {
             std::lock_guard<std::mutex> guard(s->mutex);
             if (!s->active || s->generation != result.job.generation
                 || s->contextEpoch != result.job.contextEpoch) {
-                if (s->cpuWorkersInFlight > 0)
-                    --s->cpuWorkersInFlight;
-                s->drained.notify_all();
                 return;
             }
             s->gpuPending = false;
@@ -1432,20 +1571,35 @@ private:
             }
         }
         if (result.pixels) {
-            if (beforeCpuAdoption)
-                beforeCpuAdoption(s);
+            try {
+                if (beforeCpuAdoption)
+                    beforeCpuAdoption(s);
 #if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
-            // #967: the worker fence has retired and the PBO is mapped; the
-            // CPU row-normalization has not started yet. Emitted on the GL
-            // worker thread with the same steady_clock domain as the GUI and
-            // render-thread records.
-            {
-                std::lock_guard<std::mutex> guard(s->mutex);
-                for (const auto &request : s->converting)
-                    HYREMOTE_P1_TRACE_REQUEST(GpuReadbackReady, request);
-            }
+                // #967: the worker fence retired and owned top-down pixels now
+                // exist; row normalization has moved into the same GL retire
+                // worker and is attributed there, not to finishCpuConversion.
+                // Emitted on the GL worker thread with the same steady_clock
+                // domain as the GUI and render-thread records.
+                {
+                    std::lock_guard<std::mutex> guard(s->mutex);
+                    for (const auto &request : s->converting)
+                        HYREMOTE_P1_TRACE_REQUEST(GpuReadbackReady, request);
+                }
 #endif
-            finishCpuConversion(s, result.job.generation, result.job.contextEpoch,
+            } catch (...) {
+                // The conversion slot still belongs to this result: no
+                // newer submission can occupy it until it is released.
+                std::lock_guard<std::mutex> guard(s->mutex);
+                if (s->active && s->generation == result.job.generation
+                    && s->contextEpoch == result.job.contextEpoch) {
+                    s->cpuConversionPending = false;
+                    revoked.swap(s->converting);
+                }
+                result.pixels.reset();
+            }
+        }
+        if (result.pixels) {
+            finishCpuConversion<InjectStorageAllocationFailure>(s, result.job.generation, result.job.contextEpoch,
                                 result.pixels, result.job.width, result.job.height,
                                 result.job.dpr, result.job.renderTime);
         } else if (!revoked.empty()) {
@@ -1454,12 +1608,9 @@ private:
         }
         {
             std::lock_guard<std::mutex> guard(s->mutex);
-            if (s->cpuWorkersInFlight > 0)
-                --s->cpuWorkersInFlight;
             // #790: the accepted readback that blocked the zero-viewer release
             // has now retired its fence. This is the idle point to free it.
             maybeQueueIdleRelease(*s);
-            s->drained.notify_all();
         }
         postToDispatcher(s, [s, gen = result.job.generation] {
             requestFallbackRenderIfNoNormalFrame(s, s->window, gen);
@@ -1471,6 +1622,15 @@ private:
     {
         RenderCallbackGuard callback(*s);
         if (!callback.entered)
+            return;
+        bool needsRenderWork = false;
+        {
+            std::lock_guard<std::mutex> guard(s->mutex);
+            needsRenderWork = hasGlRenderWork(*s);
+        }
+        // A natural Qt frame with no capture demand and no worker lifecycle
+        // work must not create a GL context/worker or issue GL queries.
+        if (!needsRenderWork)
             return;
         auto *ctx = QOpenGLContext::currentContext();
         // The provider was qualified by Qt's declared graphics API, but
@@ -1495,6 +1655,7 @@ private:
             return;
         if (entryAdmission.verdict != QuickCaptureVerdict::Admitted) {
             std::vector<hyremote::CaptureRequest> unsupported;
+            std::vector<hyremote::CaptureRequest> inFlight;
             std::uint64_t generation = 0;
             {
                 std::lock_guard<std::mutex> guard(s->mutex);
@@ -1502,9 +1663,7 @@ private:
                     return;
                 generation = s->generation;
                 unsupported.swap(s->queued);
-                unsupported.insert(unsupported.end(),
-                                   s->inFlight.begin(), s->inFlight.end());
-                s->inFlight.clear();
+                inFlight.swap(s->inFlight);
                 // No GL resource operations are safe without the qualified
                 // context. Retire stale PBO/fence objects ONLY when the
                 // next valid GL context enters this render callback.
@@ -1515,9 +1674,8 @@ private:
                     s->retireWorker->requestStop();
                 }
             }
-            if (!unsupported.empty())
-                reportUnavailable(s, generation, std::move(unsupported),
-                                  glReasonText(entryAdmission.reason));
+            reportRevokedBatches(s, generation, glReasonText(entryAdmission.reason),
+                                 unsupported, inFlight);
             return;
         }
         auto *gl = ctx->extraFunctions();
@@ -1561,6 +1719,8 @@ private:
             return;
         if (workerAdmission == WorkerAdmission::Unavailable) {
             std::vector<hyremote::CaptureRequest> unsupported;
+            std::vector<hyremote::CaptureRequest> inFlight;
+            std::vector<hyremote::CaptureRequest> converting;
             std::uint64_t generation = 0;
             {
                 std::lock_guard<std::mutex> guard(s->mutex);
@@ -1568,18 +1728,13 @@ private:
                     return;
                 generation = s->generation;
                 unsupported.swap(s->queued);
-                unsupported.insert(unsupported.end(),
-                                   s->inFlight.begin(), s->inFlight.end());
-                unsupported.insert(unsupported.end(),
-                                   s->converting.begin(), s->converting.end());
-                s->inFlight.clear();
-                s->converting.clear();
+                inFlight.swap(s->inFlight);
+                converting.swap(s->converting);
                 s->gpuPending = false;
                 s->cpuConversionPending = false;
             }
-            if (!unsupported.empty())
-                reportUnavailable(s, generation, std::move(unsupported),
-                                  "Qt shared OpenGL retire context unavailable");
+            reportRevokedBatches(s, generation, "Qt shared OpenGL retire context unavailable",
+                                 unsupported, inFlight, converting);
             return;
         }
         std::vector<hyremote::CaptureRequest> failed;
@@ -1773,7 +1928,7 @@ public:
             GlRetireJob job;
             job.generation = s->generation;
             job.width = 1;
-            job.height = 1;
+            job.height = 1; // 1x1 is row-order neutral and already top-down
             job.dpr = 1;
             job.renderTime = now;
             auto pixels = std::shared_ptr<std::byte>(
@@ -1807,9 +1962,141 @@ public:
             });
         reportUnavailable(rejected, 1, {{103, now}}, "dispatch refused");
         reportFrame(rejected, 1, 0, {{104, now}}, {}, 1, 1, 1.0f, now);
-        return first && second
-            && rejectedIds == std::vector<hyremote::CaptureRequestId>{103, 104}
+        // Invalidating three simultaneous queue stages must retire each ID
+        // once, without requiring a concatenated request allocation.
+        rejected->queued.push_back({105, now});
+        rejected->inFlight.push_back({106, now});
+        rejected->converting.push_back({107, now});
+        onInvalidated(rejected, false);
+        const bool dispatchRetired = rejectedIds
+            == std::vector<hyremote::CaptureRequestId>{103, 104, 105, 106, 107}
+            && rejected->queued.empty() && rejected->inFlight.empty()
+            && rejected->converting.empty() && rejected->callbacksInFlight == 0;
+
+        // A real C++ allocation exception at the DeliveryBatch creation point
+        // must not lose any of the three detached batches, even with a live
+        // dispatcher. Then exercise the ordinary valid-frame path again.
+        rejected->dispatcher = &dispatcher;
+        rejected->queued.push_back({108, now});
+        rejected->inFlight.push_back({109, now});
+        rejected->converting.push_back({110, now});
+        rejected->gpuPending = true;
+        onInvalidated<true>(rejected, false);
+        const bool allocationRetired = rejectedIds
+            == std::vector<hyremote::CaptureRequestId>{103, 104, 105, 106, 107, 108, 109, 110}
+            && rejected->queued.empty() && rejected->inFlight.empty()
+            && rejected->converting.empty() && !rejected->gpuPending
             && rejected->callbacksInFlight == 0;
+        bool recovered = false;
+        rejected->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                recovered = frame.requestId == hyremote::CaptureRequestId{111}
+                    && frame.storage != nullptr;
+            });
+        reportFrame(rejected, 1, rejected->contextEpoch, {{111, now}},
+                    hyremote::CpuFrameStorage::createSinglePlane(4, 1), 1, 1, 1.0f, now);
+        QCoreApplication::processEvents();
+        // Throw at the actual worker callback seam before CPU adoption.
+        // A failure must return the accepted ID and the retirement count;
+        // an invalidated old job must not consume the fresh converting batch.
+        auto fault = std::make_shared<State>();
+        fault->active = true;
+        fault->generation = 1;
+        fault->dispatcher = &dispatcher;
+        std::vector<hyremote::CaptureRequestId> faultIds;
+        std::vector<bool> faultEmpty;
+        fault->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                if (frame.requestId) {
+                    faultIds.push_back(*frame.requestId);
+                    faultEmpty.push_back(!frame.storage);
+                }
+            });
+        const auto jobFor = [&](std::uint64_t epoch) {
+            GlRetireJob job;
+            job.generation = 1;
+            job.contextEpoch = epoch;
+            job.width = job.height = 1;
+            job.dpr = 1.f;
+            job.renderTime = now;
+            return job;
+        };
+        const auto pixel = [] {
+            return std::shared_ptr<std::byte>(new std::byte[4]{},
+                                              std::default_delete<std::byte[]>());
+        };
+        fault->converting.push_back({112, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult(fault, GlRetireResult{jobFor(0), pixel(), nullptr},
+            +[](const std::shared_ptr<State> &) { throw std::bad_alloc{}; });
+        QCoreApplication::processEvents();
+        const bool callbackFailed = faultIds == std::vector<hyremote::CaptureRequestId>{112}
+            && faultEmpty == std::vector<bool>{true}
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        fault->converting.push_back({113, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onInvalidated(fault, false);
+        QCoreApplication::processEvents();
+        const auto currentEpoch = fault->contextEpoch;
+        fault->converting.push_back({114, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        ++fault->cpuWorkersInFlight;
+        onRetireResult(fault, GlRetireResult{jobFor(0), pixel(), nullptr});
+        const bool lateInert = faultIds == std::vector<hyremote::CaptureRequestId>{112, 113}
+            && fault->cpuConversionPending && fault->cpuWorkersInFlight == 1
+            && fault->converting.size() == 1 && fault->converting.front().id == 114;
+        onRetireResult(fault, GlRetireResult{jobFor(currentEpoch), pixel(), nullptr});
+        QCoreApplication::processEvents();
+        const bool faultRecovered = faultIds == std::vector<hyremote::CaptureRequestId>{112, 113, 114}
+            && faultEmpty == std::vector<bool>{true, true, false}
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        // Exercise the actual storage allocation boundary (not just the
+        // earlier worker hook). Two admitted IDs share the failed storage.
+        fault->converting.push_back({117, now});
+        fault->converting.push_back({118, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult<true>(fault, GlRetireResult{jobFor(currentEpoch), pixel(), nullptr});
+        QCoreApplication::processEvents();
+        const bool storageFailed = faultIds
+                == std::vector<hyremote::CaptureRequestId>{112, 113, 114, 117, 118}
+            && faultEmpty == std::vector<bool>{true, true, false, true, true}
+            && fault->converting.empty() && !fault->gpuPending
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0
+            && fault->callbacksInFlight == 0;
+        fault->converting.push_back({119, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult(fault, GlRetireResult{jobFor(currentEpoch), pixel(), nullptr});
+        QCoreApplication::processEvents();
+        const bool storageRecovered = faultIds
+                == std::vector<hyremote::CaptureRequestId>{112, 113, 114, 117, 118, 119}
+            && faultEmpty == std::vector<bool>{true, true, false, true, true, false}
+            && fault->converting.empty() && !fault->gpuPending
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        // The callback can fail AFTER it has been invoked for one ID.
+        // Do not retry that ID, and never let it suppress the next terminal.
+        std::vector<hyremote::CaptureRequestId> invoked;
+        bool successorPixels = false;
+        fault->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                if (!frame.requestId)
+                    return;
+                invoked.push_back(*frame.requestId);
+                if (*frame.requestId == 115)
+                    throw std::bad_alloc{};
+                successorPixels = *frame.requestId == 116 && frame.storage != nullptr;
+            });
+        reportFrame(fault, 1, currentEpoch, {{115, now}, {116, now}},
+                    hyremote::CpuFrameStorage::createSinglePlane(4, 1), 1, 1, 1.f, now);
+        QCoreApplication::processEvents();
+        const bool independentTerminals = invoked == std::vector<hyremote::CaptureRequestId>{115, 116}
+            && successorPixels && fault->callbacksInFlight == 0;
+        return first && second && dispatchRetired && allocationRetired && recovered
+            && rejected->callbacksInFlight == 0 && callbackFailed && lateInert
+            && faultRecovered && independentTerminals && storageFailed && storageRecovered;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()
@@ -1826,7 +2113,7 @@ public:
         s->queued.push_back({101, now});
 
         const bool armsOnce = shouldArmFallbackRender(*s);
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool suppressesSecondArm = !shouldArmFallbackRender(*s);
         // The real RenderCallbackGuard releases the arm when Qt renders;
         // releasing it in the QTimer callback would force one update per
@@ -1843,13 +2130,13 @@ public:
 
         // #967 P95 tail. Negative control: an arm left set after a timer that
         // requested no Qt frame blocks the next Core request from arming.
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         s->queued.push_back({102, now});
         out.negativeControlBlocksNextArm = !shouldArmFallbackRender(*s);
 
         // A timer producing no forced update must release its own arm.
         s->queued.clear();
-        const bool noUpdate = !evaluateFallbackRender(*s, FallbackWindowState::Usable);
+        const bool noUpdate = !evaluateFallbackRender(*s, FallbackWindowState::Usable, s->fallbackArmTicket);
         const bool released = !s->fallbackRenderTimerArmed;
         s->queued.push_back({103, now});
         out.noUpdateReleasesArm = noUpdate && released
@@ -1858,9 +2145,9 @@ public:
         // A real forced update keeps the arm until RenderCallbackGuard, so one
         // render generation still schedules at most one update. This is the
         // negative example against one update per Core request.
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool needsUpdate =
-            evaluateFallbackRender(*s, FallbackWindowState::Usable);
+            evaluateFallbackRender(*s, FallbackWindowState::Usable, s->fallbackArmTicket);
         out.updateKeepsArm = needsUpdate && s->fallbackRenderTimerArmed
             && !shouldArmFallbackRender(*s);
 
@@ -1869,25 +2156,25 @@ public:
         // requested, and the arm is released so the next request can arm.
         s->queued.clear();
         s->queued.push_back({104, now});
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool noUpdateOnInvalid =
-            !evaluateFallbackRender(*s, FallbackWindowState::Invalid);
+            !evaluateFallbackRender(*s, FallbackWindowState::Invalid, s->fallbackArmTicket);
         out.invalidWindowReleasesArm = noUpdateOnInvalid
             && !s->fallbackRenderTimerArmed
             && shouldArmFallbackRender(*s);
 
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool noUpdateOnHidden =
-            !evaluateFallbackRender(*s, FallbackWindowState::Hidden);
+            !evaluateFallbackRender(*s, FallbackWindowState::Hidden, s->fallbackArmTicket);
         out.hiddenWindowReleasesArm = noUpdateOnHidden
             && !s->fallbackRenderTimerArmed
             && shouldArmFallbackRender(*s);
 
         // A usable window restores one arm; the render callback releases it
         // and the following Core request can arm again.
-        s->fallbackRenderTimerArmed = true;
+        armFallbackRender(*s);
         const bool restoredNeedsUpdate =
-            evaluateFallbackRender(*s, FallbackWindowState::Usable);
+            evaluateFallbackRender(*s, FallbackWindowState::Usable, s->fallbackArmTicket);
         out.windowRestoredRearms = restoredNeedsUpdate
             && s->fallbackRenderTimerArmed
             && !shouldArmFallbackRender(*s);
@@ -1898,11 +2185,37 @@ public:
                 && shouldArmFallbackRender(*s);
         }
 
+        // T1 armed, a render consumed it, then T2 armed. A late T1 fire must
+        // neither clear T2 nor issue a second update.
+        s->queued.push_back({105, now});
+        const auto staleTicket = armFallbackRender(*s);
+        {
+            RenderCallbackGuard callback(*s);
+        }
+        s->queued.push_back({106, now});
+        const auto currentTicket = armFallbackRender(*s);
+        const bool staleIgnored =
+            !fireFallbackRender(*s, FallbackWindowState::Usable,
+                                s->generation, staleTicket)
+            && s->fallbackRenderTimerArmed
+            && s->fallbackArmTicket == currentTicket;
+        const bool ownerFires = fireFallbackRender(
+            *s, FallbackWindowState::Usable, s->generation, currentTicket);
+        out.staleTimerIsNoOp = staleIgnored && ownerFires;
+
+        State idle;
+        idle.active = true;
+        idle.dispatcher = &dispatcher;
+        const bool skipsIdle = !hasGlRenderWork(idle);
+        idle.queued.push_back({107, now});
+        out.noDemandSkipsGl = skipsIdle && hasGlRenderWork(idle);
+
         out.ok = out.oneArmPerRender && out.armReleasedByRender
             && out.negativeControlBlocksNextArm
             && out.noUpdateReleasesArm && out.updateKeepsArm
             && out.invalidWindowReleasesArm && out.hiddenWindowReleasesArm
-            && out.windowRestoredRearms
+            && out.windowRestoredRearms && out.staleTimerIsNoOp
+            && out.noDemandSkipsGl
             && out.glFallbackDelayMs == 0 && out.d3dFallbackDelayMs == 17;
         if (!out.ok)
             out.detail = "gl-fallback-window-arm-lifecycle-regressed";
@@ -2190,9 +2503,17 @@ QuickGlPboIdleReleaseProbe runQuickGlPboIdleReleaseProbe()
     // so only "it is a live buffer" is asserted.
     GLuint next = 0;
     gl->glGenBuffers(1, &next);
-    out.bufferRecreated = next != 0 && gl->glIsBuffer(next);
-    if (next)
+    if (next) {
+        // glGenBuffers 只保留名称，首次绑定后才创建缓冲对象。
+        gl->glBindBuffer(kPackTarget, next);
+        gl->glBufferData(kPackTarget, GLsizeiptr(bytes), nullptr, kStreamRead);
+        GLint allocated = 0;
+        gl->glGetBufferParameteriv(kPackTarget, GL_BUFFER_SIZE, &allocated);
+        out.bufferRecreated = gl->glIsBuffer(next)
+            && allocated == static_cast<GLint>(bytes);
+        gl->glBindBuffer(kPackTarget, 0);
         gl->glDeleteBuffers(1, &next);
+    }
 
     render->doneCurrent();
     delete render;
@@ -2375,6 +2696,60 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
             && std::abs(int(p[2]) - b) <= 8
             && p[3] >= 240;
     };
+    const auto pixelAtRowIs = [](const GlRetireResult &res, int row,
+                                 int r, int g, int b) {
+        if (!res.pixels || res.job.width <= 0 || row < 0
+            || row >= res.job.height)
+            return false;
+        const auto *p = reinterpret_cast<const unsigned char *>(res.pixels.get())
+            + static_cast<std::size_t>(row) * static_cast<std::size_t>(res.job.width) * 4u;
+        return std::abs(int(p[0]) - r) <= 8
+            && std::abs(int(p[1]) - g) <= 8
+            && std::abs(int(p[2]) - b) <= 8
+            && p[3] >= 240;
+    };
+
+    const auto submitRowOrder = [&](Gen &g, GlRetireWorker *worker,
+                                    Capture *capture) -> bool {
+        g.gl->glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
+        g.gl->glBindBuffer(kPackTarget, g.pbo);
+        g.gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        g.gl->glPixelStorei(kPackRowLength, 0);
+        g.gl->glPixelStorei(kPackSkipRows, 0);
+        g.gl->glPixelStorei(kPackSkipPixels, 0);
+        // GL framebuffer origin is bottom-left: red bottom, green top.
+        g.gl->glClearColor(1.f, 0.f, 0.f, 1.f);
+        g.gl->glClear(GL_COLOR_BUFFER_BIT);
+        g.gl->glEnable(GL_SCISSOR_TEST);
+        g.gl->glScissor(0, kH / 2, kW, kH - kH / 2);
+        g.gl->glClearColor(0.f, 1.f, 0.f, 1.f);
+        g.gl->glClear(GL_COLOR_BUFFER_BIT);
+        g.gl->glDisable(GL_SCISSOR_TEST);
+        g.gl->glReadPixels(0, 0, kW, kH, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        GLsync fence = g.gl->glFenceSync(kFenceGpu, 0);
+        g.gl->glFlush();
+        if (!fence)
+            return false;
+        {
+            std::lock_guard<std::mutex> lock(capture->mutex);
+            capture->done = false;
+            capture->result = GlRetireResult{};
+            GlRetireJob job;
+            job.pbo = g.pbo;
+            job.fence = fence;
+            job.width = kW;
+            job.height = kH;
+            job.dpr = 1.f;
+            job.renderTime = hyremote::Clock::now();
+            job.generation = 1;
+            worker->enqueue(std::move(job));
+        }
+        std::unique_lock<std::mutex> lock(capture->mutex);
+        if (!capture->cv.wait_for(lock, std::chrono::seconds(5),
+                                  [&] { return capture->done; }))
+            return false;
+        return capture->result.pixels != nullptr;
+    };
 
     const auto makeWorker = [&](Gen &g, Capture *capture) -> GlRetireWorker * {
         auto *shared = new QOpenGLContext;
@@ -2420,6 +2795,13 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
             && pixelIs(capture1->result, 0, 255, 0);
         out.pixelsOk = out.pixelsOk && ok;
     }
+    if (ok && worker1) {
+        ok = submitRowOrder(gen1, worker1, capture1)
+            && pixelAtRowIs(capture1->result, 0, 0, 255, 0)
+            && pixelAtRowIs(capture1->result, kH - 1, 255, 0, 0);
+        out.rowOrderOk = ok;
+        out.pixelsOk = out.pixelsOk && ok;
+    }
     if (worker1) {
         std::unique_lock<std::mutex> lock(capture1->mutex);
         capture1->done = false;
@@ -2463,7 +2845,8 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
     out.workersCreated = g_quickGlPboWorkersCreated.load();
     out.workersRetired = g_quickGlPboWorkersRetired.load();
     out.invalidations = g_quickGlPboInvalidations.load();
-    out.ok = ok && ok2 && out.ran && out.pixelsOk && out.zeroViewerNoReadback
+    out.ok = ok && ok2 && out.ran && out.pixelsOk && out.rowOrderOk
+        && out.zeroViewerNoReadback
         && out.buffersCreated == 2 && out.bufferDataCalls == 2 && out.reuses == 1
         && out.workersCreated == 2 && out.workersRetired == 2
         && out.invalidations == 1;

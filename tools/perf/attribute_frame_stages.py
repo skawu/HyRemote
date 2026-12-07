@@ -10,7 +10,8 @@ callback versus executing the readback, and how many admitted Core requests
 share the same rendered content.
 
 Inputs: a matrix output directory with ``viewers-<n>-<arm>/`` subdirectories,
-each holding ``runtime-frame-trace.jsonl`` and ``result.json``.
+each holding ``runtime-frame-trace.jsonl`` and ``result.json``, or one
+explicit Host trace with ``--input`` (including realvnc_ab.py flat arm output).
 Outputs: ``<out>/matrix-stages.json`` and ``<out>/matrix-stages.csv`` plus
 SHA-256 for every raw trace. Output paths must be under the repository ``tmp/``
 directory or another run-output directory; this script never writes into the
@@ -312,6 +313,7 @@ def public_cpu_breakdown(path, warmup_ms, seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--matrix", type=Path, help="matrix run directory")
+    parser.add_argument("--input", type=Path, help="one existing Host schema=3 JSONL trace")
     parser.add_argument("--out", type=Path, help="run-output directory for JSON/CSV")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--public-cpu-probe", type=Path, help="read existing runtime CPU JSONL only")
@@ -321,6 +323,18 @@ def main():
     if args.self_test:
         self_test()
         return
+    if args.input:
+        if args.matrix or args.out or args.public_cpu_probe:
+            parser.error("--input is a single-trace mode; do not combine with matrix/CPU options")
+        records = load_trace(args.input)
+        official = analyze(iter(records))
+        extra = attribute(records, include_integrity=True)
+        if not extra["steps"] or len(extra["host_pids"]) != 1:
+            parser.error("--input requires frame steps from exactly one Host process")
+        print(json.dumps({"official": official, "extra": extra,
+                          "raw_sha256": sha256(args.input)},
+                         indent=2, sort_keys=True))
+        return
     if args.public_cpu_probe:
         if not args.seconds or args.seconds < 1 or args.warmup_ms < 0 or args.matrix or args.out:
             parser.error("CPU probe mode requires --seconds and no matrix output")
@@ -328,7 +342,7 @@ def main():
                          indent=2, sort_keys=True))
         return
     if not args.matrix or not args.out:
-        parser.error("--matrix and --out are required unless --self-test")
+        parser.error("--matrix and --out, --input, or --self-test are required")
     rows = combine(args.matrix, args.out)
     if not rows:
         raise SystemExit("No viewers-<n>-<arm>/runtime-frame-trace.jsonl found")

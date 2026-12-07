@@ -43,6 +43,7 @@ struct QuickGlPboSessionSelfTest {
     bool ran = false;
     bool ok = false;
     bool pixelsOk = false;
+    bool rowOrderOk = false; // asymmetric top/bottom true-GL oracle
     bool zeroViewerNoReadback = false;
     unsigned buffersCreated = 0;  // glGenBuffers calls
     unsigned bufferDataCalls = 0; // glBufferData calls
@@ -81,6 +82,9 @@ struct QuickGlPboFallbackPolicyRegression {
     bool invalidWindowReleasesArm = false;
     bool hiddenWindowReleasesArm = false;
     bool windowRestoredRearms = false;
+    // A late T1 timer must not clear or act on the T2 arm after a render.
+    bool staleTimerIsNoOp = false;
+    bool noDemandSkipsGl = false;
     int glFallbackDelayMs = -1;
     int d3dFallbackDelayMs = -1;
     std::string detail;

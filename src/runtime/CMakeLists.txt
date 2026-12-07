@@ -210,13 +210,32 @@ if(HYREMOTE_BUILD_WIDGETS_ADAPTER)
     endif()
 endif()
 
-# Diagnostic only: true Qt6.8.3 OpenGL-RHI PBO/Fence frame capture path.
-# The public grabToImage route stays the default for all products. This flag
-# is not enabled in releases and NEVER extends QtGuiPrivate permissions.
+# 开发产品默认启用现有原生采集实现；正式发行资格仍需独立验收。
+# 保留旧 CMake 选项名和显式 OFF，避免破坏已有构建配置。
+# 未适配 Qt Kit、图形后端和 surface 继续使用公共 Qt 回退。
+set(HYREMOTE_QUICK_GL_PBO_DEFAULT OFF)
+set(HYREMOTE_QUICK_D3D11_DEFAULT OFF)
+if(HYREMOTE_BUILD_QUICK_ADAPTER AND NOT HYREMOTE_QT_MAJOR STREQUAL "5"
+   AND Qt6Core_VERSION VERSION_EQUAL 6.8.3)
+    set(HYREMOTE_QUICK_GL_PBO_DEFAULT ON)
+    if(WIN32)
+        set(HYREMOTE_QUICK_D3D11_DEFAULT ON)
+    endif()
+endif()
+set(HYREMOTE_QUICK_GL_PBO_EXPLICIT FALSE)
+if(DEFINED HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
+    set(HYREMOTE_QUICK_GL_PBO_EXPLICIT TRUE)
+endif()
 option(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
-    "TEST ONLY: enable Qt6.8.3 public OpenGL RHI PBO CaptureSource" OFF)
+    "Enable Qt6.8.3 OpenGL RHI PBO capture (public fallback retained)"
+    ${HYREMOTE_QUICK_GL_PBO_DEFAULT})
+set(HYREMOTE_QUICK_D3D11_EXPLICIT FALSE)
+if(DEFINED HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
+    set(HYREMOTE_QUICK_D3D11_EXPLICIT TRUE)
+endif()
 option(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING
-    "TEST ONLY: enable Windows Qt6.8.3 public-native D3D11 staging CaptureSource" OFF)
+    "Enable Windows Qt6.8.3 D3D11 staging capture (public fallback retained)"
+    ${HYREMOTE_QUICK_D3D11_DEFAULT})
 option(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE
     "TEST ONLY: compile Qt5/Qt6 activity-driven capture; HYREMOTE_QUICK_ACTIVITY_WAKE=1 opts in at runtime" OFF)
 
@@ -249,29 +268,51 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
                 message(WARNING
                     "TEST ONLY Qt5.15 direct-OpenGL PBO CaptureSource is ON; not product qualified")
             elseif(NOT Qt6Core_VERSION VERSION_EQUAL 6.8.3)
-                message(FATAL_ERROR
-                    "Experimental Qt6 OpenGL PBO source requires exact Qt6.8.3 research Kit")
+                if(HYREMOTE_QUICK_GL_PBO_EXPLICIT)
+                    message(FATAL_ERROR
+                        "OpenGL PBO product capture requires exact Qt6.8.3; this Qt Kit is not qualified")
+                endif()
+                set(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO OFF CACHE BOOL
+                    "Enable qualified Qt6.8.3 OpenGL RHI PBO CaptureSource (public fallback retained)" FORCE)
+                message(STATUS "  Qualified GL PBO capture unavailable on this Qt Kit; public fallback retained")
             else()
-                message(WARNING
-                    "TEST ONLY Qt6 OpenGL PBO CaptureSource is ON; not approved for release")
+                message(STATUS "  Qt6.8.3 OpenGL PBO capture enabled; public fallback retained")
             endif()
-            target_sources(hyremote-remoteaccess PRIVATE
-                src/quick/quick_gl_pbo_capture_source.cpp)
-            target_compile_definitions(hyremote-remoteaccess PRIVATE
-                HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO=1)
+            if(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
+                target_sources(hyremote-remoteaccess PRIVATE
+                    src/quick/quick_gl_pbo_capture_source.cpp)
+                target_compile_definitions(hyremote-remoteaccess PRIVATE
+                    HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO=1)
+            endif()
         endif()
         if(HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING)
             if(NOT WIN32 OR NOT Qt6Core_VERSION VERSION_EQUAL 6.8.3)
                 message(FATAL_ERROR
-                    "Experimental native D3D11 staging source requires Windows + exact Qt 6.8.3")
+                    "D3D11 staging product capture requires Windows + exact Qt 6.8.3")
             endif()
             target_sources(hyremote-remoteaccess PRIVATE
                 src/quick/quick_d3d11_staging_capture_source.cpp)
             target_link_libraries(hyremote-remoteaccess PRIVATE d3d11 dxgi)
             target_compile_definitions(hyremote-remoteaccess PRIVATE
                 HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING=1)
-            message(WARNING
-                "TEST ONLY Qt6 D3D11 native staging CaptureSource is ON; not approved for release")
+            message(STATUS "  Windows Qt6.8.3 D3D11 staging capture enabled; public fallback retained")
+        endif()
+        if(NOT HYREMOTE_QT_MAJOR STREQUAL "5"
+           AND Qt6Core_VERSION VERSION_EQUAL 6.8.3
+           AND (HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
+                OR HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING))
+            # AR-04 minimal exception: native Quick capture may read the real
+            # window's renderControl/windowManager and synchronize ordinary
+            # basic/threaded loops. Private types never leave this Runtime
+            # translation unit and never enter the public Qt dependency surface.
+            find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS QuickPrivate)
+            if(NOT TARGET Qt6::QuickPrivate)
+                message(FATAL_ERROR
+                    "Native Quick capture requires the exact Qt 6.8.3 QuickPrivate development target")
+            endif()
+            target_link_libraries(hyremote-remoteaccess PRIVATE Qt6::QuickPrivate)
+            target_compile_definitions(hyremote-remoteaccess PRIVATE
+                HYREMOTE_HAS_QUICK_PRIVATE=1)
         endif()
         set(HYREMOTE_REMOTEACCESS_WITH_QUICK TRUE CACHE INTERNAL
             "Common runtime was built with the Qt Quick target adapter" FORCE)

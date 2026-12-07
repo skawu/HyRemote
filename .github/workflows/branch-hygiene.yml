@@ -1,16 +1,18 @@
 name: Branch hygiene
 
 # The remote branch set is supposed to be `main`, `develop` and the heads of open pull requests
-# (docs/internal/branch-lifecycle.md). `delete_branch_on_merge` now covers merged PRs automatically, but a PR that is
-# closed without merging still leaves its head ref behind - which is how the 2026-09-20 audit found twenty-one refs
-# where six belonged. This workflow applies the documented deletion rule on a schedule instead of relying on somebody
-# remembering to run the prune script with a local PowerShell 7. Scheduled runs only report
-# candidates; deletion is an explicit manual `execute=true` action.
+# (docs/internal/branch-lifecycle.md). `delete_branch_on_merge` covers merged PRs automatically, but a PR closed
+# without merging still leaves its head ref behind. A closed-but-unmerged PR is not evidence that its changes were
+# integrated; those refs remain for explicit owner disposition. This workflow applies the documented deletion rule
+# on a schedule instead of relying on somebody
+# remembering to run the prune script with a local PowerShell 7. Scheduled runs report branch refs that are not
+# retained by the documented steady state and fail while any remain; deletion is an explicit manual `execute=true`
+# action. A green scheduled run therefore means no branch ref is waiting for review.
 #
 # The rule it applies: delete a head ref only when it has no open pull request, its current HEAD equals the recorded
-# head of one of its closed/merged PRs, and a HEAD re-read immediately before DELETE still matches. Any API/JSON/ref
-# error, an unknown state, a protected or lifecycle name, the default branch, or a HEAD that advanced after the PR
-# closed keeps the branch. The re-read plus DELETE is not an atomic compare-and-swap, so a residual race is
+# head of a merged PR, and a HEAD re-read immediately before DELETE still matches. A closed-but-unmerged PR is not
+# proof of integration and is kept for owner disposition. Any API/JSON/ref error, an unknown state, a protected or
+# lifecycle name, the default branch, or a HEAD that advanced after the PR merged keeps the branch. The re-read plus DELETE is not an atomic compare-and-swap, so a residual race is
 # acknowledged rather than claimed closed. All PR lookups are paginated.
 
 on:
@@ -40,29 +42,51 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          # #982 second phase: the scheduled lane only reports candidates. Deletion stays an explicit
-          # manual action so an unattended run cannot remove a ref between human reviews.
+          # #982 second phase: deletion stays an explicit manual action so an unattended run cannot
+          # remove a ref between human reviews. The scheduled lane reports candidates and fails while
+          # any remain, so stale refs never stay green silently.
+          EVENT_NAME: ${{ github.event_name }}
           EXECUTE: ${{ github.event_name == 'workflow_dispatch' && inputs.execute || false }}
         run: |
           set -euo pipefail
 
-          # Lifecycle and long-lived names the policy never treats as short-lived task refs.
-          protected() {
+          # Long-lived refs are always retained. Lifecycle refs are also kept from deletion,
+          # but an out-of-lifecycle ref must still be visible to the scheduled review gate.
+          retained() {
             case "$1" in
               main|develop|HEAD) return 0 ;;
-              release/*|backmerge/*|hotfix/*) return 0 ;;
+            esac
+            return 1
+          }
+          lifecycle() {
+            case "$1" in
+              release/*|Release_*|backmerge/*|hotfix/*) return 0 ;;
+            esac
+            return 1
+          }
+          historical_release() {
+            case "$1" in
+              release/v0.1.0.0|release/v0.2.0.0|release/v0.2.0.1|release/v0.3.0.0) return 0 ;;
             esac
             return 1
           }
 
-          branches=$(gh api "repos/${REPO}/branches?per_page=100" --jq '.[].name')
+          # The branch listing must be paginated: a single page would let an unexamined ref
+          # keep the scheduled gate green.
+          branches=$(gh api --paginate "repos/${REPO}/branches?per_page=100" --jq '.[].name')
           candidates=0
           deleted=0
           kept=0
+          unmanaged=0
 
           for branch in $branches; do
-            if protected "$branch"; then
-              echo "keep   ${branch}  (long-lived or lifecycle ref)"
+            if retained "$branch"; then
+              echo "keep   ${branch}  (long-lived ref)"
+              kept=$((kept + 1))
+              continue
+            fi
+            if historical_release "$branch"; then
+              echo "keep   ${branch}  (protected historical release ref)"
               kept=$((kept + 1))
               continue
             fi
@@ -76,11 +100,13 @@ jobs:
                     2>/dev/null); then
               echo "keep   ${branch}  (fail closed: pull-request pagination failed)"
               kept=$((kept + 1))
+              unmanaged=$((unmanaged + 1))
               continue
             fi
             if ! prs=$(printf '%s' "$pr_objects" | jq -s '.' 2>/dev/null); then
               echo "keep   ${branch}  (fail closed: pull-request JSON could not be parsed)"
               kept=$((kept + 1))
+              unmanaged=$((unmanaged + 1))
               continue
             fi
             count=$(printf '%s' "$prs" | jq 'length')
@@ -88,6 +114,7 @@ jobs:
             if [ "$count" -eq 0 ]; then
               echo "keep   ${branch}  (fail closed: no pull request to judge from)"
               kept=$((kept + 1))
+              unmanaged=$((unmanaged + 1))
               continue
             fi
 
@@ -97,52 +124,70 @@ jobs:
               continue
             fi
 
-            # A branch that advanced after its pull request was closed may hold a
-            # new, unmerged commit (for example the V0.3.5.0 notes correction on
-            # feature/95-release-preparation). Deleting it would destroy that
-            # work, so require the current branch head to equal the head of one
-            # of its pull requests. Unknown branch heads also fail closed.
+            # Lifecycle refs are never deleted here. Once no open PR uses one, the ref is
+            # out of its active workflow and must be surfaced for owner disposition.
+            if lifecycle "$branch"; then
+              echo "keep   ${branch}  (out-of-lifecycle ref; never auto-deleted)"
+              kept=$((kept + 1))
+              unmanaged=$((unmanaged + 1))
+              continue
+            fi
+
+            # A branch that advanced after its pull request merged may hold a new, unmerged commit.
+            # More importantly, a closed-but-unmerged PR does not prove that its commits were integrated.
+            # Require the exact current head to be the head of a merged PR; all other states fail closed.
             branch_sha=$(gh api "repos/${REPO}/git/ref/heads/${branch}" --jq '.object.sha' 2>/dev/null || true)
             if ! printf '%s' "$branch_sha" | grep -Eq '^[0-9a-f]{40}$'; then
               echo "keep   ${branch}  (fail closed: could not resolve a valid branch head)"
               kept=$((kept + 1))
+              unmanaged=$((unmanaged + 1))
               continue
             fi
-            if ! printf '%s' "$prs" | jq -e --arg sha "$branch_sha" 'any(.[]; .head_sha == $sha)' >/dev/null; then
-              echo "keep   ${branch}  (head ${branch_sha} is newer than every pull request head; fail closed)"
-              kept=$((kept + 1))
-              continue
-            fi
-
-            if printf '%s' "$prs" | jq -e 'any(.[]; .state == "closed")' >/dev/null; then
-              candidates=$((candidates + 1))
-              if [ "$EXECUTE" = "true" ]; then
-                # Re-read immediately before DELETE. REST read + DELETE is not an
-                # atomic compare-and-swap, so a push can still race this window;
-                # any change or failure here keeps the branch.
-                confirm_sha=$(gh api "repos/${REPO}/git/ref/heads/${branch}" --jq '.object.sha' 2>/dev/null || true)
-                if [ "$confirm_sha" != "$branch_sha" ] \
-                   || ! printf '%s' "$prs" | jq -e --arg sha "$confirm_sha" 'any(.[]; .head_sha == $sha)' >/dev/null; then
-                  echo "keep   ${branch}  (head changed or became unverifiable before delete; fail closed)"
-                  kept=$((kept + 1))
-                  continue
-                fi
-                if gh api -X DELETE "repos/${REPO}/git/refs/heads/${branch}"; then
-                  deleted=$((deleted + 1))
-                  echo "delete ${branch}  (pull request merged or closed, head unchanged)"
-                else
-                  echo "keep   ${branch}  (delete failed; fail closed)"
-                  kept=$((kept + 1))
-                fi
+            if ! printf '%s' "$prs" | jq -e --arg sha "$branch_sha" 'any(.[]; .merged == true and .head_sha == $sha)' >/dev/null; then
+              if printf '%s' "$prs" | jq -e --arg sha "$branch_sha" 'any(.[]; .state == "closed" and .merged == false and .head_sha == $sha)' >/dev/null; then
+                echo "keep   ${branch}  (closed but unmerged PR head; explicit owner disposition required)"
               else
-                echo "would  ${branch}  (pull request merged or closed, head unchanged; dry run)"
+                echo "keep   ${branch}  (head ${branch_sha} is not the exact head of a merged PR; fail closed)"
               fi
+              kept=$((kept + 1))
+              unmanaged=$((unmanaged + 1))
               continue
             fi
 
-            echo "keep   ${branch}  (fail closed: no merged or closed pull request state)"
-            kept=$((kept + 1))
+            candidates=$((candidates + 1))
+            unmanaged=$((unmanaged + 1))
+            if [ "$EXECUTE" = "true" ]; then
+              # Re-read immediately before DELETE. REST read + DELETE is not an
+              # atomic compare-and-swap, so a push can still race this window;
+              # any change or failure here keeps the branch.
+              confirm_sha=$(gh api "repos/${REPO}/git/ref/heads/${branch}" --jq '.object.sha' 2>/dev/null || true)
+              if [ "$confirm_sha" != "$branch_sha" ] \
+                 || ! printf '%s' "$prs" | jq -e --arg sha "$confirm_sha" 'any(.[]; .merged == true and .head_sha == $sha)' >/dev/null; then
+                echo "keep   ${branch}  (head changed or is no longer a merged-PR head; fail closed)"
+                kept=$((kept + 1))
+                continue
+              fi
+              if gh api -X DELETE "repos/${REPO}/git/refs/heads/${branch}"; then
+                deleted=$((deleted + 1))
+                echo "delete ${branch}  (merged PR exact head, unchanged)"
+              else
+                echo "keep   ${branch}  (delete failed; fail closed)"
+                kept=$((kept + 1))
+              fi
+            else
+              echo "would  ${branch}  (merged PR exact head, unchanged; dry run)"
+            fi
+            continue
+
           done
 
           echo "---"
-          echo "candidates=${candidates} deleted=${deleted} kept=${kept} execute=${EXECUTE}"
+          echo "candidates=${candidates} deleted=${deleted} kept=${kept} unmanaged=${unmanaged} execute=${EXECUTE}"
+
+          # A scheduled run is a review gate, not a deletion lane: it must become red while any
+          # non-retained ref remains, including refs that fail closed because they have no PR or
+          # contain work newer than their last PR. Manual dry-runs stay informational.
+          if [ "$EVENT_NAME" = "schedule" ] && [ "$unmanaged" -gt 0 ]; then
+            echo "::error::${unmanaged} branch ref(s) are outside the documented steady state (${candidates} safe deletion candidate(s)); review the dry-run and disposition each ref"
+            exit 1
+          fi
