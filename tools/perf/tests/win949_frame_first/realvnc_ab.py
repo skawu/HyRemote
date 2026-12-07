@@ -44,6 +44,7 @@ import ctypes
 import ctypes.wintypes as wt
 import hashlib
 import json
+import math
 import os
 import shutil
 import socket
@@ -349,7 +350,43 @@ def right_censored_marks(pending, valid, start_ms, end_ms, phase_ms):
             and m["t_ms"] + phase_ms > end_ms]
 
 
+def resource_summary(samples):
+    """Report missing or invalid process samples as unmeasured, never zero."""
+    valid = bool(samples) and all(
+        math.isfinite(s[key]) and s[key] >= 0
+        for s in samples for key in ("cpu_one_core_pct", "rss_mb"))
+    if not valid:
+        return {"resource_sample_status": "NOT_MEASURED",
+                "resource_sample_count": len(samples),
+                "cpu_one_core_pct_avg": None,
+                "cpu_one_core_pct_p95": None,
+                "rss_mb_max": None}
+    cpu = sorted(s["cpu_one_core_pct"] for s in samples)
+    return {"resource_sample_status": "SAMPLED",
+            "resource_sample_count": len(samples),
+            "cpu_one_core_pct_avg": round(statistics.mean(cpu), 2),
+            "cpu_one_core_pct_p95": (round(cpu[int(len(cpu) * 0.95) - 1], 2)
+                                     if len(cpu) > 20 else None),
+            "rss_mb_max": round(max(s["rss_mb"] for s in samples), 1)}
+
+
 def observation_self_test():
+    missing = resource_summary([])
+    assert missing["resource_sample_status"] == "NOT_MEASURED"
+    assert missing["resource_sample_count"] == 0
+    assert all(missing[k] is None for k in
+               ("cpu_one_core_pct_avg", "cpu_one_core_pct_p95", "rss_mb_max"))
+    observed = resource_summary([{"cpu_one_core_pct": 0.0, "rss_mb": 100.0},
+                                 {"cpu_one_core_pct": 2.0, "rss_mb": 105.0}])
+    assert observed == {"resource_sample_status": "SAMPLED",
+                        "resource_sample_count": 2, "cpu_one_core_pct_avg": 1.0,
+                        "cpu_one_core_pct_p95": None, "rss_mb_max": 105.0}
+    assert resource_summary([{"cpu_one_core_pct": 0.0, "rss_mb": 100.0}])[
+        "cpu_one_core_pct_avg"] == 0.0
+    for bad in (float("nan"), float("inf"), -1.0):
+        assert resource_summary([{"cpu_one_core_pct": bad, "rss_mb": 100.0}])[
+            "resource_sample_status"] == "NOT_MEASURED"
+
     def sample(start, end, color):
         return {"start_ms": start, "end_ms": end, "color": color}
 
@@ -721,11 +758,7 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
                "NATIVE": sum(line.endswith("=NATIVE") for line in accepted_frame_lines),
                "PUBLIC": sum(line.endswith("=PUBLIC") for line in accepted_frame_lines),
            },
-           "cpu_one_core_pct_avg": round(statistics.mean(
-               [s["cpu_one_core_pct"] for s in samples]) if samples else 0.0, 2),
-           "cpu_one_core_pct_p95": (round(sorted(s["cpu_one_core_pct"] for s in samples)[
-               int(len(samples) * 0.95) - 1], 2) if len(samples) > 20 else None),
-           "rss_mb_max": round(max((s["rss_mb"] for s in samples), default=0.0), 1),
+           **resource_summary(samples),
            "marks_total": len(seg_marks),
            "probe_file": str(probe_file),
            "host_log_file": str(host_log_file),
@@ -877,8 +910,10 @@ def main():
     log("segments:")
     for r in results:
         d = r.get("viewer_detect_ms", {})
-        log(f"  {r['label']:>16}: cpu={r['cpu_one_core_pct_avg']}% "
-            f"rss={r['rss_mb_max']}MB marks={r['marks_total']} "
+        log(f"  {r['label']:>16}: resource={r['resource_sample_status']} "
+            f"samples={r['resource_sample_count']} "
+            f"cpu_pct={r['cpu_one_core_pct_avg']} rss_mb={r['rss_mb_max']} "
+            f"marks={r['marks_total']} "
             f"detect n={d.get('n')} p50={d.get('p50')} p95={d.get('p95')} "
             f"amb={d.get('ambiguous')}")
     return 0
