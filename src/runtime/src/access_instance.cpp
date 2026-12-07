@@ -5,6 +5,7 @@
 #include <QAbstractSocket>  // QHostAddress::protocol() answers in this enum, used by the IPv4-only contract
 #include <QBitmap>
 #include <QColor>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QGuiApplication>
 #include <QImage>
@@ -19,6 +20,7 @@
 #endif
 #include <QThread>
 #include <QTimer>
+#include <QtGlobal>
 #include <QObject>
 #include <QPointer>
 #ifdef HYREMOTE_HAS_WIDGETS_ADAPTER
@@ -37,20 +39,38 @@
 #include <thread>
 #include <utility>
 
+#if defined(__GLIBC__) && defined(__linux__)
+#  include <malloc.h>
+#endif
 
 #include "detail/component_factories.hpp"
 #include "detail/cursor_mapping.hpp"
+#include "detail/hy_gui_run_receiver.hpp"
 #include "detail/host_paths.hpp"
 #include "detail/listener_binding.hpp"
 #include "detail/security_descriptor.hpp"
 #include "detail/watermark_frame_decorator.hpp"
 #include "detail/watermark_store.hpp"
 #include "detail/viewer_capture_demand.hpp"
+#include "detail/perf_probe.hpp"
 #include "hyremote/core/session.hpp"
 
 namespace HyRemote::Runtime {
 namespace {
 
+// #790 user-impact mitigation: return already-free glibc heap pages to the OS
+// only after the RFB worker has acknowledged that its zero-viewer raw-frame
+// caches have been dropped. This never touches live allocations, Qt objects or
+// capture state; it does not claim a measured RSS/PSS reduction.
+void releaseFreeProcessHeapToOs() noexcept
+{
+#if defined(__GLIBC__) && defined(__linux__)
+    // The developer-only probe records caller-thread CPU and elapsed wall time.
+    // It does not infer bytes returned or RSS/PSS benefit from malloc_trim's result.
+    HYREMOTE_P1_SCOPE(HeapTrim);
+    (void)malloc_trim(0);
+#endif
+}
 
 QPolygon polygonFrom(std::initializer_list<QPoint> points)
 {
@@ -350,11 +370,13 @@ public:
                             std::shared_ptr<std::atomic<std::size_t>> connectedClients,
                             std::shared_ptr<std::atomic<bool>> runActive,
                             std::shared_ptr<ViewerCaptureDemand> demand,
+                            bool frameQueueObserverOwnsDemand,
                             std::function<void()> onRuntimeObservation)
         : m_transport(std::move(transport))
         , m_connectedClients(std::move(connectedClients))
         , m_runActive(std::move(runActive))
         , m_demand(std::move(demand))
+        , m_frameQueueObserverOwnsDemand(frameQueueObserverOwnsDemand)
         , m_onRuntimeObservation(std::move(onRuntimeObservation))
     {
     }
@@ -429,13 +451,17 @@ public:
 
     void enqueueFrame(hyremote::RemoteFrame frame) override
     {
-        // The transport has accepted a real, Core-validated frame. RFB can
-        // now complete ServerInit for the first client without a capture
-        // bootstrap deadlock; clientless capture may go idle.
-        // AccessInstance's default transport is RFB, whose ServerInit width
-        // and height fields are unsigned 16-bit. Core-valid pixels larger than
-        // that cannot complete a first viewer handshake. Keep bootstrap demand
-        // alive until a frame can actually provide a ServerInit geometry.
+        if (m_frameQueueObserverOwnsDemand) {
+            // Built-in RFB publishes the demand edge after the shared frame
+            // mailbox accepts this frame but before frameAvailable is posted.
+            // Its later idle-release acknowledgement therefore follows the
+            // worker's actual raw-pixel drop.
+            m_transport->enqueueFrame(std::move(frame));
+            return;
+        }
+
+        // Custom composition/test transports do not necessarily implement the
+        // RFB mailbox callbacks. Preserve their historical wrapper observation.
         const auto geometry = frame.geometry.size;
         const bool usableForServerInit =
             geometry.width > 0 && geometry.height > 0
@@ -450,6 +476,7 @@ private:
     std::shared_ptr<std::atomic<std::size_t>> m_connectedClients;
     std::shared_ptr<std::atomic<bool>> m_runActive;
     std::shared_ptr<ViewerCaptureDemand> m_demand;
+    bool m_frameQueueObserverOwnsDemand = false;
     std::function<void()> m_onRuntimeObservation;
 };
 
@@ -505,10 +532,75 @@ public:
                 if (observe)
                     observe();
             };
-        const bool started = m_source->start(std::move(onFrame), reportEvent);
+        // Wrap the actual source completion so Qt's own grab-induced
+        // QQuickWindow::afterAnimating signals cannot create an endless
+        // feedback loop in a static scene. One logical request is retired
+        // exactly once by the source's existing lifetime contract.
+        auto captureCompleted = [demand = m_demand,
+                                 onFrame = std::move(onFrame)](
+                                    hyremote::RemoteFrame frame) mutable {
+            HYREMOTE_P1_TRACE_FRAME(SourceCompleted, frame, 0);
+#if defined(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE)
+            demand->noteCaptureCompleted();
+#else
+            Q_UNUSED(demand);
+#endif
+            if (onFrame)
+                onFrame(std::move(frame));
+        };
+        const bool started = m_source->start(std::move(captureCompleted), reportEvent);
         if (!started)
             return false;
         m_demand->start();
+#if defined(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE)
+        // Public, cross-Qt5/Qt6 signal: emitted on the GUI thread before
+        // scenegraph sync. NOT damage or proof of visual pixel change.
+        // Own grabs also cause this signal, hence noteCaptureStarted /
+        // noteCaptureCompleted suppress self-induced capture loops.
+        if (auto *quick = qobject_cast<QQuickWindow *>(m_target.data())) {
+            // One binary can run A1/B/A2 without recompiling Runtime, Qt,
+            // or the fixture. Compilation only grants experimental capability;
+            // the public-Qt product behavior remains OFF unless opt-in=1.
+            const bool enableActivityWake =
+                qEnvironmentVariableIntValue("HYREMOTE_QUICK_ACTIVITY_WAKE") == 1;
+            qInfo().noquote() << (enableActivityWake
+                ? "HYREMOTE_QUICK_ACTIVITY_WAKE=ON"
+                : "HYREMOTE_QUICK_ACTIVITY_WAKE=OFF");
+            if (enableActivityWake) {
+                const std::weak_ptr<ViewerCaptureDemand> weak(m_demand);
+                m_quickActivityConnection = QObject::connect(
+                    quick, &QQuickWindow::afterAnimating, &m_targetEventReceiver,
+                    [weak] {
+                        if (auto demand = weak.lock()) {
+                            // The scenegraph signal is not true content
+                            // damage. Label each ignored event so performance
+                            // reports can distinguish idle wakeups from render
+                            // activity generated by our own grabToImage().
+                            switch (demand->noteQtRenderActivity()) {
+                            case ViewerCaptureDemand::ActivityResult::ReleasedStaticWait:
+                                HYREMOTE_P1_TRACE_HINT(QtActivityHint);
+                                break;
+                            case ViewerCaptureDemand::ActivityResult::CaptureInFlight:
+                                HYREMOTE_P1_TRACE_HINT(QtActivityIgnoredInFlight);
+                                break;
+                            case ViewerCaptureDemand::ActivityResult::DeliveryBackpressure:
+                                HYREMOTE_P1_TRACE_HINT(QtActivityIgnoredBackpressure);
+                                break;
+                            case ViewerCaptureDemand::ActivityResult::AlreadyActive:
+                                HYREMOTE_P1_TRACE_HINT(QtActivityIgnoredAlreadyActive);
+                                break;
+                            case ViewerCaptureDemand::ActivityResult::NoViewer:
+                                HYREMOTE_P1_TRACE_HINT(QtActivityIgnoredNoViewer);
+                                break;
+                            case ViewerCaptureDemand::ActivityResult::Stopped:
+                                HYREMOTE_P1_TRACE_HINT(QtActivityIgnoredStopped);
+                                break;
+                            }
+                        }
+                    }, Qt::DirectConnection);
+            }
+        }
+#endif
 
         // Target adapters normally detect TargetLost while requestFrame runs.
         // The zero-viewer demand gate intentionally stops those requests, so
@@ -542,6 +634,10 @@ public:
         if (m_targetLossGate)
             m_targetLossGate->closeAndDrain();
         QObject::disconnect(m_targetDestroyedConnection);
+#if defined(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE)
+        QObject::disconnect(m_quickActivityConnection);
+        m_quickActivityConnection = {};
+#endif
         m_demand->stop();
         // Core stops the source before joining the scheduler. An already
         // admitted zero-viewer IdleRelease may therefore still be running on
@@ -568,6 +664,10 @@ public:
                 return false;
             if (wait == ViewerCaptureDemand::WaitResult::Capture)
                 break;
+            if (wait == ViewerCaptureDemand::WaitResult::IdleTrim) {
+                releaseFreeProcessHeapToOs();
+                continue;
+            }
             {
                 std::lock_guard<std::mutex> lock(m_idleReleaseMutex);
                 if (m_idleReleaseStopping)
@@ -584,6 +684,7 @@ public:
             }
             m_idleReleaseDrained.notify_all();
         }
+        HYREMOTE_P1_TRACE_REQUEST(CaptureRequest, request);
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE)
         m_demand->noteCaptureStarted();
         bool accepted = false;
@@ -612,6 +713,9 @@ private:
     // thread and never moved to the source/transport worker threads.
     QObject m_targetEventReceiver;
     QMetaObject::Connection m_targetDestroyedConnection;
+#if defined(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE)
+    QMetaObject::Connection m_quickActivityConnection;
+#endif
     std::shared_ptr<TargetLossCallbackGate> m_targetLossGate;
     std::shared_ptr<std::atomic<bool>> m_runActive;
     std::shared_ptr<ViewerCaptureDemand> m_demand;
@@ -673,6 +777,9 @@ struct AccessInstance::Impl
     QString listenInterface;
     std::unique_ptr<hyremote::Session> session;
     std::shared_ptr<hyremote::InputSink> inputSink;
+    // Retires the run's cursor receiver on its own thread at stop() and at Qt
+    // quit; the cursor provider only keeps a weak guard to it.
+    detail::GuiRunReceiver cursorReceiverStop;
     std::optional<Error> error;
     std::optional<hyremote::SessionError> acknowledgedRecoverableError;
     SessionErrorRevision acknowledgedRecoverableRevision;
@@ -701,6 +808,11 @@ struct AccessInstance::Impl
     // the current run composed: while desiredActive is true the configuration cannot change, so it cannot go stale.
     std::optional<detail::RfbSecurityConfig> activeTransportSecurity;
     std::unique_ptr<InterfaceWatcher> watcher;
+#if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
+    // Diagnostic-only reporter joins before this AccessInstance's DLL code
+    // can unload, including when a host runs without any connected Viewer.
+    detail::p1perf::Reporter p1CpuReporter;
+#endif
 
     // The single composition path (#174). The initial start, a rebind after the interface moved and a recovery all
     // come through here, so there is exactly one place that builds a Session and one that tears the previous one
@@ -825,6 +937,7 @@ struct AccessInstance::Impl
 
         if (!session) {
             inputSink.reset();
+            cursorReceiverStop.request();
             return;
         }
 
@@ -833,6 +946,11 @@ struct AccessInstance::Impl
         session->stop();
         if (inputSink)
             inputSink->shutdown();
+        // The run-owned GUI receiver exists only for the run; its queued cursor
+        // refresh is cancelled on the target thread before the Session is
+        // released. Qt's quit hook already did this when the application quit
+        // directly, so this cannot post to a stopped dispatcher.
+        cursorReceiverStop.request();
         session.reset();
         inputSink.reset();
         resetErrorAcknowledgement();
@@ -881,7 +999,7 @@ struct AccessInstance::Impl
         return stats.inputPostFailures + stats.captureEventsNonRecoverable + stats.transportEventsFatal;
     }
 
-    void publishSnapshot()
+    void publishSnapshot(bool fromAdapter = false)
     {
         const std::uint64_t revision = failureRevision();
         const bool newErrorOccurrence = revision != lastFailureRevision;
@@ -890,15 +1008,15 @@ struct AccessInstance::Impl
         // Order: client count, error, state. An observer that receives a state already holds the value
         // that explains it, which is the ordering #259 freezes (a Faulted/Stopped notification arrives
         // with a meaningful lastError).
-        notifications.publishConnectedClientCount(connectedClients->load(std::memory_order_relaxed));
-        notifications.publishError(effectiveError(), newErrorOccurrence);
-        notifications.publishState(projectedState());
+        notifications.publishConnectedClientCount(connectedClients->load(std::memory_order_relaxed), fromAdapter);
+        notifications.publishError(effectiveError(), newErrorOccurrence, fromAdapter);
+        notifications.publishState(projectedState(), fromAdapter);
     }
 
-    void publishSnapshotNoexcept() noexcept
+    void publishSnapshotNoexcept(bool fromAdapter = false) noexcept
     {
         try {
-            publishSnapshot();
+            publishSnapshot(fromAdapter);
         } catch (...) {
             // Publishing is diagnostics; it must never break a lifecycle transition or a teardown.
         }
@@ -1462,8 +1580,16 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
         recordInitialFramebuffer(widget->size(), widget->devicePixelRatioF());
 #endif
 #ifdef HYREMOTE_HAS_QUICK_ADAPTER
-    if (auto *quickWindow = qobject_cast<QQuickWindow *>(targetObject))
+    if (auto *quickWindow = qobject_cast<QQuickWindow *>(targetObject)) {
+        // Match the actual Qt Quick scenegraph pixel grid used by both the
+        // public grabToImage adapter and native RHI readbacks. QWindow's
+        // nominal DPR can differ from QQuickWindow's effective DPR.
+#  if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        recordInitialFramebuffer(quickWindow->size(), quickWindow->effectiveDevicePixelRatio());
+#  else
         recordInitialFramebuffer(quickWindow->size(), quickWindow->devicePixelRatio());
+#  endif
+    }
 #endif
     // Zero-code Generic/QPA uses a private per-object TargetComponentProvider
     // rather than passing a QWidget/QQuickWindow to AccessInstance. The
@@ -1501,7 +1627,21 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
         std::atomic<bool> refreshPending{false};
     };
     const auto cursorState = std::make_shared<CursorCacheState>();
-    effectiveSecurity.cursorProvider = [guard = QPointer<QObject>(targetObject), cursorState](
+    // A cursor read from the RFB worker refreshes through this run-owned
+    // receiver. It is created per run and retired on the target thread, so a
+    // queued refresh never outlives stop() or Qt's quit hook. The enqueue goes
+    // through the same lock domain as that retirement, so a lookup cannot
+    // survive into a receiver that is already being deleted.
+    cursorReceiverStop.request();
+    if (!cursorReceiverStop.begin(targetObject->thread(), {})) {
+        setError(ErrorCode::StartFailed,
+                 QStringLiteral("could not initialize the Qt cursor receiver"));
+        return false;
+    }
+    detail::GuiRunReceiver *const cursorRunStop = &cursorReceiverStop;
+    effectiveSecurity.cursorProvider =
+        [guard = QPointer<QObject>(targetObject),
+         cursorRunStop, cursorState](
                                             int remoteX,
                                             int remoteY,
                                             std::uint32_t sourceWidth,
@@ -1641,17 +1781,16 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
             cached = cursorState->snapshot;
         }
         if (!cursorState->refreshPending.exchange(true)) {
-            QMetaObject::invokeMethod(
-                object,
-                [guard, readSnapshot, cursorState] {
-                    if (guard) {
-                        auto fresh = readSnapshot();
-                        QMutexLocker locker(&cursorState->mutex);
-                        cursorState->snapshot = fresh;
-                    }
-                    cursorState->refreshPending.store(false);
-                },
-                Qt::QueuedConnection);
+            const bool queued = cursorRunStop->post([guard, readSnapshot, cursorState] {
+                if (guard) {
+                    auto fresh = readSnapshot();
+                    QMutexLocker locker(&cursorState->mutex);
+                    cursorState->snapshot = fresh;
+                }
+                cursorState->refreshPending.store(false);
+            });
+            if (!queued)
+                cursorState->refreshPending.store(false);
         }
         return cached;
     };
@@ -1659,6 +1798,21 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     // #789: reuse transport's exact changed-pixel calculation to avoid repeatedly grabbing a
     // static Qt Quick scene at the active 60fps cap. Only a weak pointer crosses the worker seam.
     auto viewerDemand = std::make_shared<ViewerCaptureDemand>();
+    effectiveSecurity.frameQueuedObserver =
+        [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)](bool usableForServerInit) {
+            if (const auto demand = weak.lock())
+                demand->frameQueued(usableForServerInit);
+        };
+    effectiveSecurity.idleFrameBuffersReleased =
+        [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)] {
+            if (const auto demand = weak.lock()) {
+                // RFB invokes this only after dropping its raw frame caches.
+                // Latch the zero-viewer source release first, then the heap trim;
+                // waitForCapture() consumes them in that order.
+                demand->setViewerCount(0);
+                demand->noteIdleFrameBuffersReleased();
+            }
+        };
     effectiveSecurity.frameBackpressureObserver =
         [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)](
             bool blocked, bool noViewerUpdateDemand) {
@@ -1687,12 +1841,13 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     // The run's activity token is created before the components are composed so both wrappers can hold it. It is
     // activated immediately before the Session starts and cleared by every teardown.
     runActive = std::make_shared<std::atomic<bool>>(false);
-    const auto observeRuntime = [impl = this] { impl->publishSnapshotNoexcept(); };
+    const auto observeRuntime = [impl = this] { impl->publishSnapshotNoexcept(true); };
 
     transport.transport = std::make_unique<ClientCountingTransport>(std::move(transport.transport),
                                                                     connectedClients,
                                                                     runActive,
                                                                     viewerDemand,
+                                                                    transport.frameQueueObserverOwnsDemand,
                                                                     observeRuntime);
 
     // The Core scheduler is demand-gated at zero viewers, but an unpaced scheduler is free to issue

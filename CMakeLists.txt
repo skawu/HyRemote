@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 # The declaration is kept on one line on purpose: the release-readiness metadata gate matches it.
-project(HyRemote VERSION 0.3.5.2 DESCRIPTION "Qt Remote Access Framework" LANGUAGES C CXX)
+project(HyRemote VERSION 0.0.0 DESCRIPTION "Qt Remote Access Framework" LANGUAGES C CXX)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(HyRemoteProjectOptions)
 include(HyRemoteReleaseProfile)
@@ -87,6 +87,10 @@ if(PROJECT_IS_TOP_LEVEL
                     "Qt 5.15 Quick is experimental; enable explicitly with HYREMOTE_QT5_ENABLE_QUICK" FORCE)
             endif()
         endif()
+    endif()
+    if(TARGET Qt6::Core AND NOT DEFINED HYREMOTE_QT_MAJOR)
+        set(HYREMOTE_QT_MAJOR "${Qt6_VERSION_MAJOR}")
+        set(HYREMOTE_QT_VERSION "${Qt6_VERSION}")
     endif()
     if(NOT TARGET Qt6::Core)
         message(FATAL_ERROR

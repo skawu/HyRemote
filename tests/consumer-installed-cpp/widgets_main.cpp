@@ -69,8 +69,22 @@ int main(int argc, char **argv)
         diagnostics.section(QStringLiteral("BUILD_IDENTITY="), 1, 1).section(QLatin1Char('\n'), 0, 0);
     const QString deploymentIdentity =
         diagnostics.section(QStringLiteral("DEPLOYMENT_IDENTITY="), 1, 1).section(QLatin1Char('\n'), 0, 0);
-    if (buildIdentity == QStringLiteral("unknown") || deploymentIdentity == QStringLiteral("unknown")
-        || buildIdentity != deploymentIdentity) {
+    const auto identitiesCorrelate = [](const QString &build, const QString &deployment) {
+        return !build.trimmed().isEmpty() && !deployment.trimmed().isEmpty()
+            && build.trimmed() != QStringLiteral("unknown")
+            && deployment.trimmed() != QStringLiteral("unknown") && build == deployment;
+    };
+    if (identitiesCorrelate(QString(), QString())
+        || identitiesCorrelate(QString(), QStringLiteral("id"))
+        || identitiesCorrelate(QStringLiteral("id"), QString())
+        || identitiesCorrelate(QStringLiteral("unknown"), QStringLiteral("unknown"))
+        || identitiesCorrelate(QStringLiteral("id"), QStringLiteral("other"))
+        || !identitiesCorrelate(QStringLiteral("id"), QStringLiteral("id"))) {
+        std::fprintf(stderr, "FAIL: installed SDK identity correlation oracle self-check\n");
+        remote.stop();
+        return 9;
+    }
+    if (!identitiesCorrelate(buildIdentity, deploymentIdentity)) {
         std::fprintf(stderr,
                      "FAIL: installed SDK diagnostic build/deployment identity did not correlate "
                      "(build=%s deployment=%s)\n",
