@@ -211,7 +211,7 @@ See [`docs/security.md`](docs/en/security.md).
 
 ## Release and support scope
 
-The latest published release is [`V0.3.5.1` release notes (Chinese)](docs/releases/v0.3.5.1.md), distributed as source. Its release notes do not promise binary attachments. Changes on `develop` are not released product until the protected release process produces an accepted tag.
+The latest published release is [`V0.3.5.2` bilingual release notes](docs/releases/v0.3.5.2.md), distributed as source. Its release notes do not promise binary attachments. Changes on `develop` are not released product until the protected release process produces an accepted tag.
 
 Use the [compatibility matrix](docs/en/compatibility.md) for exact support cells. In brief, Windows x86_64 / Qt 6.8.3 is the current primary qualification environment for the four integration routes; Qt 5.15.2 remains a Limited C++/Widgets path. Linux, ARM64, embedded Linux, Wayland and EGLFS remain user-validation pending and are not Supported merely because Qt is portable.
 

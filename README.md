@@ -192,7 +192,7 @@ SDK 消费者应使用 `find_package(HyRemote CONFIG REQUIRED)` 和 `hyremote_de
 
 ## 版本与兼容范围
 
-当前最新正式发行版本为 [`V0.3.5.1`](docs/releases/v0.3.5.1.md)，发行形式为源码发行；该发行说明不承诺提供二进制附件。开发分支上的变更不等于已发布产品，只有经过受保护发行流程并形成正式标签的版本才可作为发布事实。
+当前最新正式发行版本为 [`V0.3.5.2`](docs/releases/v0.3.5.2.md)，发行形式为源码发行；该发行说明不承诺提供二进制附件。开发分支上的变更不等于已发布产品，只有经过受保护发行流程并形成正式标签的版本才可作为发布事实。
 
 当前支持单元和未验证平台请以[兼容性矩阵](docs/compatibility.md)为准。简要边界：Windows x86_64 / Qt 6.8.3 是当前主要资格环境，四种接入方式均有对应证据；Qt 5.15.2 仅保留 C++/Widgets Limited 路径。Linux、ARM64、嵌入式 Linux、Wayland 和 EGLFS 不因 Qt 可移植性而自动成为 Supported。
 
