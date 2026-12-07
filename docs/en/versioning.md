@@ -12,6 +12,12 @@ Major.Minor.Feature.Maintenance
 
 The version describes externally meaningful product capability and compatibility. It does not encode internal architecture work, frontend names, Qt versions, platforms, or CI/WBS order.
 
+## Public release presentation
+
+The product name is HyRemote. Every public release title uses exactly `HyRemote V<Major.Minor.Feature.Maintenance>`, for example `HyRemote V0.3.5.2`. Do not append internal classifications such as customer maintenance release, native-capture productization or developer workbench, implementation task names or development-stage labels. Maintenance, Feature, candidate/acceptance status and qualified support remain separate internal or user-facing scope facts; the four-part version semantics and lowercase `v<version>` Git tag are unchanged.
+
+GitHub Release copy addresses product users in semantically equivalent Chinese and English: user-relevant changes and fixes, applicable compatibility, actual delivery method, upgrade and rollback, security and truthful known limitations. Do not substitute engineering acceptance reports for release copy; commit SHAs, gate names, test counts, work-item status, artifact identities and technical attribution belong in linked, version-pinned engineering evidence. Plain language must not expand qualification or hide security limits. See the [release policy](../internal/git-flow-release.md#8-release-acceptance-and-finalization) for execution and read-back requirements.
+
 ## Version fields
 
 ### Major: product generation or incompatible boundary
