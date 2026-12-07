@@ -61,16 +61,21 @@ Remove that marker only after the complete milestone gate passes and before the 
 
 ## 3. Short-lived branches
 
-### `feature/<issue>-<topic>`
+### `feature/<topic>`
+
+New ordinary feature and hotfix branches use a semantic lowercase kebab-case topic (for example `feature/qt-quick-capture`). Put exactly one owning `Issue: #N` line in the PR body. The gate validates a real Issue in this repository, not a PR. Previously created numbered branches remain compatible during transition; do not create new ones. The exact numbered protected release-preparation exception and release/backmerge names are unchanged. If an older release/main base still runs the old policy, retain its required format until the reviewed policy reaches that base.
 
 - create from `develop`;
 - link an Issue/WBS item;
 - target `develop`;
 - stay Draft while mandatory evidence is unavailable;
 - include bounded implementation/tests/docs in the same line when practical;
-- delete the branch ref after its PR is merged, superseded or closed, provided it is not the head of another open PR.
+- 分支引用只有在关联 PR 已合并、当前 HEAD 与该已合并 PR 的 HEAD 完全一致，且该分支不是其他开放 PR 的头分支时才允许删除。PR 关闭但未合并不证明提交已进入已接受历史；必须保留分支，等待 Owner 根据独立证据处置。补丁被复制或 cherry-pick 到其他 PR，不会改变原 PR 的合并状态，也不构成删除依据。
+- delete the branch ref only when its PR is merged, the current branch HEAD exactly matches that merged PR head, and it is not the head of another open PR. A PR closed without merging does not prove that its commits reached accepted history; retain the branch for explicit Owner disposition. Copying or cherry-picking the same patch to another PR does not change the original PR's merge state or authorize deletion.
 
-Historical Issue/PR/commit evidence is durable audit history; a stale branch ref is not. Do not force-push historical refs merely to make ancestry look linear, but do prune refs whose work line is no longer active. See `docs/internal/branch-lifecycle.md`.
+历史 Issue/PR/commit 证据是持久审计记录；陈旧分支引用不是。不得仅为让提交祖先关系看起来线性而强制推送历史引用。分支清理必须遵循 `docs/internal/branch-lifecycle.md` 的“已合并 PR 精确 HEAD”规则；关闭但未合并、HEAD 超前或归属不明的引用必须保留，等待 Owner 依据证据处置。
+
+Historical Issue/PR/commit evidence is durable audit history; a stale branch ref is not. Do not force-push historical refs merely to make ancestry look linear. Branch cleanup must follow the exact merged-PR HEAD rule in `docs/internal/branch-lifecycle.md`; closed-unmerged, advanced-head or unattributed refs must be retained for evidence-based Owner disposition.
 
 ### `release/vX.Y.Z.W`
 
@@ -93,7 +98,7 @@ Create only for a feature-complete milestone candidate.
 - must contain the tagged release commit;
 - restore the development version sentinel `0.0.0` before merging.
 
-### `hotfix/<issue>-<topic>`
+### `hotfix/<topic>`
 
 Use only for corrections to an already released `main` version. A hotfix may not smuggle in a new integration mode or platform capability.
 
