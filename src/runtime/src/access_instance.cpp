@@ -39,10 +39,6 @@
 #include <thread>
 #include <utility>
 
-#if defined(__GLIBC__) && defined(__linux__)
-#  include <malloc.h>
-#endif
-
 #include "detail/component_factories.hpp"
 #include "detail/cursor_mapping.hpp"
 #include "detail/hy_gui_run_receiver.hpp"
@@ -57,20 +53,6 @@
 
 namespace HyRemote::Runtime {
 namespace {
-
-// #790 user-impact mitigation: return already-free glibc heap pages to the OS
-// only after the RFB worker has acknowledged that its zero-viewer raw-frame
-// caches have been dropped. This never touches live allocations, Qt objects or
-// capture state; it does not claim a measured RSS/PSS reduction.
-void releaseFreeProcessHeapToOs() noexcept
-{
-#if defined(__GLIBC__) && defined(__linux__)
-    // The developer-only probe records caller-thread CPU and elapsed wall time.
-    // It does not infer bytes returned or RSS/PSS benefit from malloc_trim's result.
-    HYREMOTE_P1_SCOPE(HeapTrim);
-    (void)malloc_trim(0);
-#endif
-}
 
 QPolygon polygonFrom(std::initializer_list<QPoint> points)
 {
@@ -664,10 +646,10 @@ public:
                 return false;
             if (wait == ViewerCaptureDemand::WaitResult::Capture)
                 break;
-            if (wait == ViewerCaptureDemand::WaitResult::IdleTrim) {
-                releaseFreeProcessHeapToOs();
+            // Preserve the ordered acknowledgement, but do not invoke an
+            // unqualified process-wide allocator trim in the release build.
+            if (wait == ViewerCaptureDemand::WaitResult::IdleTrim)
                 continue;
-            }
             {
                 std::lock_guard<std::mutex> lock(m_idleReleaseMutex);
                 if (m_idleReleaseStopping)
@@ -1807,8 +1789,8 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
         [weak = std::weak_ptr<ViewerCaptureDemand>(viewerDemand)] {
             if (const auto demand = weak.lock()) {
                 // RFB invokes this only after dropping its raw frame caches.
-                // Latch the zero-viewer source release first, then the heap trim;
-                // waitForCapture() consumes them in that order.
+                // Latch the zero-viewer source release before the ordered
+                // cache-release acknowledgement; no allocator trim is performed.
                 demand->setViewerCount(0);
                 demand->noteIdleFrameBuffersReleased();
             }
