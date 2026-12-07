@@ -5134,8 +5134,9 @@ void testFullPageTransitionSingleWireRectangle()
             transport->stop();
             continue;
         }
-        CHECK(sendSetEncodings(viewer, trle ? std::vector<std::int32_t>{15, 0}
-                                           : std::vector<std::int32_t>{0}));
+        CHECK(sendSetEncodings(viewer, trle ? std::vector<std::int32_t>{-312, 15, 0}
+                                           : std::vector<std::int32_t>{-312, 0}));
+        CHECK(readFence(viewer) == makeFence(0U));
         CHECK(sendUpdateRequest(viewer, false, 0, 0, width, height));
         TestFramebuffer received;
         received.resize(width, height);
@@ -5146,6 +5147,12 @@ void testFullPageTransitionSingleWireRectangle()
         // A complete changed page should reach the wire as ONE coherent RFB
         // FramebufferUpdate with ONE full-frame rectangle, not 64px row bands.
         CHECK(sendUpdateRequest(viewer, true, 0, 0, width, height));
+        const QByteArray requestBarrier("page-request");
+        CHECK(writeAll(viewer, makeFence(0x80000000U, requestBarrier)));
+        CHECK(readFence(viewer) == makeFence(0U, requestBarrier));
+        // The initial unchanged picture must not satisfy the incremental
+        // request. Preserve the failure instead of skipping a duplicate FBU.
+        CHECK(noFramebufferData(viewer, 25));
         transport->enqueueFrame(makeFrame(width, height, newPageColor));
         const bool gotPage = readFramebufferUpdate(viewer, received, rects);
         CHECK(gotPage);
@@ -5155,6 +5162,14 @@ void testFullPageTransitionSingleWireRectangle()
                 CHECK(rects.front().x == 0 && rects.front().y == 0);
                 CHECK(rects.front().width == width && rects.front().height == height);
                 CHECK(rects.front().encoding == (trle ? 15 : 0));
+            }
+            if (received.get(0, 0) != newPageColor
+                || received.get(width / 2, height / 2) != newPageColor
+                || received.get(width - 1, height - 1) != newPageColor) {
+                std::cerr << "page transition encoding=" << (trle ? "TRLE" : "Raw")
+                          << " first=" << received.get(0, 0)
+                          << " center=" << received.get(width / 2, height / 2)
+                          << " last=" << received.get(width - 1, height - 1) << '\n';
             }
             CHECK(received.get(0, 0) == newPageColor);
             CHECK(received.get(width / 2, height / 2) == newPageColor);
