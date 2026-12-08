@@ -809,7 +809,8 @@ struct AccessInstance::Impl
         const auto counts = detail::quickGlPboResourceCounts();
         return detail::p1perf::GlResourceSnapshot{
             true, counts.buffersCreated, counts.buffersDeleted,
-            counts.workersCreated, counts.workersRetired};
+            counts.workersCreated, counts.workersRetired,
+            detail::quickGlPboInvalidationCount()};
     }};
 #else
     detail::p1perf::Reporter p1CpuReporter;

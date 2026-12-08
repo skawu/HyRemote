@@ -95,7 +95,7 @@ int main(int argc, char **argv)
     HYREMOTE_P1_BYTES(FieldGlCpuAllocated, 4096);
     HYREMOTE_P1_COUNT(FieldGlCpuFreed);
     HYREMOTE_P1_BYTES(FieldGlCpuFreed, 4096);
-    recorder.snapshot(GlResourceSnapshot{true, 2, 2, 1, 0});
+    recorder.snapshot(GlResourceSnapshot{true, 2, 2, 1, 0, 3});
     std::ifstream stream(argv[1]);
     std::string json;
     if (!check(static_cast<bool>(std::getline(stream, json)), "missing JSON snapshot"))
@@ -123,7 +123,7 @@ int main(int argc, char **argv)
                   "CPU stage samples missing")
         || !check(json.find("\"monotonic_ns\":") != std::string::npos,
                   "monotonic correlation timestamp missing")
-        || !check(json.find("\"gl_pbo_resources\":{\"available\":true,\"buffers_created\":2,\"buffers_deleted\":2,\"workers_created\":1,\"workers_retired\":0}") != std::string::npos,
+        || !check(json.find("\"gl_pbo_resources\":{\"available\":true,\"buffers_created\":2,\"buffers_deleted\":2,\"workers_created\":1,\"workers_retired\":0,\"invalidations\":3}") != std::string::npos,
                   "GL resource snapshot serialization invalid")
         || !check(json.find("\"field_gl_cpu_allocated\":{\"calls\":1,\"cpu_ns\":0,\"wall_ns\":0,\"bytes\":4096") != std::string::npos,
                   "field allocation accounting invalid")

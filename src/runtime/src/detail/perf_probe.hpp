@@ -262,6 +262,7 @@ struct GlResourceSnapshot {
     unsigned buffersDeleted = 0;
     unsigned workersCreated = 0;
     unsigned workersRetired = 0;
+    unsigned invalidations = 0;
 };
 
 class Recorder final
@@ -423,9 +424,9 @@ private:
             std::fprintf(file,
                          "\"available\":true,\"buffers_created\":%u,"
                          "\"buffers_deleted\":%u,\"workers_created\":%u,"
-                         "\"workers_retired\":%u",
+                         "\"workers_retired\":%u,\"invalidations\":%u",
                          gl.buffersCreated, gl.buffersDeleted,
-                         gl.workersCreated, gl.workersRetired);
+                         gl.workersCreated, gl.workersRetired, gl.invalidations);
         } else {
             std::fputs("\"available\":false", file);
         }

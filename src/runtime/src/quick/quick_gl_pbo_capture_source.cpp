@@ -1827,6 +1827,7 @@ private:
                             if (resizePbo) {
                                 s->pboCapacityBytes = wantedBytes;
                                 HYREMOTE_P1_COUNT(QuickGlPboResize);
+                                HYREMOTE_P1_BYTES(QuickGlPboResize, wantedBytes);
                                 ++g_quickGlPboBufferDataCalls;
                             } else {
                                 HYREMOTE_P1_COUNT(QuickGlPboReuse);
