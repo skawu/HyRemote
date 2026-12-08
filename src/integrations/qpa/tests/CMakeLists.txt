@@ -22,7 +22,7 @@ add_dependencies(hyremote-qpa-native-semantics hyremote-qpa-platform)
 # src/runtime/tests and must not be rebuilt through QPA-owned predecessor sources.
 add_executable(hyremote-qpa-remote-config-test
     qpa_remote_config_test.cpp
-    ../qpa_config.cpp
+    ../hyqpaconfig.cpp
     # #589: position tokens are validated by the one shared watermark policy helper.
     ${PROJECT_SOURCE_DIR}/src/runtime/src/detail/watermark_policy.cpp
 )

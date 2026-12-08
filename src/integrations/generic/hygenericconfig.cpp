@@ -1,4 +1,4 @@
-#include "generic_config.hpp"
+#include "hygenericconfig_p.h"
 
 #include "detail/hyoptionparsing_p.h"
 #include "detail/watermark_policy.hpp"

@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "detail/hymailbox.hpp"
+#include "detail/hymailbox_p.h"
 
 namespace hyremote {
 

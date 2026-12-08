@@ -1,4 +1,4 @@
-#include "qpa_config.hpp"
+#include "hyqpaconfig_p.h"
 
 #include "automatic/automatic_access_config.hpp"
 #include "automatic/automatic_access_controller.hpp"

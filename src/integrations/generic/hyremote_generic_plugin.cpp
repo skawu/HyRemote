@@ -1,6 +1,6 @@
 #include "automatic/automatic_access_controller.hpp"
 #include "automatic/automatic_access_config.hpp"
-#include "generic_config.hpp"
+#include "hygenericconfig_p.h"
 #include "detail/windows_unicode_launch.hpp"
 
 #include <QDebug>

@@ -1,4 +1,4 @@
-#include "qpa_config.hpp"
+#include "hyqpaconfig_p.h"
 
 #include "detail/hyoptionparsing_p.h"
 #include "detail/watermark_policy.hpp"
