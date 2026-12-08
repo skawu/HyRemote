@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-LOWERCASE_SOURCE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+LOWERCASE_SOURCE = re.compile(r"^hy[a-z0-9]+(?:_[a-z0-9]+)*$")
 PUBLIC_HEADER = re.compile(r"^[A-Z][A-Za-z0-9]*\.h$")
 HEADER_GUARD = re.compile(
     r"^\s*#\s*ifndef[ \t]+([A-Za-z_]\w*)[ \t]*\r?\n"
@@ -92,7 +92,7 @@ def check_repo(root: Path, added_files: set[str] | None = None) -> list[str]:
                 )
         elif should_check_source(relative) and not compatibility_path:
             if path.name not in FIXED_SOURCE_NAMES and (
-                not LOWERCASE_SOURCE.match(path.stem) or not path.stem.startswith("hy")
+                not LOWERCASE_SOURCE.match(path.stem)
             ):
                 findings.append(f"{relative}: project-owned source/test file must use lowercase hy naming")
             if private_header and not path.name.endswith("_p.h"):
@@ -117,6 +117,7 @@ def self_test() -> int:
             "src/runtime/src/transport/hygood.cpp": "",
             "src/runtime/src/transport/hygood_win.cpp": "",
             "src/runtime/src/transport/legacy_file.cpp": "",
+            "src/runtime/src/transport/hy_bad.cpp": "",
             "src/runtime/src/transport/BadFile.cpp": "",
             "src/runtime/src/transport/hyold.hpp": "#pragma once\n",
             "src/runtime/src/transport/hymissingguard_p.h": "#ifndef X\n",
@@ -143,6 +144,7 @@ def self_test() -> int:
         findings = check_repo(root, added_files)
         expected = {
             "src/runtime/src/transport/legacy_file.cpp",
+            "src/runtime/src/transport/hy_bad.cpp",
             "src/runtime/src/transport/BadFile.cpp",
             "src/runtime/src/transport/hyold.hpp",
             "src/runtime/src/transport/hymissingguard_p.h",
