@@ -383,15 +383,15 @@ const HyToolWorkbench::RouteInfo &HyToolWorkbench::routeInfo(const QString &rout
     static const RouteInfo cpp{
         "cpp",
         "C++ / Widgets / Quick SDK route",
-        "Qt 6.8.3 or Qt 5.15.2 SDK; HyRemote::RemoteAccess; Widgets and Quick C++17 consumers.",
+        "C++17: Qt 6.8.3 CMake Widgets/Quick; Qt 5.15.2 Windows x64 MSVC qmake Widgets only. Keep the existing application Kit.",
         "HyRemote::RemoteAccess remote(&window); remote.setPort(5921); remote.start();",
-        "find_package(HyRemote CONFIG REQUIRED)\ntarget_link_libraries(MyApp PRIVATE HyRemote::RemoteAccess)\nhyremote_deploy(TARGET MyApp)",
+        "Qt 6 / CMake:\nfind_package(HyRemote CONFIG REQUIRED)\ntarget_link_libraries(MyApp PRIVATE HyRemote::RemoteAccess)\nhyremote_deploy(TARGET MyApp)\n\nQt 5.15 / qmake (Windows MSVC):\nBuild hyremote.pro with the application Kit; set HYREMOTE_PREFIX to the install prefix, then qmake, nmake, nmake install.\nIn the application .pro:\nQT += widgets\nHYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)\ninclude($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)\nDeploy lib/HyRemoteRemoteAccess.dll and the matching Qt runtime. Qt Gui private development headers are required. The qmake prefix has no CMake manifest; this static manifest inspection cannot qualify it.",
         "Launch the installed consumer; connect a trusted viewer explicitly. Default deployment is read-only: remote input stays off unless explicitly enabled.",
         "Use a real consumer to verify startup, frame delivery and explicit control.",
         "C++ / Widgets / Quick SDK 路线",
-        "Qt 6.8.3 或 Qt 5.15.2 SDK；HyRemote::RemoteAccess；Widgets 与 Quick C++17 消费者。",
+        "C++17：Qt 6.8.3 CMake Widgets/Quick；Qt 5.15.2 Windows x64 MSVC qmake 仅 Widgets。沿用应用现有 Kit。",
         "HyRemote::RemoteAccess remote(&window); remote.setPort(5921); remote.start();",
-        "find_package(HyRemote CONFIG REQUIRED)\ntarget_link_libraries(MyApp PRIVATE HyRemote::RemoteAccess)\nhyremote_deploy(TARGET MyApp)",
+        "Qt 6 / CMake：\nfind_package(HyRemote CONFIG REQUIRED)\ntarget_link_libraries(MyApp PRIVATE HyRemote::RemoteAccess)\nhyremote_deploy(TARGET MyApp)\n\nQt 5.15 / qmake（Windows MSVC）：\n用应用 Kit 构建 hyremote.pro；设置 HYREMOTE_PREFIX 为安装前缀，执行 qmake、nmake、nmake install。\n在应用 .pro 中：\nQT += widgets\nHYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)\ninclude($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)\n部署 lib/HyRemoteRemoteAccess.dll 和同 Kit 的 Qt 运行库。需要 Qt Gui private 开发头。qmake 前缀无 CMake manifest，本静态 manifest 核对不能证明其运行资格。",
         "启动已安装消费者，并显式连接可信查看端。默认部署为只读：未显式启用时远程输入保持关闭。",
         "用真实消费者验证启动、帧投递与显式控制。",
     };
@@ -413,13 +413,13 @@ const HyToolWorkbench::RouteInfo &HyToolWorkbench::routeInfo(const QString &rout
     static const RouteInfo generic{
         "generic",
         "Generic zero-code route",
-        "Ordinary Qt application; no HyRemote source include or link; generic deploy payload.",
+        "Applicable Qt 6.8.3 CMake SDK; no HyRemote source include or link; generic deploy payload.",
         "Run the unchanged binary with -plugin hyremote (or -plugin hyremote:port=5921).",
         "find_package(HyRemote CONFIG REQUIRED)\nhyremote_deploy(TARGET MyApp GENERIC)",
         "Keep the native Qt platform; no implicit connection and remote input stays off unless explicitly enabled.",
         "Verify the unchanged app remains locally interactive and a viewer can connect explicitly.",
         "Generic 零代码路线",
-        "普通 Qt 应用；不include HyRemote 头、不链接 HyRemote；使用 generic 部署 payload。",
+        "适用的 Qt 6.8.3 CMake SDK；不包含 HyRemote 头、不链接 HyRemote；使用 Generic 部署载荷。",
         "原样启动二进制并追加 -plugin hyremote（或 -plugin hyremote:port=5921）。",
         "find_package(HyRemote CONFIG REQUIRED)\nhyremote_deploy(TARGET MyApp GENERIC)",
         "保留原生 Qt platform；不隐式连接，未显式启用时远程输入保持关闭。",
@@ -750,6 +750,11 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     ok = ok && cppGuide.contains(QStringLiteral("HyRemote::RemoteAccess"))
              && cppGuide.contains(QStringLiteral("find_package(HyRemote CONFIG REQUIRED)"))
              && cppGuide.contains(QStringLiteral("read-only"))
+             && cppGuide.contains(QStringLiteral("qmake Widgets only"))
+             && cppGuide.contains(QStringLiteral("hyremote.pro"))
+             && cppGuide.contains(QStringLiteral("HYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)"))
+             && cppGuide.contains(QStringLiteral("include($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)"))
+             && cppGuide.contains(QStringLiteral("no CMake manifest"))
              && qmlGuide.contains(QStringLiteral("target: window"))
              && qmlGuide.contains(QStringLiteral("enabled: true"))
              && genericGuide.contains(QStringLiteral("-plugin hyremote"))
@@ -817,6 +822,9 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
 
     setLanguagePreference(QStringLiteral("zh"));
     ok = ok && guidance(QStringLiteral("cpp")).contains(QStringLiteral("只读"))
+             && guidance(QStringLiteral("cpp")).contains(QStringLiteral("qmake 仅 Widgets"))
+             && guidance(QStringLiteral("cpp")).contains(QStringLiteral("hyremote.pri"))
+             && guidance(QStringLiteral("cpp")).contains(QStringLiteral("无 CMake manifest"))
              && !checks().isEmpty()
              && checks().first().toMap().value(QStringLiteral("reason")).toString().contains(QStringLiteral("manifest"));
     setLanguagePreference(languageToken);
