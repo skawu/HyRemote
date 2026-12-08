@@ -1428,6 +1428,8 @@ bool writeWorkbenchFixture(const QString &root)
                      QStringLiteral("SOURCE_SHA=fixture\nOS=Windows\nARCH=AMD64\nQT_VERSION=6.8.3\n"
                                     "BUILD_TYPE=Release\nCPP=ON\nQML=TRUE\nGENERIC=TRUE\nQPA=%1\n").arg(qpaFlag))
             && write(QStringLiteral("include/HyRemote/RemoteAccess.h"), QStringLiteral("// fixture\n"))
+            && write(QStringLiteral("include/HyRemote/RemoteAccessExport.h"), QStringLiteral("// fixture\n"))
+            && write(QStringLiteral("lib/HyRemoteRemoteAccess.lib"), QStringLiteral("fixture\n"))
             && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"), QStringLiteral("# fixture\n"))
             && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteTargets.cmake"), QStringLiteral("# fixture\n"))
             && (omitDeploy
@@ -1472,6 +1474,10 @@ bool writeWorkbenchFixture(const QString &root)
         && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-prefix")), false, false)
         && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-missing-dll")), true, false)
         && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-mixed")), false, true)
+        && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-cpp-export")), false)
+        && QFile::remove(QDir(root).absoluteFilePath(QStringLiteral("missing-cpp-export/include/HyRemote/RemoteAccessExport.h")))
+        && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-cpp-import")), false)
+        && QFile::remove(QDir(root).absoluteFilePath(QStringLiteral("missing-cpp-import/lib/HyRemoteRemoteAccess.lib")))
         && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-qml-payload")), true)
         && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-qml-backing")),
                     false, true, false)
@@ -1485,6 +1491,9 @@ bool writeWorkbenchFixture(const QString &root)
                     QStringLiteral("5.15.2"), QStringLiteral("Qt5Core.lib"))
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-below-minimum")),
                     QStringLiteral("6.5.3"), QStringLiteral("Qt6Core.lib"))
+        && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-arch-mismatch")),
+                    QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"),
+                    QStringLiteral("arm64"))
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-no-arch")),
                     QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"), {})
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-qt6-qmake-only")),
