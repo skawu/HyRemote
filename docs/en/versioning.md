@@ -142,14 +142,14 @@ First-GA Qt5.15/Qt6.8 compatibility was the **V0.3.4.0** outcome, released on 20
 
 ## Current maintenance/development Feature: V0.3.5.2 → V0.3.6.0 (December 4, 2026)
 
-The latest published release is V0.3.5.2 (December 7, 2026), distributed as source. V0.3.6.0 native capture remains under qualification and trial HOLD. V0.3.7.0 inherits the entire H-T01=B scope; the old Tool candidate is superseded and cannot be promoted. Exact-candidate acceptance remains required.
+The latest published release is V0.3.5.2 (December 7, 2026), distributed as source. V0.3.6.0 native capture remains under formal qualification; controlled source trial is admitted under #1008 with user feedback pending, not formal release or production approval. V0.3.7.0 inherits the entire H-T01=B scope; the old Tool candidate is superseded and cannot be promoted. Exact-candidate acceptance remains required.
 
 - **V0.3.4.0: released** (2026-10-29). Post-release correction: the D05 record cited by its notes was added to the released tree and the tag was re-pointed to the corrected `main` HEAD before any announcement.
 - **V0.3.5.0: released** (November 24, 2026), host configuration/state and static text watermark #591/#589.
 - **V0.3.5.1: published release** (November 27, 2026), source distribution.
 - **V0.3.5.2: latest published release** (December 7, 2026), source distribution; unqualified field outcomes #790/#567 remain open.
 - **V0.3.6.0: native capture productization #609 and the Qt5.15/qmake and Qt6/CMake build routes with Kit inheritance (#605, approved December 8, 2026)**, unreleased.
-- **V0.3.7.0: SDK development and diagnostics workbench**, existing results retained; final candidate qualification pending.
+- **V0.3.7.0: SDK development and diagnostics workbench and repository-wide source standardization and evidence-based redundancy optimization (#1214)**, existing results retained; final candidate qualification pending.
 - **V0.3.8.0: build/test standardization and simplification (#1217), conditional Docker (#592)**.
 - **V0.4.0.0: NOT ACTIVE RC**, strictly qualification of already implemented functionality. It cannot absorb missing V0.3 Qt LTS/SDK/Tool feature implementation.
 
@@ -166,8 +166,8 @@ This roadmap correction does not reopen retired V0.3.1/V0.3.2 slots, imply Qt6.5
 | --- | --- | --- |
 | V0.3.4.0 | Windows Qt5.15/Qt6.8 real SDK and Runtime product compatibility #603 | **Released** (2026-10-29, tag `v0.3.4.0` → main `27bf97d`) |
 | V0.3.5.0 | Host config/state paths and server-side static text watermark #591/#589 | **Released** (November 24, 2026) |
-| V0.3.6.0 | High-performance native capture productization and mainstream build-system completion #609/#605 | Development; trial HOLD |
-| V0.3.7.0 | HyRemoteTool SDK development and diagnostics workbench S1: static SDK/Qt Kit inspection, four-route guidance, read-only protocol/frame diagnostics, redacted report and local language #581–#586/#590 | Existing results retained; final candidate qualification pending |
+| V0.3.6.0 | High-performance native capture productization and mainstream build-system completion #609/#605 | Controlled source trial admitted; user feedback pending; formal release qualification outstanding |
+| V0.3.7.0 | HyRemoteTool SDK development and diagnostics workbench S1: static SDK/Qt Kit inspection, four-route guidance, read-only protocol/frame diagnostics, redacted report and local language #581–#586/#590; repository-wide source standardization and evidence-based redundancy optimization #1214 | Existing results retained; final candidate qualification pending |
 | V0.3.8.0 | Build/test standardization and simplification #1217; real user Qt app + HyRemote Docker deployment #592 | Planned; Docker conditional, actual container required |
 | V0.3.9.0 (planning candidate, not activated) | Optional protocol-neutral SDK extension interface; standalone SDK and standard RFB preserved | Pre-RC ordering approved; exact version, implementation and release authorization pending |
 | V0.4.0.0 | Qualification-only RC, **not development of missing features** | Inactive conditional RC |
