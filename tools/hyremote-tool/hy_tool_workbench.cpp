@@ -763,6 +763,17 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     ok = ok && clipboard && clipboard->text().contains(QStringLiteral("target: window"))
              && clipboard->text().contains(QStringLiteral("enabled: true"));
 
+    for (const auto &missing : {qMakePair(QStringLiteral("/missing-cpp-export"), QStringLiteral("RemoteAccessExport.h")),
+                                qMakePair(QStringLiteral("/missing-cpp-import"), QStringLiteral("HyRemoteRemoteAccess.lib"))}) {
+        setSdkRoot(sdkRoot + missing.first);
+        setKitRoot(kitRoot);
+        inspectSelectedPaths();
+        const QVariantMap summary = inspectionSummary();
+        ok = ok && checkResult(m_report, QStringLiteral("cpp"), HySdkInspector::Result::FailObserved)
+                 && summary.value(QStringLiteral("status")).toString() == QStringLiteral("STATIC_MISSING")
+                 && summary.value(QStringLiteral("reason")).toString().contains(missing.second);
+    }
+
     const HySdkInspector::Report missingPayload = HySdkInspector::inspect(
         sdkRoot + QStringLiteral("/missing-qml-payload"), kitRoot);
     ok = ok && checkResult(missingPayload, QStringLiteral("qml"), HySdkInspector::Result::FailObserved);
