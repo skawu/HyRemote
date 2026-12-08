@@ -504,6 +504,10 @@ bool RfbClient::parseFramebufferUpdate()
                 }
             }
             emit cursorUpdated(cursor, QPoint(rectangle.x, rectangle.y));
+            // A direct receiver can disconnect and clear m_in before the next rectangle.
+            if (m_state != State::Connected || m_handshake != Handshake::Streaming
+                || m_socket.state() != QAbstractSocket::ConnectedState)
+                return false;
             continue;
         }
 
