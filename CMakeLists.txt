@@ -46,12 +46,19 @@ if(HYREMOTE_BUILD_CORE)
     add_subdirectory(src/core core)
 endif()
 
+# Qt Creator/qt-cmake may pass the selected package directory or toolchain
+# rather than a prefix. Treat that as the existing build environment.
 if(PROJECT_IS_TOP_LEVEL
-   AND (CMAKE_PREFIX_PATH OR HYREMOTE_BUILD_EXAMPLES OR HYREMOTE_BUILD_TESTS))
+   AND (CMAKE_PREFIX_PATH OR HYREMOTE_BUILD_EXAMPLES OR HYREMOTE_BUILD_TESTS
+        OR (HYREMOTE_BUILD_REMOTE_ACCESS
+            AND (Qt6_DIR OR Qt6_ROOT OR Qt5_DIR OR Qt5_ROOT OR CMAKE_TOOLCHAIN_FILE
+                 OR NOT "$ENV{Qt6_DIR}" STREQUAL "" OR NOT "$ENV{Qt6_ROOT}" STREQUAL ""
+                 OR NOT "$ENV{CMAKE_PREFIX_PATH}" STREQUAL ""))))
     if(NOT TARGET Qt6::Core)
         find_package(Qt6 QUIET COMPONENTS Core)
     endif()
-    if(TARGET Qt6::Core AND NOT TARGET Qt6::QuickControls2)
+    if(HYREMOTE_BUILD_EXAMPLES AND TARGET Qt6::Core
+       AND NOT TARGET Qt6::QuickControls2)
         # H-T01=B: the Qt6 Tool needs public QML modules for the default
         # developer workbench. A missing module is an explicit configure
         # failure, never a silent fallback to the Qt5 compatibility lane.
@@ -101,10 +108,6 @@ if(PROJECT_IS_TOP_LEVEL
             endif()
         endif()
     endif()
-    if(TARGET Qt6::Core AND NOT DEFINED HYREMOTE_QT_MAJOR)
-        set(HYREMOTE_QT_MAJOR "${Qt6_VERSION_MAJOR}")
-        set(HYREMOTE_QT_VERSION "${Qt6_VERSION}")
-    endif()
     if(NOT TARGET Qt6::Core)
         message(FATAL_ERROR
             "This top-level configure expects Qt and did not find it.\n"
@@ -119,23 +122,24 @@ if(PROJECT_IS_TOP_LEVEL
 endif()
 
 if(TARGET Qt6::Core)
+    # The host project may already have selected Qt6 before add_subdirectory.
+    # Resolve our build identity in both top-level and embedded builds.
+    if(NOT DEFINED HYREMOTE_QT_MAJOR)
+        set(HYREMOTE_QT_MAJOR 6)
+        set(HYREMOTE_QT_VERSION "${Qt6Core_VERSION}")
+        if(NOT HYREMOTE_QT_VERSION)
+            set(HYREMOTE_QT_VERSION "${Qt6_VERSION}")
+        endif()
+    endif()
     if(HYREMOTE_QT_MAJOR STREQUAL "5")
         set(HYREMOTE_QT_PUBLIC_PREFIX Qt5)
     else()
         set(HYREMOTE_QT_PUBLIC_PREFIX Qt6)
     endif()
-    set(HYREMOTE_QT_LTS_LINES 5.15 6.2 6.5 6.8)
-    set(HYREMOTE_QT_LINE "${Qt6_VERSION_MAJOR}.${Qt6_VERSION_MINOR}")
-    if(HYREMOTE_QT_LINE IN_LIST HYREMOTE_QT_LTS_LINES)
-        message(STATUS "  Qt ${Qt6_VERSION} detected (LTS line ${HYREMOTE_QT_LINE})")
-    else()
-        message(WARNING
-            "HyRemote: Qt ${Qt6_VERSION} is not an LTS line. This project targets Qt LTS lines "
-            "(${HYREMOTE_QT_LTS_LINES}) and the qualified reference line is 6.8.3.\n"
-            "  The build continues against the public-Qt API baseline but is not a qualified product combination.\n"
-            "  The QPA payload remains separately exact-private-ABI qualified.")
-    endif()
-    unset(HYREMOTE_QT_LINE)
+    # Version identity is descriptive. Product qualification is maintained
+    # in the compatibility matrix, not in an enumerated LTS discovery list.
+    message(STATUS "  Qt ${HYREMOTE_QT_VERSION} detected (major ${HYREMOTE_QT_MAJOR})")
+    message(STATUS "  Qt product qualification: consult the exact Kit/route compatibility evidence")
 endif()
 
 if(HYREMOTE_BUILD_REMOTE_ACCESS)
