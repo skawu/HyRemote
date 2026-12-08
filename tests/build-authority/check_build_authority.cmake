@@ -493,6 +493,33 @@ if(UNIX AND NOT APPLE)
     forbid_text_flat(qt-discovery-environment-beats-platform "${HYB_TEST_OUTPUT}"
         "Several Qt 6.8 kits")
 
+    # An existing managed build identity may not override the currently
+    # selected Kit or mask a broken current environment. These are report-only
+    # calls: no build tree is removed and no actual Qt SDK is required.
+    set(qt_prior_build "${scratch}/qt-discovery-prior-build")
+    file(MAKE_DIRECTORY "${qt_prior_build}")
+    file(WRITE "${qt_prior_build}/.hyremote-build-identity"
+        "qt=${qt_two_root}/6.8.4/gcc_64\n")
+    run_env_success(qt-discovery-current-kit-beats-identity
+        "HYREMOTE_QT_IGNORE_IDENTITY=0;HYREMOTE_QT_DISCOVERY_ROOTS=${qt_two_root};QTDIR=${qt_one_kit};CMAKE_PREFIX_PATH="
+        --no-config "--build-dir=${qt_prior_build}" --show-config)
+    require_text_flat(qt-discovery-current-kit-beats-identity "${HYB_TEST_OUTPUT}"
+        "Qt prefix : ${qt_one_kit} (discovered)")
+    forbid_text_flat(qt-discovery-current-kit-beats-identity "${HYB_TEST_OUTPUT}"
+        "(from existing build identity)")
+    run_env_success(qt-discovery-identity-without-current-kit
+        "HYREMOTE_QT_IGNORE_IDENTITY=0;HYREMOTE_QT_DISCOVERY_ROOTS=${qt_two_root};QTDIR=;CMAKE_PREFIX_PATH="
+        --no-config "--build-dir=${qt_prior_build}" --show-config)
+    require_text_flat(qt-discovery-identity-without-current-kit "${HYB_TEST_OUTPUT}"
+        "Qt prefix : ${qt_two_root}/6.8.4/gcc_64 (from existing build identity)")
+    run_env_success(qt-discovery-broken-current-kit-not-masked-by-identity
+        "HYREMOTE_QT_IGNORE_IDENTITY=0;HYREMOTE_QT_DISCOVERY_ROOTS=${qt_two_root};QTDIR=${qt_invalid_environment_root};CMAKE_PREFIX_PATH="
+        --no-config "--build-dir=${qt_prior_build}" --show-config)
+    require_text_flat(qt-discovery-broken-current-kit-not-masked-by-identity "${HYB_TEST_OUTPUT}"
+        "Resolved tier: environment (QTDIR / CMAKE_PREFIX_PATH)")
+    forbid_text_flat(qt-discovery-broken-current-kit-not-masked-by-identity "${HYB_TEST_OUTPUT}"
+        "(from existing build identity)")
+
     # Two usable kits *inside the environment tier* are an ambiguity inside that tier: it fails closed there, names the
     # tier it resolved, and never falls through to the platform.
     run_env_success(qt-discovery-environment-tier-ambiguous
