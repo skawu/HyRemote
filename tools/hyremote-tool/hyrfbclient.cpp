@@ -174,15 +174,17 @@ void RfbClient::resetSession()
     m_stats = Stats{};
 }
 
-void RfbClient::writeMessage(const QByteArray &message)
+bool RfbClient::writeMessage(const QByteArray &message)
 {
     if (m_socket.state() != QAbstractSocket::ConnectedState)
-        return;
+        return false;
     if (m_socket.write(message) != message.size()) {
         fail(QStringLiteral("could not write to the remote endpoint"));
-        return;
+        return false;
     }
     m_socket.flush();
+    return m_socket.state() == QAbstractSocket::ConnectedState
+        && m_state != State::Disconnected && m_state != State::Failed;
 }
 
 void RfbClient::process()
@@ -197,7 +199,8 @@ void RfbClient::process()
                 fail(QStringLiteral("not an RFB 3.x endpoint"));
                 return;
             }
-            writeMessage(QByteArray("RFB 003.008\n", 12));
+            if (!writeMessage(QByteArray("RFB 003.008\n", 12)))
+                return;
             m_handshake = Handshake::SecurityTypes;
             continue;
         }
@@ -241,7 +244,8 @@ void RfbClient::process()
                          .arg(offered.join(QStringLiteral(", "))));
                 return;
             }
-            writeMessage(QByteArray(1, char(1)));
+            if (!writeMessage(QByteArray(1, char(1))))
+                return;
             m_handshake = Handshake::SecurityResult;
             continue;
         }
@@ -268,7 +272,8 @@ void RfbClient::process()
             }
             m_in.remove(0, 4);
             // ClientInit: shared session.
-            writeMessage(QByteArray(1, char(1)));
+            if (!writeMessage(QByteArray(1, char(1))))
+                return;
             m_handshake = Handshake::ServerInit;
             continue;
         }
@@ -287,7 +292,7 @@ void RfbClient::process()
                 fail(QStringLiteral("remote framebuffer exceeds the client allocation budget"));
                 return;
             }
-            // The client parses RGBX32 Raw/TRLE only. Reject an incompatible
+            // The client parses RGBX32 Raw pixels. Reject an incompatible
             // server pixel format instead of silently reading wrong lengths.
             const auto *pixelFormat = reinterpret_cast<const unsigned char *>(m_in.constData() + 4);
             if (pixelFormat[0] != 32 || pixelFormat[1] != 24 || pixelFormat[2] != 0
@@ -304,8 +309,12 @@ void RfbClient::process()
             if (m_in.size() < 24 + static_cast<qsizetype>(nameLength))
                 return;
             m_serverName = QString::fromUtf8(m_in.mid(24, static_cast<qsizetype>(nameLength)));
-            emit serverNameChanged(m_serverName);
             m_in.remove(0, 24 + static_cast<qsizetype>(nameLength));
+            emit serverNameChanged(m_serverName);
+            // A direct signal receiver may cancel or restart this attempt.
+            if (m_state != State::Handshaking || m_handshake != Handshake::ServerInit
+                || m_socket.state() != QAbstractSocket::ConnectedState)
+                return;
             m_size = QSize(width, height);
             m_frame = QImage(width, height, QImage::Format_RGBX8888);
             if (m_frame.isNull()) {
@@ -313,7 +322,8 @@ void RfbClient::process()
                 return;
             }
             m_frame.fill(Qt::black);
-            sendSetEncodings();
+            if (!sendSetEncodings())
+                return;
             m_handshake = Handshake::Streaming;
             setState(State::Connected);
             requestFrame(false);
@@ -352,7 +362,7 @@ void RfbClient::process()
     }
 }
 
-void RfbClient::sendSetEncodings()
+bool RfbClient::sendSetEncodings()
 {
     QByteArray message;
     message.append(char(2));
@@ -361,7 +371,7 @@ void RfbClient::sendSetEncodings()
     appendS32(message, kEncodingRaw);
     appendS32(message, kEncodingDesktopSize);
     appendS32(message, kEncodingCursor);
-    writeMessage(message);
+    return writeMessage(message);
 }
 
 void RfbClient::requestFrame(bool incremental)

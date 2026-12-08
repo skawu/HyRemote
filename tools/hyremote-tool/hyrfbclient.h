@@ -86,10 +86,9 @@ private:
     void setState(State state);
     void fail(const QString &message);
     void resetSession();
-    void sendClientInit();
-    void sendSetEncodings();
+    bool sendSetEncodings();
     void requestFrame(bool incremental);
-    void writeMessage(const QByteArray &message);
+    bool writeMessage(const QByteArray &message);
     void pollStats();
     bool parseFramebufferUpdate();
 

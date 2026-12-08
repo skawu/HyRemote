@@ -452,6 +452,42 @@ void verifyServerNameIsNotControlGrant()
     recycled.disconnectFromHost();
 }
 
+void verifyServerNameCancellation()
+{
+    FakeRfbServer server;
+    if (!server.listen()) {
+        CHECK(false && "cancellation fake server could not listen");
+        return;
+    }
+
+    RfbClient client;
+    QEventLoop loop;
+    bool nameSeen = false;
+    bool connected = false;
+    bool frameSeen = false;
+    QObject::connect(&client, &RfbClient::stateChanged, &loop,
+                     [&](RfbClient::State state) {
+                         if (state == RfbClient::State::Connected)
+                             connected = true;
+                     });
+    QObject::connect(&client, &RfbClient::frameUpdated, &loop,
+                     [&](const QImage &) { frameSeen = true; });
+    QObject::connect(&client, &RfbClient::serverNameChanged, &loop,
+                     [&](const QString &) {
+                         nameSeen = true;
+                         client.disconnectFromHost();
+                         loop.quit();
+                     });
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    client.connectToHost(QStringLiteral("127.0.0.1"), server.port());
+    loop.exec();
+    CHECK(nameSeen);
+    CHECK(!connected);
+    CHECK(!frameSeen);
+    CHECK(client.state() == RfbClient::State::Disconnected);
+    CHECK(!client.remoteControlEnabled());
+}
+
 void verifyUntrustedRefusalReasons()
 {
     struct Case {
@@ -542,6 +578,7 @@ int main(int argc, char **argv)
     CHECK(rfbWheelMaskForDelta(-120) == 0x10);
 
     verifyServerNameIsNotControlGrant();
+    verifyServerNameCancellation();
     verifyUntrustedRefusalReasons();
 
     {
