@@ -1,8 +1,9 @@
 # 将 HyRemote 集成到你的 Qt 项目
 
-这是 HyRemote 的**唯一默认入口**。按顺序读完并执行，你就能把一个普通的 Qt 应用变成可被 VNC viewer 远程查看、并在需要时远程控制的应用——不需要先读架构、输入模型或仓库布局文档。
+这是 HyRemote 的默认用户接入指南。沿用应用现有 Qt Kit，先确定构建路线，再完成接入与连接。
 
-**本文所有命令都在真实安装树上实际执行过**（Windows x86_64 / Qt 6.8.3 / MinGW / CMake 3.21+ / C++17；POSIX 给出对应写法）。文档里出现的每个路径与文件名都取自真实产物，不是示意。
+- **Qt 5.15 / qmake**：Windows x64 MSVC C++/Widgets 应用直接按 [qmake 源码构建与应用接入](install.md#qt-515qmake-源码构建与应用接入) 执行；使用同一个 Kit，不需要 CMake package、manifest 或 `hyremote_deploy()`。C++ API 示例仍适用，但不要照搬本文 Qt6 的构建及部署命令。
+- **Qt 6 / CMake**：继续阅读本文。下文保留早期 Qt 6.8.3 MinGW 安装树的命令和文件名示例，实际构建应使用应用已有 Kit 的真实路径与产物；它们不构成当前版本 MinGW 或其他平台的资格声明。当前兼容边界见 [兼容性](../compatibility.md)。
 
 ---
 

@@ -4,9 +4,16 @@
 
 This guide explains how to build HyRemote, create an installed SDK, and consume HyRemote from an application project. It describes the current product shape rather than internal acceptance history.
 
+## Use the build entry that matches your application
+
+- Qt 5.15 LTS: existing Windows x86_64 MSVC C++/Widgets applications use qmake; see [Qt 5.15: qmake source build and application integration](#qt-515-qmake-source-build-and-application-integration). The verified reference kit is Qt 5.15.2 `msvc2019_64`, with Limited compatibility.
+- Qt 6: use the application's existing kit and CMake. The remaining build, installation and four-route examples apply to this route. The reference is Qt 6.8.3; QPA requires the exact private ABI.
+
+Do not select a different Qt/compiler kit just for HyRemote or mix binary outputs from different kits. Qt5/CMake and Qt6/qmake are not the mainstream user integration routes.
+
 ## Current product environment
 
-V0.2 LAN trial currently references:
+The current reference environment is:
 
 | Dimension | Current product status |
 | --- | --- |
@@ -17,7 +24,7 @@ V0.2 LAN trial currently references:
 | QML API | peer route |
 | QPA | **Preview, Qt 6.8.3 exact private ABI** |
 | Embedded Linux / ARM64 | TODO - mandatory pre-GA V0.3-family compatibility baseline (#343); no exact Feature version pre-assigned |
-| Qt 5.15 LTS | TODO - mandatory pre-GA V0.3-family adaptation/qualification; V0.4 only qualifies the frozen completed matrix |
+| Qt 5.15 LTS | Windows x86_64 MSVC C++/Widgets: Limited, using qmake; see compatibility matrix for other routes and platforms |
 
 See [`../../compatibility.md`](../../compatibility.md) for the exact compatibility statement.
 
@@ -35,7 +42,7 @@ QPA additionally requires the Qt private Gui development target from the **same 
 
 ## Build HyRemote from source
 
-The repository's unified build entry point is `build.cmd`. It works on Windows and POSIX shells and reads project defaults from `build.yml`. `build.cmd build` configures and compiles, `build.cmd install` materializes the product/SDK tree into `build/install/`, `build.cmd test` builds and runs the tests, `build.cmd clean` removes the build tree and `build.cmd rebuild` is clean plus build. Everything under `build/` is developer intermediate output; everything under `build/install/` is what users and SDK consumers actually use.
+The repository entry point for the Qt6/CMake route is `build.cmd`. It works on Windows and POSIX shells and reads project defaults from `build.yml`. `build.cmd build` configures and compiles, `build.cmd install` materializes the product/SDK tree into `build/install/`, `build.cmd test` builds and runs the tests, `build.cmd clean` removes the build tree and `build.cmd rebuild` is clean plus build. Everything under `build/` is developer intermediate output; everything under `build/install/` is what users and SDK consumers actually use.
 
 Inspect the resolved configuration first:
 
@@ -80,7 +87,47 @@ qt:
 
 With no configured prefix, the build first respects `QTDIR/CMAKE_PREFIX_PATH`, then finds Qt installations. A unique usable Kit can be reported and used; **multiple usable Kits require a numbered choice at an interactive console**. There is no latest/first default and no automatic modification of the tracked profile. `--show-config` reports without asking. CI, redirected/headless or `--no-prompt` runs fail early on ambiguity and should supply the full prefix.
 
-Qt 5.15 is currently not buildable by the Qt6 Runtime; Qt 6.12 is an unqualified exploration version, with QPA limited to the **exact Qt 6.8.3 private ABI**. Finding a Kit is not an official compatibility claim.
+Qt 5.15 users follow the qmake entry below rather than this Qt6/CMake configuration; Qt 6.12 is an unqualified exploration version, with QPA limited to the **exact Qt 6.8.3 private ABI**. Finding a Kit is not an official compatibility claim.
+
+## Qt 5.15: qmake source build and application integration
+
+This route is limited to Windows x64 MSVC C++/Widgets applications. Build HyRemote with the application's existing kit. Building the Runtime requires that kit's Qt Gui private development headers; consuming applications do not need private headers.
+
+1. Open the repository-root `hyremote.pro` in Qt Creator using the application's existing Qt 5.15 MSVC kit, a separate build directory and Release configuration. Alternatively, use an x64 MSVC command prompt configured for that kit (substitute actual paths; create the build directory first):
+
+   ```bat
+   set "HYREMOTE_PREFIX=C:\sdk\HyRemote-qt5"
+   cd /d "<HYREMOTE_QMAKE_BUILD>"
+   qmake "<HYREMOTE_REPO>\hyremote.pro" CONFIG+=release CONFIG-=debug
+   nmake
+   nmake install
+   ```
+
+   In Qt Creator, set the same `HYREMOTE_PREFIX` build environment variable, build and run the install target. Use qmake and nmake from the configured kit; do not pick tools from another Qt installation.
+
+2. Confirm the installed files exist:
+
+   - `%HYREMOTE_PREFIX%\include\HyRemote\RemoteAccess.h`
+   - `%HYREMOTE_PREFIX%\include\HyRemote\RemoteAccessExport.h`
+   - `%HYREMOTE_PREFIX%\lib\HyRemoteRemoteAccess.lib` and `HyRemoteRemoteAccess.dll` in the same directory
+   - `%HYREMOTE_PREFIX%\lib\cmake\HyRemote\hyremote.pri`
+
+   This qmake prefix does not contain a CMake package or `HYREMOTE-MANIFEST.txt`. The Qt6/CMake static installation checks cannot qualify this route.
+
+3. Add the following to your existing application's `.pro`:
+
+   ```qmake
+   QT += widgets
+   HYREMOTE_PREFIX = $(HYREMOTE_PREFIX)
+   isEmpty(HYREMOTE_PREFIX): error("HYREMOTE_PREFIX must point at the installed HyRemote prefix")
+   include($HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)
+   ```
+
+   Configure and build with the same kit. C++ still uses `#include <HyRemote/RemoteAccess.h>` and `HyRemote::RemoteAccess`, as in the [C++ integration example](integrate-your-project.md#step-4---one-complete-copy-pasteable-c-project).
+
+4. Deploy `HyRemoteRemoteAccess.dll` beside the application executable, and deploy the matching kit's Qt runtime and platform plugins using the application's existing Qt Widgets deployment process. The deployed application should run without developer SDK search paths. Start the application, confirm RemoteAccess starts successfully and connect a compatible viewer. Compilation or finding the DLL alone does not prove a working connection.
+
+Qt5 Quick/QML/Generic/QPA are outside this user integration route; see [compatibility](../../compatibility.md) for the precise limits.
 
 ## Direct CMake build
 

@@ -4,6 +4,13 @@
 
 本文说明如何构建 HyRemote、生成可安装 SDK，以及如何从应用工程中消费 HyRemote。内容按当前产品形态编写，不包含内部验收过程或开发历史。
 
+## 选择与你的应用一致的构建入口
+
+- Qt 5.15 LTS：现有 Windows x86_64 MSVC C++/Widgets 应用使用 qmake；参见下方 [Qt 5.15：qmake 源码构建与应用接入](#qt-515qmake-源码构建与应用接入)。已验证参考 Kit 为 Qt 5.15.2 `msvc2019_64`，兼容级别仍为 Limited。
+- Qt 6：使用应用现有 Kit 和 CMake；下文其余构建、安装与四入口示例适用于此路线。当前参考 Kit 为 Qt 6.8.3，QPA 必须匹配精确私有 ABI。
+
+无需为 HyRemote 单独选择一个不同的 Qt 版本或编译器；不得混用两个 Kit 的二进制产物。Qt5/CMake 与 Qt6/qmake 不作为用户主流接入路线。
+
 ## 当前产品环境
 
 当前参考环境：
@@ -17,7 +24,7 @@
 | QML API | peer route |
 | QPA | **Preview，Qt 6.8.3 exact private ABI** |
 | Embedded Linux / ARM64 | TODO - mandatory pre-GA V0.3-family compatibility baseline（#343）；不预分配 exact Feature 版本号 |
-| Qt 5.15 LTS | TODO - mandatory pre-GA V0.3-family adaptation/qualification；V0.4 仅确认已冻结完成的矩阵 |
+| Qt 5.15 LTS | Windows x86_64 MSVC C++/Widgets：Limited，使用 qmake；其他接入与平台以兼容性表为准 |
 
 精确状态见 [`../compatibility.md`](../compatibility.md)。
 
@@ -35,7 +42,7 @@ QPA 额外需要与 Qt 6.8.3 **完全匹配**的 Qt private Gui 开发目标。
 
 ## 从源码构建 HyRemote
 
-仓库统一构建入口是 `build.cmd`。它在 Windows 和 POSIX shell 上都可运行，并从 `build.yml` 读取配置。`build.cmd build` 配置并编译，`build.cmd install` 把产品/SDK 树生成到 `build/install/`，`build.cmd test` 构建并运行测试，`build.cmd clean` 删除构建树，`build.cmd rebuild` 等价于 clean 加 build。`build/` 下的内容是开发中间产物，`build/install/` 下的内容才是用户与 SDK 消费者真正使用的东西。
+Qt6/CMake 路线的仓库构建入口是 `build.cmd`。它在 Windows 和 POSIX shell 上都可运行，并从 `build.yml` 读取配置。`build.cmd build` 配置并编译，`build.cmd install` 把产品/SDK 树生成到 `build/install/`，`build.cmd test` 构建并运行测试，`build.cmd clean` 删除构建树，`build.cmd rebuild` 等价于 clean 加 build。`build/` 下的内容是开发中间产物，`build/install/` 下的内容才是用户与 SDK 消费者真正使用的东西。
 
 先查看最终配置：
 
@@ -82,7 +89,47 @@ qt:
 
 CI、脚本或无交互终端请设置固定的 `qt.prefix` / `--qt-prefix`，可添加 `--no-prompt` 禁用询问；若存在歧义会在配置前失败并列出候选项，绝不阻塞等待输入。取消或输入无效也不会替你做选择。
 
-目前 Qt 5.15 **不能配置当前 Qt6 Runtime**；Qt 6.12 可作为未资格验证的 Qt6 构建探索，但启用 QPA 时仍要求精确 Qt **6.8.3 private ABI**。选择 Kit 不等于声明该版本已被产品认证。
+Qt 5.15 用户使用下节的 qmake 入口，不使用本节 Qt6/CMake 配置；Qt 6.12 可作为未资格验证的 Qt6 构建探索，但启用 QPA 时仍要求精确 Qt **6.8.3 private ABI**。选择 Kit 不等于声明该版本已被产品认证。
+
+## Qt 5.15：qmake 源码构建与应用接入
+
+本路线仅面向 Windows x64 MSVC C++/Widgets 应用。HyRemote 与应用使用同一个 Kit；构建 Runtime 时需要该 Kit 的 Qt Gui private 开发头，消费应用不需要私有头。
+
+1. 在 Qt Creator 中使用应用已有的 Qt 5.15 MSVC Kit 打开仓库根目录 `hyremote.pro`，使用独立构建目录与 Release 配置。也可在已配置该 Kit 的 x64 MSVC 命令提示符中执行以下命令（将路径替换为实际路径；构建目录应已创建）：
+
+   ```bat
+   set "HYREMOTE_PREFIX=C:\sdk\HyRemote-qt5"
+   cd /d "<HYREMOTE_QMAKE_BUILD>"
+   qmake "<HYREMOTE_REPO>\hyremote.pro" CONFIG+=release CONFIG-=debug
+   nmake
+   nmake install
+   ```
+
+   Qt Creator 路线同样设置构建环境的 `HYREMOTE_PREFIX`，构建后执行 install 目标。命令行使用当前 Kit 的 qmake 与 nmake，不从其他 Qt 安装目录获取工具。
+
+2. 安装后确认以下四个文件存在：
+
+   - `%HYREMOTE_PREFIX%\include\HyRemote\RemoteAccess.h`
+   - `%HYREMOTE_PREFIX%\include\HyRemote\RemoteAccessExport.h`
+   - `%HYREMOTE_PREFIX%\lib\HyRemoteRemoteAccess.lib` 与同目录 `HyRemoteRemoteAccess.dll`
+   - `%HYREMOTE_PREFIX%\lib\cmake\HyRemote\hyremote.pri`
+
+   这是 qmake 安装前缀，不包含 CMake package 或 `HYREMOTE-MANIFEST.txt`；不能用 Qt6/CMake 安装树的静态检查判据代替此路线的验证。
+
+3. 在现有应用的 `.pro` 中增加：
+
+   ```qmake
+   QT += widgets
+   HYREMOTE_PREFIX = $(HYREMOTE_PREFIX)
+   isEmpty(HYREMOTE_PREFIX): error("HYREMOTE_PREFIX must point at the installed HyRemote prefix")
+   include($HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)
+   ```
+
+   使用同一 Kit 配置、构建应用；C++ 中仍使用 `#include <HyRemote/RemoteAccess.h>` 和 `HyRemote::RemoteAccess`，参照 [C++ 接入示例](integrate-your-project.md#step-4--一个完整可复制的-c-项目)。
+
+4. 部署时将 `HyRemoteRemoteAccess.dll` 放在应用可执行文件旁，并按应用已有的 Qt Widgets 部署流程部署匹配 Kit 的 Qt 运行库和平台插件。应用目录应可独立运行，不依赖开发机 SDK 路径。启动应用、确认 RemoteAccess 启动成功，并使用兼容查看器连接；不要把仅编译或仅找到 DLL 当作连接成功。
+
+Qt5 的 Quick/QML/Generic/QPA 不属于本用户接入路线；完整限定状态见 [兼容性](../compatibility.md)。
 
 ## 直接使用 CMake
 

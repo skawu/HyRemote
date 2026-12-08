@@ -1,12 +1,9 @@
 # Integrate HyRemote into your Qt project
 
-This is HyRemote's **single default entry point**. Follow it in order and an ordinary Qt application becomes remotely
-viewable with a VNC viewer - and controllable when you ask for it - without reading the architecture, input-model or
-repository-layout documents first.
+This is HyRemote's default user integration guide. Keep the application's existing Qt kit and follow the matching build route.
 
-**Every command below was actually executed against a real installed tree** (Windows x86_64 / Qt 6.8.3 / MinGW /
-CMake 3.21+ / C++17; the POSIX equivalent is given alongside). Every path and file name comes from the real artifacts,
-not from an illustration.
+- **Qt 5.15 / qmake**: Windows x64 MSVC C++/Widgets applications follow [qmake source build and application integration](install.md#qt-515-qmake-source-build-and-application-integration). Use the same kit; no CMake package, manifest or `hyremote_deploy()` is required. The C++ API example still applies, but do not reuse the Qt6 build and deployment commands below.
+- **Qt 6 / CMake**: continue with this guide. The commands and filenames below retain examples from an earlier Qt 6.8.3 MinGW installation; substitute the actual paths and artifacts of your application's existing kit. These examples do not establish current-version qualification for MinGW or other platforms. See [compatibility](../../compatibility.md).
 
 ---
 
