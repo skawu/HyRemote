@@ -193,7 +193,9 @@ def print_result(label, result):
                   "  (NOT CPU)")
             continue
         cpu = s["cpu_ns"] / NANOS_PER_SECOND
-        if stage not in NESTED_CPU_STAGES:
+        # The older probe did not instrument the outer map/copy scope.
+        if (stage not in NESTED_CPU_STAGES or
+                not result["stages"].get("quick_gl_gpu_map_copy", {}).get("calls")):
             measured += cpu
         print(f"  {stage:24} calls={s['calls']:5} cpu_s={cpu:8.4f} "
               f"wall_s={s['wall_ns']/NANOS_PER_SECOND:8.4f} "

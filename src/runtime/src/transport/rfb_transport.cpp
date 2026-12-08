@@ -1088,9 +1088,10 @@ private:
                 // (releaseIdleFrameBuffers=false), so this cache must be dropped
                 // independently of that raw-frame policy, including 2->1 and
                 // 1->0 disconnects with no further published frames.
-                if (normalViewerCount() < 2)
+                if (normalViewerCount() < 2) {
                     recordEncodedCacheDrop();
-        m_sharedUpdate.reset();
+                    m_sharedUpdate.reset();
+                }
                 publishCaptureBackpressure();
                 if (m_clients.empty() && m_security.releaseIdleFrameBuffers) {
                     // 2→1 always retains, 1→0 releases true raw bytes only for
