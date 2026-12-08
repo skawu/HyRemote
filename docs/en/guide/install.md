@@ -118,9 +118,9 @@ This route is limited to Windows x64 MSVC C++/Widgets applications. Build HyRemo
 
    ```qmake
    QT += widgets
-   HYREMOTE_PREFIX = $(HYREMOTE_PREFIX)
+   HYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)
    isEmpty(HYREMOTE_PREFIX): error("HYREMOTE_PREFIX must point at the installed HyRemote prefix")
-   include($HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)
+   include($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)
    ```
 
    Configure and build with the same kit. C++ still uses `#include <HyRemote/RemoteAccess.h>` and `HyRemote::RemoteAccess`, as in the [C++ integration example](integrate-your-project.md#step-4---one-complete-copy-pasteable-c-project).
@@ -320,7 +320,7 @@ See [`deployment.md`](deployment.md).
 
 ## Security defaults
 
-V0.1 defaults:
+Current product defaults:
 
 - `0.0.0.0:5921` (reachable on the host's IPv4 interfaces);
 - remote input disabled;

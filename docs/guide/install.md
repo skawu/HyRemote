@@ -120,9 +120,9 @@ Qt 5.15 用户使用下节的 qmake 入口，不使用本节 Qt6/CMake 配置；
 
    ```qmake
    QT += widgets
-   HYREMOTE_PREFIX = $(HYREMOTE_PREFIX)
+   HYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)
    isEmpty(HYREMOTE_PREFIX): error("HYREMOTE_PREFIX must point at the installed HyRemote prefix")
-   include($HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)
+   include($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)
    ```
 
    使用同一 Kit 配置、构建应用；C++ 中仍使用 `#include <HyRemote/RemoteAccess.h>` 和 `HyRemote::RemoteAccess`，参照 [C++ 接入示例](integrate-your-project.md#step-4--一个完整可复制的-c-项目)。
@@ -322,11 +322,11 @@ hyremote_deploy(TARGET ExistingQtApp QPA)
 
 ## 安全默认值
 
-V0.1 默认：
+当前产品默认：
 
 - `0.0.0.0:5921`；
 - 远程输入关闭；
-- `Insecure` 仅允许回环监听；
+- `Insecure` 未认证、未加密，在绑定范围内可达，仅用于可信局域网；
 - `Authenticated` 只有在 HyRemote 构建包含 transport-security capability 且配置了有效 security descriptor 时才可用；当前提供 VNC authentication，但流量不加密；
 - 默认 build/profile 不代表 authenticated transport 已编译进产品；
 - `AuthenticatedEncrypted` 尚未实现，始终在监听器创建前 fail-closed，且不会降级到较弱 profile。
