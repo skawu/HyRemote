@@ -1,5 +1,6 @@
 #include "generic_config.hpp"
 
+#include "detail/hy_option_parsing.hpp"
 #include "detail/watermark_policy.hpp"
 
 #include <QHostAddress>
@@ -9,41 +10,6 @@ namespace HyRemote::Generic {
 namespace {
 
 using Runtime::Automatic::AccessConfig;
-using Runtime::SecurityProfile;
-
-bool parseBoolean(const QString &text, bool &value)
-{
-    const QString normalized = text.trimmed().toLower();
-    if (normalized == QStringLiteral("1") || normalized == QStringLiteral("true")
-        || normalized == QStringLiteral("on") || normalized == QStringLiteral("yes")) {
-        value = true;
-        return true;
-    }
-    if (normalized == QStringLiteral("0") || normalized == QStringLiteral("false")
-        || normalized == QStringLiteral("off") || normalized == QStringLiteral("no")) {
-        value = false;
-        return true;
-    }
-    return false;
-}
-
-bool parseSecurityProfile(const QString &text, SecurityProfile &profile)
-{
-    const QString normalized = text.trimmed().toLower();
-    if (normalized == QStringLiteral("insecure")) {
-        profile = SecurityProfile::Insecure;
-        return true;
-    }
-    if (normalized == QStringLiteral("authenticated")) {
-        profile = SecurityProfile::Authenticated;
-        return true;
-    }
-    if (normalized == QStringLiteral("authenticated-encrypted")) {
-        profile = SecurityProfile::AuthenticatedEncrypted;
-        return true;
-    }
-    return false;
-}
 
 }  // namespace
 
@@ -117,7 +83,7 @@ bool parseSpecification(const QString &specification, AccessConfig &config, QStr
 
         if (key == QStringLiteral("input")) {
             bool enabled = false;
-            if (!parseBoolean(value, enabled)) {
+            if (!detail::parseBoolean(value, enabled)) {
                 error = QStringLiteral("input must be one of 0/1, false/true, off/on or no/yes");
                 return false;
             }
@@ -126,7 +92,7 @@ bool parseSpecification(const QString &specification, AccessConfig &config, QStr
         }
 
         if (key == QStringLiteral("security")) {
-            if (!parseSecurityProfile(value, parsed.securityProfile)) {
+            if (!detail::parseSecurityProfile(value, parsed.securityProfile)) {
                 error = QStringLiteral(
                     "security must be insecure, authenticated or authenticated-encrypted");
                 return false;

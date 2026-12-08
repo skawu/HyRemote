@@ -1,5 +1,6 @@
 #include "qpa_config.hpp"
 
+#include "detail/hy_option_parsing.hpp"
 #include "detail/watermark_policy.hpp"
 
 #include <utility>
@@ -7,38 +8,19 @@
 namespace HyRemote::Qpa {
 namespace {
 
-bool parseBoolean(const QString &text, bool &value)
+// The shared parser owns the Runtime vocabulary; this route keeps its own
+// public-facing enum and converts the accepted value explicitly.
+SecurityProfile toQpaSecurityProfile(Runtime::SecurityProfile profile)
 {
-    const QString normalized = text.trimmed().toLower();
-    if (normalized == QStringLiteral("1") || normalized == QStringLiteral("true")
-        || normalized == QStringLiteral("on") || normalized == QStringLiteral("yes")) {
-        value = true;
-        return true;
+    switch (profile) {
+    case Runtime::SecurityProfile::Insecure:
+        return SecurityProfile::Insecure;
+    case Runtime::SecurityProfile::Authenticated:
+        return SecurityProfile::Authenticated;
+    case Runtime::SecurityProfile::AuthenticatedEncrypted:
+        return SecurityProfile::AuthenticatedEncrypted;
     }
-    if (normalized == QStringLiteral("0") || normalized == QStringLiteral("false")
-        || normalized == QStringLiteral("off") || normalized == QStringLiteral("no")) {
-        value = false;
-        return true;
-    }
-    return false;
-}
-
-bool parseSecurityProfile(const QString &text, SecurityProfile &profile)
-{
-    const QString normalized = text.trimmed().toLower();
-    if (normalized == QStringLiteral("insecure")) {
-        profile = SecurityProfile::Insecure;
-        return true;
-    }
-    if (normalized == QStringLiteral("authenticated")) {
-        profile = SecurityProfile::Authenticated;
-        return true;
-    }
-    if (normalized == QStringLiteral("authenticated-encrypted")) {
-        profile = SecurityProfile::AuthenticatedEncrypted;
-        return true;
-    }
-    return false;
+    return SecurityProfile::Insecure;
 }
 
 QString leadingDigits(const QString &text)
@@ -184,7 +166,7 @@ bool parseRemoteConfig(QStringList &parameters, RemoteConfig &config, QString &e
 
         if (key == QStringLiteral("hyremote-input")) {
             bool enabled = false;
-            if (separator < 0 || !parseBoolean(value, enabled)) {
+            if (separator < 0 || !detail::parseBoolean(value, enabled)) {
                 error = QStringLiteral("hyremote-input must be one of 0/1, false/true, off/on or no/yes");
                 return false;
             }
@@ -194,11 +176,13 @@ bool parseRemoteConfig(QStringList &parameters, RemoteConfig &config, QString &e
         }
 
         if (key == QStringLiteral("hyremote-security")) {
-            if (separator < 0 || !parseSecurityProfile(value, parsed.securityProfile)) {
+            Runtime::SecurityProfile profile = Runtime::SecurityProfile::Insecure;
+            if (separator < 0 || !detail::parseSecurityProfile(value, profile)) {
                 error = QStringLiteral(
                     "hyremote-security must be insecure, authenticated or authenticated-encrypted");
                 return false;
             }
+            parsed.securityProfile = toQpaSecurityProfile(profile);
             it = parameters.erase(it);
             continue;
         }
