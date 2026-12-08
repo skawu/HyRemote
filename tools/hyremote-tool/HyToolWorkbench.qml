@@ -66,6 +66,7 @@ ApplicationWindow {
             launchVerify: zh ? "4 启动与验证" : "4 Launch and verify",
             copyCode: zh ? "复制代码" : "Copy code",
             copy: zh ? "复制完整指导" : "Copy full guidance",
+            copyReport: zh ? "复制报告" : "Copy report",
             host: zh ? "远程主机" : "Remote host",
             port: zh ? "端口" : "Port",
             connect: zh ? "连接（只读）" : "Connect (read-only)",
@@ -439,7 +440,7 @@ ApplicationWindow {
                 BodyText { Layout.fillWidth: true; text: root.tr("masked") }
                 Basic.TextArea { objectName: "hyDiagnosticsText"; Layout.fillWidth: true; Layout.preferredHeight: 220; readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.diagnosticsJson; wrapMode: Text.WordWrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
                 RowLayout { spacing: 8
-                    ActionButton { objectName: "hyCopyDiagnostics"; text: root.tr("copy"); onClicked: hyWorkbench.copyDiagnostics() }
+                    ActionButton { objectName: "hyCopyDiagnostics"; text: root.tr("copyReport"); onClicked: hyWorkbench.copyDiagnostics() }
                     ActionButton { objectName: "hySaveDiagnostics"; text: root.tr("save"); onClicked: hyWorkbench.saveDiagnostics() }
                 }
                 Basic.TextArea { objectName: "hySdkSummaryText"; Layout.fillWidth: true; Layout.preferredHeight: 130; readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.sdkSummary; wrapMode: Text.WordWrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
