@@ -111,7 +111,8 @@ def validate(*, git, version, notes_name, base_notes, head_notes, head_cmake, de
 V036_NATIVE_BASE_REF = "release/v0.3.6.0"
 V036_NATIVE_HEAD_REF = "feature/609-release-preparation"
 V036_NATIVE_BASE_SHA = "650a5b10edd628201985291b2356c0a8954c745f"
-V036_NATIVE_SOURCE_SHA = "04767963f986bec6bafc3f261298792dbc24605d"
+V036_NATIVE_SOURCE_SHA = "720d5e967dfc5a48726fc2d89a341a43c2a8b7fc"
+V036_NATIVE_PREVIOUS_HEAD = "cf5912bb1adf88a8e151cd628863458e95debf76"
 V036_NATIVE_TAG_SHA = "6019363043f34bce8873cde6944462c468222911"
 V036_NATIVE_VALIDATOR = ".github/scripts/release_correction.py"
 V036_NATIVE_NOTES = "docs/releases/v0.3.6.0.md"
@@ -142,7 +143,8 @@ def validate_v036_native(*, git, version, notes_name, base_notes, head_notes,
     require(git("rev-parse", "refs/remotes/origin/" + base_ref).decode().strip()
             == V036_NATIVE_BASE_SHA, "fetched protected base")
     require(git("show", "-s", "--format=%P", head_sha).decode().split()
-            == [V036_NATIVE_BASE_SHA, V036_NATIVE_SOURCE_SHA], "exact ordered candidate parents")
+            == [V036_NATIVE_PREVIOUS_HEAD, V036_NATIVE_SOURCE_SHA], "exact ordered candidate parents")
+    git("merge-base", "--is-ancestor", V036_NATIVE_BASE_SHA, V036_NATIVE_PREVIOUS_HEAD)
     require(not git("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0").strip(),
             "candidate already tagged")
     require(git("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2^{}").decode().split()
@@ -193,8 +195,9 @@ def _test_v036_native_validator() -> tuple[int, int]:
             ("rev-parse", "refs/remotes/origin/" + V036_NATIVE_BASE_REF):
                 V036_NATIVE_BASE_SHA.encode(),
             ("show", "-s", "--format=%P", candidate):
-                (V036_NATIVE_BASE_SHA + " " +
+                (V036_NATIVE_PREVIOUS_HEAD + " " +
                  ("2" * 40 if fault == "parents" else V036_NATIVE_SOURCE_SHA)).encode(),
+            ("merge-base", "--is-ancestor", V036_NATIVE_BASE_SHA, V036_NATIVE_PREVIOUS_HEAD): b"",
             ("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0"):
                 b"already tagged" if fault == "tagged" else b"",
             ("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2^{}"):
