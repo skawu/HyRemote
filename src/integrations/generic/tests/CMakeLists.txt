@@ -26,7 +26,7 @@ endif()
 # adapter. It compiles the parser directly, the way the QPA frontend's config test does.
 add_executable(hyremote-generic-config-test
     generic_config_test.cpp
-    ../generic_config.cpp
+    ../hygenericconfig.cpp
     # #589: position tokens are validated by the one shared watermark policy helper.
     ${PROJECT_SOURCE_DIR}/src/runtime/src/detail/watermark_policy.cpp
 )

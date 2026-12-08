@@ -1,4 +1,4 @@
-#include "../qpa_config.hpp"
+#include "../hyqpaconfig_p.h"
 #include "detail/windows_unicode_launch.hpp"
 
 #include <QHostAddress>

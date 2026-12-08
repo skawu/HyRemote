@@ -7,7 +7,7 @@
 #include <thread>
 #include <vector>
 
-#include "detail/hymailbox.hpp"
+#include "detail/hymailbox_p.h"
 #include "fakes.hpp"
 
 using namespace hyremote;

@@ -9,7 +9,7 @@ get_filename_component(_hyremote_root_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../.."
 # contains only QPA-specific Factory Trampoline bootstrap/configuration code and links the one shared runtime.
 add_library(hyremote-qpa-platform MODULE
     hyremote_platform_plugin.cpp
-    qpa_config.cpp
+    hyqpaconfig.cpp
 )
 add_library(HyRemote::QpaPlatform ALIAS hyremote-qpa-platform)
 
