@@ -40,6 +40,18 @@ message(STATUS "  Build examples:      ${HYREMOTE_BUILD_EXAMPLES}")
 message(STATUS "  VNC backend:         ${HYREMOTE_WITH_VNC}")
 message(STATUS "  VNC Authentication: ${HYREMOTE_WITH_TRANSPORT_SECURITY} (OpenSSL Crypto; the RFB stream is authenticated, not encrypted)")
 
+# Shared qmake/CMake source inventory. Group selection remains in each existing target.
+function(hyremote_shared_sources group output)
+    set(_inventory "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/hyremote-shared-sources.pri")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_inventory}")
+    file(STRINGS "${_inventory}" _sources REGEX "^HYREMOTE_${group}_SOURCES [+]= ")
+    if(NOT _sources)
+        message(FATAL_ERROR "Missing shared HyRemote source group: ${group}")
+    endif()
+    list(TRANSFORM _sources REPLACE "^HYREMOTE_${group}_SOURCES [+]= " "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/")
+    set(${output} "${_sources}" PARENT_SCOPE)
+endfunction()
+
 # Shared implementation stays in src/core and src/runtime; application-facing frontends are peer
 # siblings under src/integrations.
 if(HYREMOTE_BUILD_CORE)

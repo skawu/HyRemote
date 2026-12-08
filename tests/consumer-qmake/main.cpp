@@ -16,6 +16,7 @@
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QMainWindow>
+#include <QRegularExpression>
 #include <QString>
 
 #include <cstdio>
@@ -102,8 +103,12 @@ int main(int argc, char **argv)
     const QString buildIdentity = diagnosticField(diagnostics, QStringLiteral("BUILD_IDENTITY="));
     const QString buildOrigin = diagnosticField(diagnostics, QStringLiteral("BUILD_SOURCE_ORIGIN="));
     const QString qtVersion = diagnosticField(diagnostics, QStringLiteral("QT_VERSION="));
-    if (buildIdentity.trimmed().isEmpty() || buildIdentity.trimmed() == QStringLiteral("unknown")
-        || !buildIdentity.contains(QStringLiteral("source_sha="))) {
+    const QRegularExpression identityPattern(QStringLiteral("^source_sha=[0-9a-f]{40},build_type=(Release|Debug)$"));
+    const QString expectedSha = qEnvironmentVariable("HYREMOTE_QMAKE_EXPECTED_SOURCE_SHA").toLower();
+    if (!identityPattern.match(buildIdentity).hasMatch()
+        || (buildOrigin != QStringLiteral("git") && buildOrigin != QStringLiteral("supplied"))
+        || (!expectedSha.isEmpty()
+            && !buildIdentity.startsWith(QStringLiteral("source_sha=") + expectedSha + QLatin1Char(',')))) {
         std::fprintf(stderr, "FAIL: qmake source build has no compile-time source identity (%s)\n",
                      qPrintable(buildIdentity));
         remote.stop();
