@@ -12,7 +12,7 @@
 
 #include "hyremote/core/frame.hpp"
 #include "hyremote/core/storage.hpp"
-#include "transport/rfb_transport.hpp"
+#include "transport/hyrfbtransport_p.h"
 
 namespace {
 

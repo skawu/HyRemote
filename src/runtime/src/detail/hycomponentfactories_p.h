@@ -13,7 +13,7 @@
 #include "hyremote/core/input.hpp"
 #include "hyremote/core/transport.hpp"
 
-#include "transport/rfb_transport.hpp"
+#include "transport/hyrfbtransport_p.h"
 
 class QObject;
 

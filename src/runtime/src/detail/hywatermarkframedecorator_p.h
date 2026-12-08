@@ -6,7 +6,7 @@
 // from each frame's own geometry (FrameGeometry::devicePixelRatio), so the watermark keeps its physical size when
 // the captured target moves to a differently scaled screen instead of freezing the ratio seen at startup.
 
-#include "transport/rfb_transport.hpp"
+#include "transport/hyrfbtransport_p.h"
 #include "hywatermarkpolicy_p.h"
 
 namespace HyRemote::detail {

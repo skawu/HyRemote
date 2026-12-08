@@ -588,7 +588,7 @@ def self_test() -> int:
         # must not select it - while any shared Runtime/Core/cmake path must.
         ("qml-only PR skips the Qt5 lane", "pull_request", ["src/integrations/qml/QmlRemoteAccess.cpp"], False,
          {"product": "true", "qt5_scope": "false"}),
-        ("qpa-only PR skips the Qt5 lane", "pull_request", ["src/integrations/qpa/qpa_config.cpp"], False,
+        ("qpa-only PR skips the Qt5 lane", "pull_request", ["src/integrations/qpa/hyqpaconfig.cpp"], False,
          {"product": "true", "qt5_scope": "false"}),
         ("example-only PR skips the Qt5 lane", "pull_request", ["examples/learning/01-widgets-cpp/main.cpp"], False,
          {"product": "true", "qt5_scope": "false"}),
