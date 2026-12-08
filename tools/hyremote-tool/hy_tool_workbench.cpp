@@ -11,6 +11,8 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QMessageBox>
+#include <QSaveFile>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
@@ -101,6 +103,16 @@ QString nextStepText(ToolDiagFailure failure, bool chinese)
     return QStringLiteral("目前没有可采信的具体排查步骤。");
 }
 
+bool saveRedactedReport(const QString &path, const QByteArray &bytes)
+{
+    QSaveFile output(path);
+    if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size()) {
+        output.cancelWriting();
+        return false;
+    }
+    return output.commit();
+}
+
 QQuickItem *findItem(QObject *root, const QString &objectName)
 {
     if (!root)
@@ -138,6 +150,11 @@ HyToolWorkbench::HyToolWorkbench(QSettings &settings,
     m_client.setRemoteControlEnabled(false);
     connect(&m_client, &RfbClient::stateChanged, this, [this](RfbClient::State state) {
         m_diagnostics.observeState(state);
+        if (state == RfbClient::State::Disconnected || state == RfbClient::State::Failed
+            || state == RfbClient::State::Connecting) {
+            m_stats = RfbClient::Stats{};
+            clearFrame();
+        }
         refreshConnectionText();
     });
     connect(&m_client, &RfbClient::socketErrorObserved, this,
@@ -371,7 +388,7 @@ void HyToolWorkbench::setLanguagePreference(const QString &token)
     m_language = resolveToolLanguage(m_preference, QLocale::system(), std::nullopt);
     emit languageChanged();
     emit inspectionChanged();
-    emit connectionChanged();
+    refreshConnectionText();
 }
 
 const HyToolWorkbench::RouteInfo &HyToolWorkbench::routeInfo(const QString &route)
@@ -480,8 +497,10 @@ void HyToolWorkbench::copyRouteCode(const QString &route)
 {
     const RouteInfo &info = routeInfo(route);
     if (QClipboard *clipboard = QGuiApplication::clipboard()) {
+        const bool chinese = m_language == ToolLanguage::Chinese;
         clipboard->setText(QStringLiteral("%1\n\n%2").arg(
-            QString::fromUtf8(info.call), QString::fromUtf8(info.deploy)));
+            QString::fromUtf8(chinese ? info.zhCall : info.call),
+            QString::fromUtf8(chinese ? info.zhDeploy : info.deploy)));
     }
 }
 
@@ -517,7 +536,7 @@ void HyToolWorkbench::endSession()
 
 void HyToolWorkbench::sampleFrame()
 {
-    if (m_lastFrame.isNull()) {
+    if (m_client.state() != RfbClient::State::Connected || m_lastFrame.isNull()) {
         m_sampleImage.clear();
         emit sampleChanged();
         return;
@@ -548,9 +567,12 @@ void HyToolWorkbench::saveDiagnostics()
         QStringLiteral("JSON (*.json)"));
     if (path.isEmpty())
         return;
-    QFile file(path);
-    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        file.write(m_diagnostics.previewJson(false));
+    if (!saveRedactedReport(path, m_diagnostics.previewJson(false))) {
+        const bool chinese = m_language == ToolLanguage::Chinese;
+        QMessageBox::warning(nullptr, localized(chinese, "Save failed", "保存失败"),
+            localized(chinese, "Could not save the report. Check local file permissions.",
+                      "无法保存报告；请检查本机文件权限。"));
+    }
 }
 
 void HyToolWorkbench::requestLegacySwitch()
@@ -851,15 +873,32 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
              && guidance(QStringLiteral("cpp")).contains(QStringLiteral("无 CMake manifest"))
              && !checks().isEmpty()
              && checks().first().toMap().value(QStringLiteral("reason")).toString().contains(QStringLiteral("manifest"));
+    copyRouteCode(QStringLiteral("cpp"));
+    ok = ok && clipboard && clipboard->text().contains(QStringLiteral("qmake（Windows MSVC）"))
+             && clipboard->text().contains(QStringLiteral("消费应用不需要"));
     setLanguagePreference(languageToken);
     inspectSelectedPaths();
 
+    // Seed only the workbench's presentation cache, not protocol evidence.
+    // The real connection attempt and failed-state notification must revoke it.
+    m_lastFrame = QImage(2, 2, QImage::Format_RGB32);
+    m_sampleImage = QStringLiteral("previous-session-fixture");
+    m_stats.frames = 7;
     connectHost(QStringLiteral("does-not-exist.invalid"), 5921);
+    ok = ok && m_lastFrame.isNull() && m_sampleImage.isEmpty() && m_stats.frames == 0;
+    // Model-only cache fixture: test the terminal notification separately
+    // from the new-attempt reset; no claim of an actual received frame.
+    if (m_client.state() == RfbClient::State::Connecting) {
+        m_lastFrame = QImage(2, 2, QImage::Format_RGB32);
+        m_sampleImage = QStringLiteral("terminal-session-fixture");
+        m_stats.frames = 7;
+    }
     QElapsedTimer retryTimer;
     retryTimer.start();
     while (m_client.state() != RfbClient::State::Failed && retryTimer.elapsed() < 2000)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     const bool failedStateReached = m_client.state() == RfbClient::State::Failed;
+    ok = ok && m_lastFrame.isNull() && m_sampleImage.isEmpty() && m_stats.frames == 0;
     if (failedStateReached)
         connectHost(QStringLiteral("does-not-exist.invalid"), 5921);
     ok = ok && failedStateReached && m_client.state() == RfbClient::State::Connecting;
@@ -873,6 +912,13 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     ok = ok && preview.contains("[redacted]")
              && !preview.contains("198.51.100.7")
              && fixture.report().snapshot().lastFailure == ToolDiagFailure::ConnectionRefused;
+    const QString reportPath = QDir(sdkRoot).filePath(QStringLiteral("redacted-report.json"));
+    const bool reportSaved = saveRedactedReport(reportPath, preview);
+    QFile savedReport(reportPath);
+    ok = ok && reportSaved && savedReport.open(QIODevice::ReadOnly)
+             && savedReport.readAll() == preview
+             && !saveRedactedReport(QDir(sdkRoot).filePath(
+                    QStringLiteral("absent-directory/report.json")), preview);
 
     ok = ok && m_client.state() == RfbClient::State::Disconnected
              && !m_client.remoteControlEnabled()
