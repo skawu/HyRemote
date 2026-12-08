@@ -1443,18 +1443,35 @@ bool writeWorkbenchFixture(const QString &root)
             && write(QStringLiteral("lib/HyRemote/plugins/generic/qhyremote.dll"), QStringLiteral("fixture\n"))
             && write(QStringLiteral("lib/HyRemote/plugins/platforms/qhyremote.dll"), QStringLiteral("fixture\n"));
     };
+    const auto writeQmake = [&writer](const QString &base, bool omitDll, bool mixed) {
+        const auto write = writer(base);
+        return write(QStringLiteral("lib/cmake/HyRemote/hyremote.pri"), QStringLiteral("# fixture\n"))
+            && write(QStringLiteral("include/HyRemote/RemoteAccess.h"), QStringLiteral("// fixture\n"))
+            && write(QStringLiteral("include/HyRemote/RemoteAccessExport.h"), QStringLiteral("// fixture\n"))
+            && write(QStringLiteral("lib/HyRemoteRemoteAccess.lib"), QStringLiteral("fixture\n"))
+            && (omitDll || write(QStringLiteral("lib/HyRemoteRemoteAccess.dll"), QStringLiteral("fixture\n")))
+            && (!mixed || write(QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"), QStringLiteral("# fixture\n")));
+    };
     const auto writeKit = [&writer](const QString &base, const QString &version,
                                     const QString &core,
-                                    const QString &arch = QStringLiteral("x86_64")) {
+                                    const QString &arch = QStringLiteral("x86_64"),
+                                    bool legacyQmakeOnly = false) {
         const auto write = writer(base);
         QString metadata = QStringLiteral("QT_VERSION = %1\n").arg(version);
         if (!arch.isEmpty())
             metadata += QStringLiteral("QT_ARCH = %1\n").arg(arch);
+        const bool cmake = version.startsWith(QStringLiteral("6.")) && !legacyQmakeOnly;
         return write(QStringLiteral("mkspecs/qconfig.pri"), metadata)
-            && write(QStringLiteral("bin/qmake.exe"), QStringLiteral("fixture\n"))
+            && (cmake
+                ? write(QStringLiteral("lib/cmake/Qt6/Qt6Config.cmake"), QStringLiteral("# fixture\n"))
+                    && write(QStringLiteral("lib/cmake/Qt6Core/Qt6CoreConfig.cmake"), QStringLiteral("# fixture\n"))
+                : write(QStringLiteral("bin/qmake.exe"), QStringLiteral("fixture\n")))
             && write(QStringLiteral("lib/%1").arg(core), QStringLiteral("fixture\n"));
     };
     return writeSdk(root, false)
+        && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-prefix")), false, false)
+        && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-missing-dll")), true, false)
+        && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-mixed")), false, true)
         && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-qml-payload")), true)
         && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-qml-backing")),
                     false, true, false)
@@ -1469,7 +1486,10 @@ bool writeWorkbenchFixture(const QString &root)
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-below-minimum")),
                     QStringLiteral("6.5.3"), QStringLiteral("Qt6Core.lib"))
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-no-arch")),
-                    QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"), {});
+                    QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"), {})
+        && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-qt6-qmake-only")),
+                    QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"),
+                    QStringLiteral("x86_64"), true);
 }
 
 bool runDeveloperWorkbench(QApplication &app, QSettings &settings,

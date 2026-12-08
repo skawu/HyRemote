@@ -1,5 +1,6 @@
 #include "hy_sdk_inspector.hpp"
 
+#include <QByteArray>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -44,7 +45,10 @@ QString readBounded(const QString &root, const QString &relative)
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
         return {};
-    return QString::fromUtf8(file.readAll());
+    const QByteArray bytes = file.read(kMaxInspectedBytes + 1);
+    if (file.error() != QFile::NoError || bytes.size() > kMaxInspectedBytes)
+        return {};
+    return QString::fromUtf8(bytes);
 }
 
 bool fileExists(const QString &root, const QString &relative)
@@ -69,10 +73,9 @@ bool allowedFormat(const QString &value, const QString &kind)
     return false;
 }
 
-QVariantMap manifestValues(const QString &root)
+QVariantMap manifestValues(const QString &text)
 {
     QVariantMap values;
-    const QString text = readBounded(root, QStringLiteral("HYREMOTE-MANIFEST.txt"));
     const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     for (const QString &line : lines) {
         const QString trimmed = line.trimmed();
@@ -87,9 +90,8 @@ QVariantMap manifestValues(const QString &root)
     return values;
 }
 
-QString kitValue(const QString &root, const QString &key)
+QString kitValue(const QString &text, const QString &key)
 {
-    const QString text = readBounded(root, QStringLiteral("mkspecs/qconfig.pri"));
     const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     for (const QString &line : lines) {
         const int separator = line.indexOf(QLatin1Char('='));
@@ -262,6 +264,16 @@ QString localizedCheckText(const QString &text, bool chinese)
         return text;
     if (text == QStringLiteral("No readable manifest at the explicitly selected SDK root."))
         return QStringLiteral("显式选择的 SDK 根没有可读 manifest。");
+    if (text == QStringLiteral("Qmake-style layout observed; SDK build identity is unknown."))
+        return QStringLiteral("观察到 qmake 风格安装布局；SDK 构建身份未知。");
+    if (text == QStringLiteral("Verify the actual qmake build and loaded SDK with a real consumer."))
+        return QStringLiteral("使用真实消费者核对 qmake 构建和实际加载的 SDK。");
+    if (text == QStringLiteral("Qmake C++ payload files are present; runtime eligibility is unknown."))
+        return QStringLiteral("qmake C++ 载荷文件存在；运行资格未知。");
+    if (text == QStringLiteral("Qmake-style layout has no CMake version file; SDK version is unknown."))
+        return QStringLiteral("qmake 风格布局无 CMake 版本文件；SDK 版本未知。");
+    if (text == QStringLiteral("CMake package checks do not apply to the observed qmake-style layout."))
+        return QStringLiteral("CMake 包核对不适用于观察到的 qmake 风格布局。");
     if (text == QStringLiteral("Manifest fields are readable."))
         return QStringLiteral("manifest 必填字段可读。");
     if (text.startsWith(QStringLiteral("Missing fields:")))
@@ -288,6 +300,12 @@ QString localizedCheckText(const QString &text, bool chinese)
         return QStringLiteral("所选 Qt Kit 根没有可读元数据。");
     if (text == QStringLiteral("Select the Qt Kit root containing mkspecs/qconfig.pri."))
         return QStringLiteral("请选择包含 mkspecs/qconfig.pri 的 Qt Kit 根。");
+    if (text == QStringLiteral("Kit version or architecture metadata is missing."))
+        return QStringLiteral("Kit 版本或架构元数据缺失。");
+    if (text == QStringLiteral("Qt6 CMake package and QtCore files are present."))
+        return QStringLiteral("Qt6 CMake 包与 QtCore 文件存在。");
+    if (text == QStringLiteral("Expected Qt6 CMake package or QtCore file is missing."))
+        return QStringLiteral("缺少 Qt6 CMake 包或 QtCore 文件。");
     if (text == QStringLiteral("Kit version and architecture fields are readable."))
         return QStringLiteral("Kit 版本与架构字段可读。");
     if (text == QStringLiteral("Compare them with the SDK manifest; presence alone is not ABI proof."))
@@ -452,13 +470,49 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
 {
     Report report;
     const QString manifest = readBounded(sdkRoot, QStringLiteral("HYREMOTE-MANIFEST.txt"));
+    const QVariantMap values = manifestValues(manifest);
+    const bool cmakeConfig = fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"));
+    const bool cmakeTargets = fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteTargets.cmake"));
+    const bool cmakeDeploy = fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteDeploy.cmake"));
+    const bool cmakeVersion = fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteConfigVersion.cmake"));
+    const bool qmakePri = fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/hyremote.pri"));
+    const bool qmakeDll = fileExists(sdkRoot, QStringLiteral("lib/HyRemoteRemoteAccess.dll"));
+    const bool qmakeLib = fileExists(sdkRoot, QStringLiteral("lib/HyRemoteRemoteAccess.lib"));
+    // A layout observation is not proof of the SDK's build origin, Kit or ABI.
+    // Do not reclassify an incomplete CMake package as a qmake prefix.
+    const bool qmakeLayout = manifest.isEmpty()
+        && !fileExists(sdkRoot, QStringLiteral("HYREMOTE-MANIFEST.txt"))
+        && !cmakeConfig && !cmakeTargets && !cmakeDeploy && !cmakeVersion
+        && ((qmakePri && (qmakeDll || qmakeLib)) || (qmakeDll && qmakeLib));
     if (manifest.isEmpty()) {
         report.checks.push_back(makeCheck(QStringLiteral("manifest"), QStringLiteral("manifest"),
             QStringLiteral("HYREMOTE-MANIFEST.txt"), Result::UnknownSource,
-            QStringLiteral("No readable manifest at the explicitly selected SDK root."),
-            QStringLiteral("Select the installed SDK root containing HYREMOTE-MANIFEST.txt.")));
+            qmakeLayout ? QStringLiteral("Qmake-style layout observed; SDK build identity is unknown.")
+                        : QStringLiteral("No readable manifest at the explicitly selected SDK root."),
+            qmakeLayout ? QStringLiteral("Verify the actual qmake build and loaded SDK with a real consumer.")
+                        : QStringLiteral("Select the installed SDK root containing HYREMOTE-MANIFEST.txt.")));
+        if (qmakeLayout) {
+            const bool publicHeader = fileExists(sdkRoot, QStringLiteral("include/HyRemote/RemoteAccess.h"));
+            const bool exportHeader = fileExists(sdkRoot, QStringLiteral("include/HyRemote/RemoteAccessExport.h"));
+            QStringList missing;
+            if (!qmakePri)
+                missing.push_back(QStringLiteral("hyremote.pri"));
+            if (!qmakeDll)
+                missing.push_back(QStringLiteral("HyRemoteRemoteAccess.dll"));
+            if (!qmakeLib)
+                missing.push_back(QStringLiteral("HyRemoteRemoteAccess.lib"));
+            if (!publicHeader)
+                missing.push_back(QStringLiteral("RemoteAccess.h"));
+            if (!exportHeader)
+                missing.push_back(QStringLiteral("RemoteAccessExport.h"));
+            report.checks.push_back(makeCheck(QStringLiteral("cpp"), QStringLiteral("qmake-layout"),
+                QStringLiteral("fixed pri/header/import-library/runtime paths"),
+                missing.isEmpty() ? Result::PassObserved : Result::FailObserved,
+                missing.isEmpty() ? QStringLiteral("Qmake C++ payload files are present; runtime eligibility is unknown.")
+                                  : QStringLiteral("Missing payload: %1.").arg(missing.join(QStringLiteral(", "))),
+                QStringLiteral("Verify the actual qmake build and loaded SDK with a real consumer.")));
+        }
     } else {
-        const QVariantMap values = manifestValues(sdkRoot);
         report.sdkQtVersion = values.value(QStringLiteral("QT_VERSION")).toString().trimmed();
         report.sdkArch = values.value(QStringLiteral("ARCH")).toString().trimmed();
         report.sdkBuildType = values.value(QStringLiteral("BUILD_TYPE")).toString().trimmed();
@@ -483,13 +537,18 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
     }
 
     const QString kitConfig = readBounded(kitRoot, QStringLiteral("mkspecs/qconfig.pri"));
-    report.kitVersion = kitValue(kitRoot, QStringLiteral("QT_VERSION"));
-    report.kitArch = kitValue(kitRoot, QStringLiteral("QT_ARCH"));
+    report.kitVersion = kitValue(kitConfig, QStringLiteral("QT_VERSION"));
+    report.kitArch = kitValue(kitConfig, QStringLiteral("QT_ARCH"));
     if (kitConfig.isEmpty()) {
         report.checks.push_back(makeCheck(QStringLiteral("kit"), QStringLiteral("kit-metadata"),
             QStringLiteral("mkspecs/qconfig.pri"), Result::UnknownSource,
             QStringLiteral("No readable Qt Kit metadata at the selected root."),
             QStringLiteral("Select the Qt Kit root containing mkspecs/qconfig.pri.")));
+    } else if (report.kitVersion.isEmpty() || report.kitArch.isEmpty()) {
+        report.checks.push_back(makeCheck(QStringLiteral("kit"), QStringLiteral("kit-metadata"),
+            QStringLiteral("mkspecs/qconfig.pri"), Result::UnknownSource,
+            QStringLiteral("Kit version or architecture metadata is missing."),
+            QStringLiteral("Select a complete Qt Kit for the declared major version.")));
     } else {
         report.checks.push_back(makeCheck(QStringLiteral("kit"), QStringLiteral("kit-metadata"),
             QStringLiteral("mkspecs/qconfig.pri"), Result::PassObserved,
@@ -497,28 +556,34 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
             QStringLiteral("Compare them with the SDK manifest; presence alone is not ABI proof.")));
     }
 
-    const bool qmake = fileExists(kitRoot, QStringLiteral("bin/qmake.exe"))
-        || fileExists(kitRoot, QStringLiteral("bin/qmake"));
     const QString kitMajor = majorVersion(report.kitVersion);
-    const bool kitMajorKnown = kitMajor == QStringLiteral("5") || kitMajor == QStringLiteral("6");
+    const bool qt5 = kitMajor == QStringLiteral("5");
+    const bool qt6 = kitMajor == QStringLiteral("6");
+    bool buildEntry = false;
     bool core = false;
-    if (kitMajor == QStringLiteral("6")) {
+    if (qt6) {
+        buildEntry = fileExists(kitRoot, QStringLiteral("lib/cmake/Qt6/Qt6Config.cmake"))
+            && fileExists(kitRoot, QStringLiteral("lib/cmake/Qt6Core/Qt6CoreConfig.cmake"));
         core = fileExists(kitRoot, QStringLiteral("lib/Qt6Core.lib"))
             || fileExists(kitRoot, QStringLiteral("lib/libQt6Core.so"))
             || fileExists(kitRoot, QStringLiteral("lib/Qt6Core.dll"));
-    } else if (kitMajor == QStringLiteral("5")) {
+    } else if (qt5) {
+        buildEntry = fileExists(kitRoot, QStringLiteral("bin/qmake.exe"))
+            || fileExists(kitRoot, QStringLiteral("bin/qmake"));
         core = fileExists(kitRoot, QStringLiteral("lib/Qt5Core.lib"))
             || fileExists(kitRoot, QStringLiteral("lib/libQt5Core.so"))
             || fileExists(kitRoot, QStringLiteral("lib/Qt5Core.dll"));
     }
-    const HySdkInspector::Result binariesResult = !kitMajorKnown
-        ? HySdkInspector::Result::UnknownSource
-        : (qmake && core ? HySdkInspector::Result::PassObserved : HySdkInspector::Result::FailObserved);
+    const Result binariesResult = !qt5 && !qt6 ? Result::UnknownSource
+        : buildEntry && core ? Result::PassObserved : Result::FailObserved;
     report.checks.push_back(makeCheck(QStringLiteral("kit-binaries"), QStringLiteral("kit-binary"),
-        QStringLiteral("fixed qmake/QtCore paths by kit major"), binariesResult,
-        !kitMajorKnown ? QStringLiteral("Expected Kit metadata is unavailable; no binary verdict is inferred.")
-        : qmake && core ? QStringLiteral("Expected qmake and QtCore files are present.")
-                        : QStringLiteral("Expected Kit binary is missing."),
+        QStringLiteral("fixed Qt5 qmake / Qt6 CMake package and QtCore paths"), binariesResult,
+        !qt5 && !qt6 ? QStringLiteral("Expected Kit metadata is unavailable; no binary verdict is inferred.")
+        : qt6 ? (buildEntry && core
+            ? QStringLiteral("Qt6 CMake package and QtCore files are present.")
+            : QStringLiteral("Expected Qt6 CMake package or QtCore file is missing."))
+        : buildEntry && core ? QStringLiteral("Expected qmake and QtCore files are present.")
+                             : QStringLiteral("Expected Kit binary is missing."),
         QStringLiteral("Select a complete Qt Kit for the declared major version.")));
 
     if (!report.sdkQtVersion.isEmpty() && !report.kitVersion.isEmpty()) {
@@ -548,7 +613,7 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
             QStringLiteral("Select both an SDK manifest root and a Qt Kit root.")));
     }
 
-    const FlagState qpaFlag = flagState(manifestValues(sdkRoot).value(QStringLiteral("QPA")).toString());
+    const FlagState qpaFlag = flagState(values.value(QStringLiteral("QPA")).toString());
     HySdkInspector::Result qpaExact = HySdkInspector::Result::UnknownSource;
     QString qpaReason = QStringLiteral("QPA flag is unknown; exact-version check is not claimed.");
     if (qpaFlag == FlagState::False) {
@@ -588,21 +653,23 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
         QStringLiteral("HyRemoteConfigVersion.cmake set(PACKAGE_VERSION ...)"),
         configVersion.isEmpty() || report.sdkVersion.isEmpty() || sentinel
             ? Result::UnknownSource : Result::PassObserved,
-        configVersion.isEmpty() ? QStringLiteral("Package version file is not readable.")
+        qmakeLayout ? QStringLiteral("Qmake-style layout has no CMake version file; SDK version is unknown.")
+            : configVersion.isEmpty() ? QStringLiteral("Package version file is not readable.")
             : report.sdkVersion.isEmpty() ? QStringLiteral("set(PACKAGE_VERSION ...) was not found.")
             : sentinel ? QStringLiteral("0.0.0 is the develop sentinel, not a released version.")
                        : QStringLiteral("Package version is readable."),
         QStringLiteral("Treat 0.0.0 as an explicit development sentinel; do not infer a release version.")));
 
-    const bool cmakeFiles = fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"))
-        && fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteTargets.cmake"))
-        && fileExists(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteDeploy.cmake"));
+    const bool cmakeFiles = cmakeConfig && cmakeTargets && cmakeDeploy;
     report.checks.push_back(makeCheck(QStringLiteral("cmake-package"), QStringLiteral("cmake-config"),
         QStringLiteral("fixed HyRemoteConfig/Targets/Deploy paths"),
-        cmakeFiles ? Result::PassObserved : Result::FailObserved,
-        cmakeFiles ? QStringLiteral("CMake package entry files are present.")
-                   : QStringLiteral("CMake package entry file is missing."),
-        QStringLiteral("Install a complete SDK package before using find_package(HyRemote).")));
+        qmakeLayout ? Result::NotApplicable
+                    : cmakeFiles ? Result::PassObserved : Result::FailObserved,
+        qmakeLayout ? QStringLiteral("CMake package checks do not apply to the observed qmake-style layout.")
+                    : cmakeFiles ? QStringLiteral("CMake package entry files are present.")
+                                 : QStringLiteral("CMake package entry file is missing."),
+        qmakeLayout ? QStringLiteral("Verify the actual qmake build and loaded SDK with a real consumer.")
+                    : QStringLiteral("Install a complete SDK package before using find_package(HyRemote).")));
 
     return report;
 }

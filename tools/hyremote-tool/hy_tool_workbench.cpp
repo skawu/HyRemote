@@ -191,51 +191,47 @@ QVariantMap HyToolWorkbench::inspectionSummary() const
     if (m_report.checks.isEmpty())
         return result;
 
-    bool staticMissing = false;
-    bool mismatch = false;
-    bool unknown = false;
-    bool hasApplicablePass = false;
-    const HySdkInspector::Check *driver = nullptr;
-    const HySdkInspector::Check *passDriver = nullptr;
+    const HySdkInspector::Check *mismatch = nullptr;
+    const HySdkInspector::Check *missing = nullptr;
+    const HySdkInspector::Check *unknown = nullptr;
+    const HySdkInspector::Check *pass = nullptr;
     for (const HySdkInspector::Check &check : m_report.checks) {
         if (check.id == QStringLiteral("sdk-version"))
             continue;
-        if (check.id == QStringLiteral("version-match")) {
-            if (check.result == HySdkInspector::Result::FailObserved) {
-                mismatch = true;
-                driver = &check;
-            } else if (check.result == HySdkInspector::Result::UnknownSource && !driver)
-                driver = &check;
-        }
-        if (check.result == HySdkInspector::Result::FailObserved && !mismatch) {
-            staticMissing = true;
-            if (!driver)
-                driver = &check;
-        }
-        if (check.result == HySdkInspector::Result::UnknownSource && !mismatch && !staticMissing) {
-            unknown = true;
-            if (!driver)
-                driver = &check;
-        }
-        if (check.result == HySdkInspector::Result::PassObserved) {
-            hasApplicablePass = true;
-            if (!passDriver || check.id == QStringLiteral("manifest"))
-                passDriver = &check;
+        switch (check.result) {
+        case HySdkInspector::Result::FailObserved:
+            if (check.id == QStringLiteral("version-match"))
+                mismatch = &check;
+            else if (!missing)
+                missing = &check;
+            break;
+        case HySdkInspector::Result::UnknownSource:
+            if (!unknown)
+                unknown = &check;
+            break;
+        case HySdkInspector::Result::PassObserved:
+            if (!pass || check.id == QStringLiteral("manifest"))
+                pass = &check;
+            break;
+        default:
+            break;
         }
     }
-    const bool staticPass = !mismatch && !unknown && !staticMissing && hasApplicablePass;
-    if (staticPass && passDriver)
-        driver = passDriver;
+    const HySdkInspector::Check *driver = nullptr;
     if (mismatch) {
+        driver = mismatch;
         result.insert(QStringLiteral("status"), QStringLiteral("MISMATCH"));
         result.insert(QStringLiteral("label"), chinese ? QStringLiteral("不匹配") : QStringLiteral("Mismatch"));
-    } else if (unknown) {
-        result.insert(QStringLiteral("status"), QStringLiteral("UNKNOWN_SOURCE"));
-        result.insert(QStringLiteral("label"), chinese ? QStringLiteral("未知来源") : QStringLiteral("Unknown source"));
-    } else if (staticMissing) {
+    } else if (missing) {
+        driver = missing;
         result.insert(QStringLiteral("status"), QStringLiteral("STATIC_MISSING"));
         result.insert(QStringLiteral("label"), chinese ? QStringLiteral("静态缺项") : QStringLiteral("Static files missing"));
-    } else if (staticPass) {
+    } else if (unknown) {
+        driver = unknown;
+        result.insert(QStringLiteral("status"), QStringLiteral("UNKNOWN_SOURCE"));
+        result.insert(QStringLiteral("label"), chinese ? QStringLiteral("未知来源") : QStringLiteral("Unknown source"));
+    } else if (pass) {
+        driver = pass;
         result.insert(QStringLiteral("status"), QStringLiteral("STATIC_PASS"));
         result.insert(QStringLiteral("label"), chinese ? QStringLiteral("静态通过") : QStringLiteral("Static pass"));
     }
@@ -385,13 +381,13 @@ const HyToolWorkbench::RouteInfo &HyToolWorkbench::routeInfo(const QString &rout
         "C++ / Widgets / Quick SDK route",
         "C++17: Qt 6.8.3 CMake Widgets/Quick; Qt 5.15.2 Windows x64 MSVC qmake Widgets only. Keep the existing application Kit.",
         "HyRemote::RemoteAccess remote(&window); remote.setPort(5921); remote.start();",
-        "Qt 6 / CMake:\nfind_package(HyRemote CONFIG REQUIRED)\ntarget_link_libraries(MyApp PRIVATE HyRemote::RemoteAccess)\nhyremote_deploy(TARGET MyApp)\n\nQt 5.15 / qmake (Windows MSVC):\nBuild hyremote.pro with the application Kit; set HYREMOTE_PREFIX to the install prefix, then qmake, nmake, nmake install.\nIn the application .pro:\nQT += widgets\nHYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)\ninclude($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)\nDeploy lib/HyRemoteRemoteAccess.dll and the matching Qt runtime. Qt Gui private development headers are required. The qmake prefix has no CMake manifest; this static manifest inspection cannot qualify it.",
+        "Qt 6 / CMake:\nfind_package(HyRemote CONFIG REQUIRED)\ntarget_link_libraries(MyApp PRIVATE HyRemote::RemoteAccess)\nhyremote_deploy(TARGET MyApp)\n\nQt 5.15 / qmake (Windows MSVC):\nBuild hyremote.pro with the application Kit; set HYREMOTE_PREFIX to the install prefix, then qmake, nmake, nmake install.\nIn the application .pro:\nQT += widgets\nHYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)\ninclude($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)\nDeploy lib/HyRemoteRemoteAccess.dll and the matching Qt runtime. Building the HyRemote Runtime requires Qt Gui private development headers; the consuming app does not. The qmake prefix has no CMake manifest; this static manifest inspection cannot qualify it.",
         "Launch the installed consumer; connect a trusted viewer explicitly. Default deployment is read-only: remote input stays off unless explicitly enabled.",
         "Use a real consumer to verify startup, frame delivery and explicit control.",
         "C++ / Widgets / Quick SDK 路线",
         "C++17：Qt 6.8.3 CMake Widgets/Quick；Qt 5.15.2 Windows x64 MSVC qmake 仅 Widgets。沿用应用现有 Kit。",
         "HyRemote::RemoteAccess remote(&window); remote.setPort(5921); remote.start();",
-        "Qt 6 / CMake：\nfind_package(HyRemote CONFIG REQUIRED)\ntarget_link_libraries(MyApp PRIVATE HyRemote::RemoteAccess)\nhyremote_deploy(TARGET MyApp)\n\nQt 5.15 / qmake（Windows MSVC）：\n用应用 Kit 构建 hyremote.pro；设置 HYREMOTE_PREFIX 为安装前缀，执行 qmake、nmake、nmake install。\n在应用 .pro 中：\nQT += widgets\nHYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)\ninclude($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)\n部署 lib/HyRemoteRemoteAccess.dll 和同 Kit 的 Qt 运行库。需要 Qt Gui private 开发头。qmake 前缀无 CMake manifest，本静态 manifest 核对不能证明其运行资格。",
+        "Qt 6 / CMake：\nfind_package(HyRemote CONFIG REQUIRED)\ntarget_link_libraries(MyApp PRIVATE HyRemote::RemoteAccess)\nhyremote_deploy(TARGET MyApp)\n\nQt 5.15 / qmake（Windows MSVC）：\n用应用 Kit 构建 hyremote.pro；设置 HYREMOTE_PREFIX 为安装前缀，执行 qmake、nmake、nmake install。\n在应用 .pro 中：\nQT += widgets\nHYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)\ninclude($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)\n部署 lib/HyRemoteRemoteAccess.dll 和同 Kit 的 Qt 运行库。构建 HyRemote Runtime 需要 Qt Gui private 开发头，消费应用不需要。qmake 前缀无 CMake manifest，本静态 manifest 核对不能证明其运行资格。",
         "启动已安装消费者，并显式连接可信查看端。默认部署为只读：未显式启用时远程输入保持关闭。",
         "用真实消费者验证启动、帧投递与显式控制。",
     };
@@ -791,7 +787,12 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
 
     const HySdkInspector::Report noArch = HySdkInspector::inspect(
         sdkRoot, QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-no-arch"));
-    ok = ok && checkResult(noArch, QStringLiteral("arch-match"), HySdkInspector::Result::UnknownSource);
+    ok = ok && checkResult(noArch, QStringLiteral("arch-match"), HySdkInspector::Result::UnknownSource)
+             && checkResult(noArch, QStringLiteral("kit"), HySdkInspector::Result::UnknownSource);
+
+    const HySdkInspector::Report qt6QmakeOnly = HySdkInspector::inspect(
+        sdkRoot, QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-qt6-qmake-only"));
+    ok = ok && checkResult(qt6QmakeOnly, QStringLiteral("kit-binaries"), HySdkInspector::Result::FailObserved);
 
     const HySdkInspector::Report missingDeploy = HySdkInspector::inspect(
         sdkRoot + QStringLiteral("/missing-deploy"), kitRoot);
@@ -803,6 +804,29 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     ok = ok && inspectionSummary().value(QStringLiteral("status")).toString()
                    != QStringLiteral("STATIC_PASS");
 
+    const QString qmakeKit = QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-mismatch");
+    const QString qmakeRoot = sdkRoot + QStringLiteral("/qmake-prefix");
+    setSdkRoot(qmakeRoot);
+    setKitRoot(qmakeKit);
+    inspectSelectedPaths();
+    ok = ok && checkResult(m_report, QStringLiteral("cpp"), HySdkInspector::Result::PassObserved)
+             && checkResult(m_report, QStringLiteral("manifest"), HySdkInspector::Result::UnknownSource)
+             && checkResult(m_report, QStringLiteral("version-match"), HySdkInspector::Result::UnknownSource)
+             && checkResult(m_report, QStringLiteral("cmake-package"), HySdkInspector::Result::NotApplicable)
+             && m_report.sdkVersion.isEmpty() && m_report.sdkQtVersion.isEmpty()
+             && m_report.sdkSourceSha.isEmpty()
+             && inspectionSummary().value(QStringLiteral("status")).toString() == QStringLiteral("UNKNOWN_SOURCE");
+    setSdkRoot(sdkRoot + QStringLiteral("/qmake-missing-dll"));
+    inspectSelectedPaths();
+    const QVariantMap missingQmakeSummary = inspectionSummary();
+    ok = ok && checkResult(m_report, QStringLiteral("cpp"), HySdkInspector::Result::FailObserved)
+             && missingQmakeSummary.value(QStringLiteral("status")).toString() == QStringLiteral("STATIC_MISSING")
+             && missingQmakeSummary.value(QStringLiteral("reason")).toString().contains(
+                    QStringLiteral("HyRemoteRemoteAccess.dll"));
+    const HySdkInspector::Report mixedQmake = HySdkInspector::inspect(
+        sdkRoot + QStringLiteral("/qmake-mixed"), qmakeKit);
+    ok = ok && checkResult(mixedQmake, QStringLiteral("cmake-package"), HySdkInspector::Result::FailObserved)
+             && !checkResult(mixedQmake, QStringLiteral("cpp"), HySdkInspector::Result::PassObserved);
     const HySdkInspector::Report qpaOff = HySdkInspector::inspect(
         sdkRoot + QStringLiteral("/qpa-off"), kitRoot);
     ok = ok && checkResult(qpaOff, QStringLiteral("qpa-exact"), HySdkInspector::Result::NotApplicable)
