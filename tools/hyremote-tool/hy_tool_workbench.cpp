@@ -886,6 +886,13 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     m_stats.frames = 7;
     connectHost(QStringLiteral("does-not-exist.invalid"), 5921);
     ok = ok && m_lastFrame.isNull() && m_sampleImage.isEmpty() && m_stats.frames == 0;
+    // Model-only cache fixture: test the terminal notification separately
+    // from the new-attempt reset; no claim of an actual received frame.
+    if (m_client.state() == RfbClient::State::Connecting) {
+        m_lastFrame = QImage(2, 2, QImage::Format_RGB32);
+        m_sampleImage = QStringLiteral("terminal-session-fixture");
+        m_stats.frames = 7;
+    }
     QElapsedTimer retryTimer;
     retryTimer.start();
     while (m_client.state() != RfbClient::State::Failed && retryTimer.elapsed() < 2000)
