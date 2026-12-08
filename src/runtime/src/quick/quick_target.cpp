@@ -1,4 +1,5 @@
 #include "quick/quick_target.hpp"
+#include "detail/hy_capture_callback.hpp"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -312,29 +313,10 @@ private:
                                 Payload payload,
                                 std::uint64_t generation)
     {
-        Handler callback;
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            if (!state->active || state->generation != generation)
-                return;
-            callback = state.get()->*member; // shared_ptr copy is noexcept
-            if (!callback || !*callback)
-                return;
-            ++state->callbacksInFlight;
-        }
-
-        try {
-            (*callback)(std::move(payload));
-        } catch (...) {
-            // Core callbacks are not allowed to leak exceptions through a target adapter.
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            --state->callbacksInFlight;
-            if (state->callbacksInFlight == 0)
-                state->callbacksDrained.notify_all();
-        }
+        detail::publishCaptureCallback(
+            *state, state->mutex,
+            [generation](State &target) { return target.active && target.generation == generation; },
+            member, std::move(payload));
     }
 
     static void publishEvent(const std::shared_ptr<State> &state,

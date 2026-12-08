@@ -1,4 +1,5 @@
 #include "widgets/widget_target.hpp"
+#include "detail/hy_capture_callback.hpp"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -133,30 +134,9 @@ private:
                                 Handler State::*member,
                                 Payload payload)
     {
-        Handler callback;
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            if (!state->active)
-                return;
-            callback = state.get()->*member; // shared_ptr copy is noexcept
-            if (!callback || !*callback)
-                return;
-            ++state->callbacksInFlight;
-        }
-
-        try {
-            (*callback)(std::move(payload));
-        } catch (...) {
-            // Core callbacks are specified not to leak exceptions through adapter boundaries.
-            // Treat an unexpected violation as a dropped callback while preserving stop quiescence.
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            --state->callbacksInFlight;
-            if (state->callbacksInFlight == 0)
-                state->callbacksDrained.notify_all();
-        }
+        detail::publishCaptureCallback(*state, state->mutex,
+                                       [](State &target) { return target.active; },
+                                       member, std::move(payload));
     }
 
     static void publishEvent(const std::shared_ptr<State> &state,
