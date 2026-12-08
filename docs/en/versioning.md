@@ -1,5 +1,7 @@
 > **Owner #563 (2026-10-22):** Windows x86_64 is the sole mandatory physically verified platform for Feature, V0.4 RC and first GA. Linux/embedded/ARM64/EGLFS/Wayland are Qt-based community/user-validation paths, **not release blockers** and not automatically GA-Supported. Confirmed reported defects are handled through issue-driven maintenance/hotfixes. This overrides older pre-V0.4 hardware gate wording below; see [policy](../internal/windows-first-platform-validation-policy-2026-10-22.md).
 
+> **December 8, 2026 product decision:** Starting with V0.3.7.0, HyRemote uses one four-part product version, coordinated product roadmap and joint acceptance. This public roadmap is the SDK/Runtime/Tool scope projection, not a separate product-version sequence. Repository source, licensing, Git Flow, standalone SDK consumption and component release gates remain independent. Component qualification does not imply complete product delivery. Urgent component maintenance can proceed under existing authority with an explicit limited delivery scope, without a separate product version sequence. Preserve historical releases and the frozen V0.3.6.0 trial; numbering does not activate a train or authorize release.
+
 # HyRemote Versioning and Product Milestones
 
 > Language / 语言: **English** | [中文](../versioning.md)
@@ -117,7 +119,7 @@ The V0.3 family carries two separate classes of work:
 
 ### Mandatory pre-GA V0.3 baseline
 
-**Current product roadmap (December 4, 2026):** [sole SDK/Runtime version roadmap](../internal/product-version-delivery-roadmap-2026-10-23.md). Human option B assigns V0.3.6.0 to native capture productization #609, V0.3.7.0 to the developer workbench, and V0.3.8.0 to conditional Docker deployment. V0.3.5.1 and V0.3.5.2 are published source releases. First GA remains limited to qualified Qt 5.15/6.8 cells; Qt 6.5/6.12 follow GA. V0.4 is qualification only.
+**Current product roadmap (December 4, 2026):** [sole SDK/Runtime version roadmap](../internal/product-version-delivery-roadmap-2026-10-23.md). Human option B assigns V0.3.6.0 to native capture productization #609, V0.3.7.0 to the developer workbench, and V0.3.8.0 to build/test standardization and simplification (#1217), plus conditional Docker deployment (#592). V0.3.5.1 and V0.3.5.2 are published source releases. First GA remains limited to qualified Qt 5.15/6.8 cells; Qt 6.5/6.12 follow GA. V0.4 is qualification only.
 
 Only **Windows x86_64 Qt 5.15 and Qt 6.8 applicable supported cells** require physical/real-runtime pre-GA qualification, alongside RFB Raw/TRLE incremental damage, maintained Viewer interoperability, #370 performance, SDK installation and packaging. Linux/ARM64/qxcb/Wayland/EGLFS remain user-validation pending and non-blocking (#563). Qt6.5/6.12 are not pre-RC or first-GA conditions.
 
