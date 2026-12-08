@@ -8,7 +8,7 @@ host (Generic plugin route) and the machine's RealVNC Viewer as the real
 Viewer — NOT the probe's internal RFB client.
 
 Per segment the script measures:
-- Host process CPU (single-core %) and private memory at 0/1/2 Viewers,
+- Host process CPU (single-core %) and resident memory (RSS) at 0/1/2 Viewers,
 - Viewer window-observed marker latency (WIN949_MARK epoch timestamp ->
   first Viewer-window colour *transition* to the marker palette entry; an
   observation that already shows the target colour without a transition is
@@ -36,8 +36,10 @@ Usage (from the repo root):
 bound to that exact SHA instead of historical task identities. Outputs
 `result.json` plus per-segment probe JSONL and host logs. The explicit
 `--product-resources` mode uses one installed tree, probe/trace/proof OFF,
-matched A1/B/A2 durations and no window observer. It measures Host process
-resources only; it does not qualify physical presentation or latency.
+matched A1/B/A2 durations and no window observer. It reports Host and
+launched Viewer process resources and observed Host connection-count snapshots.
+Coalesced diagnostic snapshots are not continuous session proof, and this
+mode does not qualify pixel correctness, physical presentation or latency.
 """
 
 from __future__ import annotations
@@ -255,6 +257,7 @@ class StdoutReader(threading.Thread):
         self.ready_line = None
         self.marks = []  # {"seq", "state", "t_ms", "recv_ms"}
         self.lines = []
+        self.client_counts = []  # observed Runtime diagnostic snapshots, receipt epoch ms
         self.start()
 
     def run(self):
@@ -263,6 +266,10 @@ class StdoutReader(threading.Thread):
             if not line:
                 continue
             self.lines.append(line)
+            count = diagnostic_client_count(line)
+            if count is not None:
+                self.client_counts.append({"t_ms": time.time() * 1000.0,
+                                           "count": count})
             if line.startswith("WIN949_READY") and self.ready_line is None:
                 self.ready_line = line
             elif line.startswith("WIN949_MARK"):
@@ -373,6 +380,61 @@ def resource_summary(samples):
             "rss_mb_max": round(max(s["rss_mb"] for s in samples), 1)}
 
 
+def diagnostic_client_count(line):
+    # Same stable diagnostic field already consumed by win949_probe.py.
+    # Do not infer connection count from the number of spawned processes.
+    prefix = "CONNECTED_CLIENTS="
+    if line.startswith(prefix):
+        value = line[len(prefix):]
+        if value.isascii() and value.isdecimal():
+            return int(value)
+    return None
+
+
+def connection_observation(counts, expected, start_ms, end_ms):
+    before = [row for row in counts if row["t_ms"] <= start_ms]
+    during = [row for row in counts if start_ms < row["t_ms"] <= end_ms]
+    observed = before[-1:] + during
+    if any(row["count"] != expected for row in observed):
+        status = "MISMATCH"
+    elif not before:
+        status = "NOT_MEASURED"
+    else:
+        status = "OBSERVED_MATCH"
+    return {"status": status, "expected": expected,
+            "snapshot_scope": "coalesced_host_diagnostics_receipt_time",
+            "continuous_connection_proof": False, "snapshots": observed}
+
+
+def viewer_process_observation(records, expected, start_ms, end_ms):
+    if not expected:
+        return {"status": "NOT_APPLICABLE", "processes": []}
+    processes = []
+    valid = len(records) == expected
+    for record in records:
+        samples = record["samples"]
+        summary = resource_summary(samples)
+        # Retain the actual sampled interval; do not turn a prematurely
+        # exited process or an incomplete sample into a zero-load result.
+        first = samples[0]["t"] * 1000.0 if samples else None
+        last = samples[-1]["t"] * 1000.0 if samples else None
+        observed = (record["identity_matches"] and record["alive_at_end"]
+                    and summary["resource_sample_status"] == "SAMPLED"
+                    and first is not None and last is not None
+                    and first <= start_ms + 1500.0
+                    and last >= end_ms - 1500.0)
+        valid = valid and observed
+        processes.append({"pid": record["pid"],
+                          "identity_matches": record["identity_matches"],
+                          "alive_at_end": record["alive_at_end"],
+                          "first_sample_ms": first, "last_sample_ms": last,
+                          "status": "SAMPLED" if observed else "NOT_MEASURED",
+                          "resources": summary if observed else resource_summary([]),
+                          "samples": samples})
+    return {"status": "SAMPLED" if valid else "NOT_MEASURED",
+            "processes": processes}
+
+
 def resource_plan(scope, product_resources):
     if scope == "one-viewer":
         return [("A1-1v", "A", 1, 20), ("B-1v", "B", 1, 20),
@@ -452,6 +514,27 @@ def observation_self_test():
     for bad in (float("nan"), float("inf"), -1.0):
         assert resource_summary([{"cpu_one_core_pct": bad, "rss_mb": 100.0}])[
             "resource_sample_status"] == "NOT_MEASURED"
+
+    assert diagnostic_client_count("CONNECTED_CLIENTS=2") == 2
+    assert diagnostic_client_count("CONNECTED_CLIENTS=-1") is None
+    assert diagnostic_client_count("EXPECTED_CONNECTED_CLIENTS=2") is None
+    counts = [{"t_ms": 10, "count": 0}, {"t_ms": 20, "count": 2},
+              {"t_ms": 50, "count": 1}, {"t_ms": 60, "count": 2}]
+    assert connection_observation(counts, 2, 25, 40)["status"] == "OBSERVED_MATCH"
+    assert connection_observation(counts, 2, 25, 65)["status"] == "MISMATCH"
+    assert connection_observation(counts[1:2], 2, 15, 25)["status"] == "NOT_MEASURED"
+    assert connection_observation([], 0, 15, 25)["status"] == "NOT_MEASURED"
+    viewer = {"pid": 12, "identity_matches": True, "alive_at_end": True,
+              "samples": [{"t": 1.5, "cpu_one_core_pct": 1.0, "rss_mb": 100.0},
+                          {"t": 5.0, "cpu_one_core_pct": 2.0, "rss_mb": 101.0}]}
+    assert viewer_process_observation([viewer], 1, 1000, 5000)["status"] == "SAMPLED"
+    assert viewer_process_observation([viewer], 2, 1000, 5000)["status"] == "NOT_MEASURED"
+    assert viewer_process_observation([dict(viewer, alive_at_end=False)], 1,
+                                      1000, 5000)["status"] == "NOT_MEASURED"
+    assert viewer_process_observation([dict(viewer, identity_matches=False)], 1,
+                                      1000, 5000)["status"] == "NOT_MEASURED"
+    assert viewer_process_observation([viewer], 1, 1000, 10000)["status"] == "NOT_MEASURED"
+    assert viewer_process_observation([], 0, 1000, 5000)["status"] == "NOT_APPLICABLE"
 
     def sample(start, end, color):
         return {"start_ms": start, "end_ms": end, "color": color}
@@ -635,8 +718,11 @@ def cpu_percent_core(proc, samples, stop, interval=0.5):
     """Average single-core utilisation via cpu_times deltas. The motion
     scenario renders in short bursts (4 Hz), so instantaneous cpu_percent
     samples mostly read 0 while the average stays meaningful."""
-    p = psutil.Process(proc.pid)
-    prev = p.cpu_times()
+    try:
+        p = psutil.Process(proc.pid)
+        prev = p.cpu_times()
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return
     t_prev = time.time()
     while not stop.is_set() and proc.poll() is None:
         time.sleep(interval)
@@ -756,21 +842,49 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     cpu_t = threading.Thread(target=cpu_percent_core,
                              args=(proc, samples, stop), daemon=True)
     cpu_t.start()
+    viewer_records = []
+    viewer_threads = []
+    if args.product_resources:
+        # Attribute only the exact executables launched by this arm. If
+        # RealVNC reuses another process, do not attach to or terminate it;
+        # that Viewer process's resources remain unqualified.
+        for vp in vnc_procs:
+            identity_matches = False
+            try:
+                identity_matches = (vp.poll() is None and os.path.samefile(
+                    psutil.Process(vp.pid).exe(), args.vncviewer))
+            except (OSError, psutil.Error):
+                pass
+            record = {"pid": vp.pid, "identity_matches": identity_matches,
+                      "alive_at_end": False, "samples": []}
+            viewer_records.append(record)
+            if identity_matches:
+                thread = threading.Thread(target=cpu_percent_core,
+                                          args=(vp, record["samples"], stop), daemon=True)
+                viewer_threads.append(thread)
+                thread.start()
     while time.time() * 1000.0 < end_ms:
         if proc.poll() is not None:
             raise RuntimeError(f"{label}: fixture exited during measurement")
         time.sleep(0.05)
 
+    # Snapshot before terminating any Viewer so teardown is not mistaken for
+    # a disconnect during the measurement interval.
+    observed_end_ms = time.time() * 1000.0
+    for vp, record in zip(vnc_procs, viewer_records):
+        record["alive_at_end"] = vp.poll() is None
     stop.set()
     cpu_t.join(timeout=2.0)
+    for thread in viewer_threads:
+        thread.join(timeout=2.0)
     if watcher is not None:
         # No observer from a finished arm may contaminate the next arm.
         watcher.stop_flag.set()
         watcher.join(timeout=1.5)
     # Preserve the cleanup below even if a sampler failed to stop: the data
     # are invalid, but we must not leave an extra CPU/screen worker running.
-    sampler_stuck = cpu_t.is_alive() or (
-        watcher is not None and watcher.is_alive())
+    sampler_stuck = (cpu_t.is_alive() or any(t.is_alive() for t in viewer_threads)
+                     or (watcher is not None and watcher.is_alive()))
     for p in vnc_procs:
         p.terminate()
     try:
@@ -823,6 +937,14 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
            "host_log_file": str(host_log_file),
            "host_log_sha256": file_sha256(host_log_file),
            "host_log": reader.lines[-25:]}
+    if args.product_resources:
+        res["connection_observation"] = connection_observation(
+            reader.client_counts, viewers, start_ms, observed_end_ms)
+        res["viewer_resources"] = viewer_process_observation(
+            viewer_records, viewers, start_ms, observed_end_ms)
+        res["host_resource_samples"] = samples
+        res["measurement_start_ms"] = start_ms
+        res["measurement_end_ms"] = observed_end_ms
     if watcher is not None:
         baseline = [s for s in watcher.observations if s["end_ms"] <= start_ms]
         observations = baseline[-1:] + [s for s in watcher.observations
@@ -962,6 +1084,7 @@ def main():
                "backend": args.backend,
                "measurement_mode": "product-resources" if args.product_resources else "diagnostic",
                "physical_presentation_qualification_eligible": False,
+               "driver_sha256": file_sha256(Path(__file__)),
                "scenario": args.scenario, "size": args.size,
                "phase_ms": args.phase_ms, "vnc": args.vncviewer,
                "segments": results}
