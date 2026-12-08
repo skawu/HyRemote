@@ -504,7 +504,8 @@
         584,
         585,
         590,
-        586
+        586,
+        1214
       ],
       "candidate_prerequisites": [],
       "required_evidence": [
@@ -518,7 +519,8 @@
         "real-installed-windows-qt6.8.3-s1-acceptance-at-candidate-sha",
         "current-head-ci-l2-and-independent-review",
         "developer-workspace-sdk-kit-static-inspection-four-integration-guidance",
-        "actual-installed-developer-diagnostics-workflow-and-visual-acceptance"
+        "actual-installed-developer-diagnostics-workflow-and-visual-acceptance",
+        "repository-wide-source-standardization-and-evidence-based-redundancy-removal"
       ],
       "cross_version_references": [
         57,
@@ -538,9 +540,10 @@
       "notes": {
         "579": "Human H-T01=B: developer and diagnostics workspace; no new remote-access client features. Legacy access remains compatible until qualified replacement and migration.",
         "586": "Same-SHA installed developer workflow and legacy compatibility acceptance; retain all six implementation children and prior safety/compatibility evidence.",
-        "592": "Docker is a separate conditional outcome."
+        "592": "Docker is a separate conditional outcome.",
+        "1214": "Repository-wide source standardization and evidence-based redundancy removal, preserving necessary Qt/platform adaptations, public ABI, protocol, security and behavior; actual reviewed implementation and affected regression evidence required."
       },
-      "rule": "V0.3.7.0 is the admitted Feature on the accepted V0.3.6.0 lineage, with Human-approved H-T01=B scope: SDK developer and diagnostics workspace, static SDK/Qt Kit checks, four integration guidance, explicit protocol/frame observations, redacted reports and language. Existing RFB access/profile/viewport/control remain compatibility-only; no new remote client features. Full #586 exact-candidate acceptance and all current gates remain required. Registration enables implementation, not release approval; no platform scope expansion. V0.4 remains inactive qualification-only."
+      "rule": "V0.3.7.0 is the admitted Feature on the accepted V0.3.6.0 lineage, with Human-approved H-T01=B scope: SDK developer and diagnostics workspace, static SDK/Qt Kit checks, four integration guidance, explicit protocol/frame observations, redacted reports and language. Existing RFB access/profile/viewport/control remain compatibility-only; no new remote client features. Full #586 exact-candidate acceptance, #1214 repository-wide standardization and redundancy optimization, and all current gates remain required. Registration enables implementation, not release approval; no platform scope expansion. V0.4 remains inactive qualification-only."
     },
 
     "1.0.0.0": {
