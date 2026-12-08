@@ -588,10 +588,6 @@ void HyToolWorkbench::requestLegacySwitch()
 void HyToolWorkbench::refreshConnectionText()
 {
     const bool chinese = m_language == ToolLanguage::Chinese;
-    m_connectionState = connectionState();
-    m_stageText = stageText();
-    m_failureText = failureText();
-    m_nextStep = nextStep();
     QStringList eventLines;
     for (const ToolDiagEvent &event : m_diagnostics.report().recentEvents()) {
         const QString stamp = QDateTime::fromMSecsSinceEpoch(event.observedUtcMs, Qt::UTC)
