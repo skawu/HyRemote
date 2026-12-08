@@ -49,11 +49,11 @@ endif()
 # Qt Creator/qt-cmake may pass the selected package directory or toolchain
 # rather than a prefix. Treat that as the existing build environment.
 if(PROJECT_IS_TOP_LEVEL
-   AND (CMAKE_PREFIX_PATH OR Qt6_DIR OR Qt6_ROOT OR Qt5_DIR OR Qt5_ROOT
-        OR (HYREMOTE_BUILD_REMOTE_ACCESS AND CMAKE_TOOLCHAIN_FILE)
-        OR DEFINED ENV{Qt6_DIR} OR DEFINED ENV{Qt6_ROOT}
-        OR DEFINED ENV{CMAKE_PREFIX_PATH}
-        OR HYREMOTE_BUILD_EXAMPLES OR HYREMOTE_BUILD_TESTS))
+   AND (CMAKE_PREFIX_PATH OR HYREMOTE_BUILD_EXAMPLES OR HYREMOTE_BUILD_TESTS
+        OR (HYREMOTE_BUILD_REMOTE_ACCESS
+            AND (Qt6_DIR OR Qt6_ROOT OR Qt5_DIR OR Qt5_ROOT OR CMAKE_TOOLCHAIN_FILE
+                 OR NOT "$ENV{Qt6_DIR}" STREQUAL "" OR NOT "$ENV{Qt6_ROOT}" STREQUAL ""
+                 OR NOT "$ENV{CMAKE_PREFIX_PATH}" STREQUAL ""))))
     if(NOT TARGET Qt6::Core)
         find_package(Qt6 QUIET COMPONENTS Core)
     endif()
