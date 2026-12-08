@@ -465,7 +465,8 @@
         "qualified-default-native-capture-with-public-qt-fallback-and-correct-pixels",
         "same-sha-installed-windows-qt6.8.3-applicable-backend-lifecycle-and-resource-evidence",
         "same-sha-maintained-viewer-1080p-physical-presentation-and-end-to-end-latency-no-regression",
-        "current-head-ci-l2-and-independent-review"
+        "current-head-ci-l2-and-independent-review",
+        "qt5-qmake-and-qt6-cmake-source-integration-and-kit-inheritance"
       ],
       "cross_version_references": [
         57,
@@ -486,9 +487,10 @@
       "notes": {
         "586": "Tool acceptance moved to V0.3.7.0; not a native release gate.",
         "592": "Docker remains conditional V0.3.8.0 roadmap only.",
-        "609": "Complete native productization, not a diagnostic-only or opt-in result. Default promotion requires the existing accepted performance and correctness contract; unqualified cells retain truthful fallback/support claims."
+        "605": "The entire cross-version umbrella remains nonblocking; its scoped Qt5/qmake and Qt6/CMake build-system completion is part of mandatory #609. Wider formal qualification is not implicitly admitted.",
+        "609": "Complete native productization and the two mainstream source-build routes. Default promotion requires the existing accepted performance and correctness contract; actual source integration with the selected Kit is mandatory, and unqualified cells retain truthful fallback/support claims."
       },
-      "rule": "Human 2026-12-04 option B: V0.3.6.0 is the native capture productization Feature. Registration does not authorize candidate freeze, default promotion, tag or release. Preserve existing Qt scope, public fallback, exact-candidate gates and maintenance lineage; old Tool candidate is superseded."
+      "rule": "Human 2026-12-04 option B plus 2026-12-08 build-system decision: V0.3.6.0 includes native capture productization and mainstream Qt5.15/qmake and Qt6/CMake source-build completion. Build compatibility is distinct from formal qualification. Preserve existing public fallback, exact-candidate gates and maintenance lineage; neither registration nor this scope extension authorizes promotion, tag or release."
     },
 
     "0.3.7.0": {
