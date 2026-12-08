@@ -49,6 +49,10 @@
 #include "detail/watermark_store.hpp"
 #include "detail/viewer_capture_demand.hpp"
 #include "detail/perf_probe.hpp"
+#if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE && \
+    defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO) && HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
+#include "quick/quick_gl_pbo_capture_source.hpp"
+#endif
 #include "hyremote/core/session.hpp"
 
 namespace HyRemote::Runtime {
@@ -793,7 +797,16 @@ struct AccessInstance::Impl
 #if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
     // Diagnostic-only reporter joins before this AccessInstance's DLL code
     // can unload, including when a host runs without any connected Viewer.
+#if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO) && HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
+    detail::p1perf::Reporter p1CpuReporter{[] {
+        const auto counts = detail::quickGlPboResourceCounts();
+        return detail::p1perf::GlResourceSnapshot{
+            true, counts.buffersCreated, counts.buffersDeleted,
+            counts.workersCreated, counts.workersRetired};
+    }};
+#else
     detail::p1perf::Reporter p1CpuReporter;
+#endif
 #endif
 
     // The single composition path (#174). The initial start, a rebind after the interface moved and a recovery all

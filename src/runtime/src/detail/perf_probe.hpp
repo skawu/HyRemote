@@ -223,6 +223,17 @@ struct Counters {
     std::atomic<std::uint64_t> cpuSamplesMissing{0};
 };
 
+// Temporary field diagnostic; remove before the formal release.
+inline constexpr int kFieldProbeSeconds = 900;
+
+struct GlResourceSnapshot {
+    bool available = false;
+    unsigned buffersCreated = 0;
+    unsigned buffersDeleted = 0;
+    unsigned workersCreated = 0;
+    unsigned workersRetired = 0;
+};
+
 class Recorder final
 {
 public:
@@ -302,7 +313,7 @@ public:
         record(stage, wallNs, 0, false);
     }
 
-    void snapshot()
+    void snapshot(GlResourceSnapshot gl = {})
     {
         if (!m_enabled)
             return;
@@ -311,10 +322,10 @@ public:
             Clock::now() - m_start).count();
         // Several AccessInstance instances may coexist. Allow only one sample
         // per ~second even when multiple object-owned reporters tick together.
-        if (elapsed - m_lastReportMs < 750)
+        if (elapsed >= kFieldProbeSeconds * 1000LL || elapsed - m_lastReportMs < 750)
             return;
         m_lastReportMs = elapsed;
-        writeSnapshotLocked(elapsed);
+        writeSnapshotLocked(elapsed, gl);
         flushFrameTraceLocked();
     }
 
@@ -338,7 +349,7 @@ private:
         (void)processCpuNs(m_startCpuNs);
     }
 
-    void writeSnapshotLocked(std::int64_t elapsed)
+    void writeSnapshotLocked(std::int64_t elapsed, GlResourceSnapshot gl)
     {
         std::FILE *file = std::fopen(m_path.c_str(), "ab");
         if (!file)
@@ -371,6 +382,17 @@ private:
             std::fprintf(file, "%s\"%s\":%llu", i ? "," : "", kBackendNames[i],
                          static_cast<unsigned long long>(
                              m_quickBackends[i].load(std::memory_order_relaxed)));
+        std::fputs("},\"gl_pbo_resources\":{", file);
+        if (gl.available) {
+            std::fprintf(file,
+                         "\"available\":true,\"buffers_created\":%u,"
+                         "\"buffers_deleted\":%u,\"workers_created\":%u,"
+                         "\"workers_retired\":%u",
+                         gl.buffersCreated, gl.buffersDeleted,
+                         gl.workersCreated, gl.workersRetired);
+        } else {
+            std::fputs("\"available\":false", file);
+        }
         std::fputs("}}\n", file);
         std::fclose(file);
     }
@@ -451,18 +473,21 @@ private:
 class Reporter final
 {
 public:
-    Reporter()
+    using GlSampler = GlResourceSnapshot (*)();
+
+    explicit Reporter(GlSampler sampler = nullptr)
+        : m_glSampler(sampler)
     {
         if (!Recorder::instance().enabled())
             return;
         m_thread = std::thread([this] {
             std::unique_lock<std::mutex> lock(m_mutex);
-            for (int second = 0; second < 300 && !m_stop; ++second) {
+            for (int second = 0; second < kFieldProbeSeconds && !m_stop; ++second) {
                 if (m_changed.wait_for(lock, std::chrono::seconds(1),
                                        [this] { return m_stop; }))
                     break;
                 lock.unlock();
-                Recorder::instance().snapshot();
+                Recorder::instance().snapshot(m_glSampler ? m_glSampler() : GlResourceSnapshot{});
                 lock.lock();
             }
         });
@@ -477,13 +502,14 @@ public:
         m_changed.notify_all();
         if (m_thread.joinable())
             m_thread.join();
-        Recorder::instance().snapshot();
+        Recorder::instance().snapshot(m_glSampler ? m_glSampler() : GlResourceSnapshot{});
     }
 
     Reporter(const Reporter &) = delete;
     Reporter &operator=(const Reporter &) = delete;
 
 private:
+    GlSampler m_glSampler;
     std::mutex m_mutex;
     std::condition_variable m_changed;
     bool m_stop = false;
