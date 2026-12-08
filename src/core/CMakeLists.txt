@@ -11,14 +11,10 @@
 # Core is an internal/static composition layer for the V1 product. Applications link the shared
 # HyRemote::RemoteAccess facade; QPA is delivered as a platform MODULE. Core deliberately is not
 # installed/exported as a second normal SDK product target in V1.
+include("${CMAKE_CURRENT_LIST_DIR}/../hyremote-shared-sources.cmake")
+hyremote_shared_sources(CORE _hyremote_core_sources)
 add_library(hyremote-core STATIC
-    src/capabilities.cpp
-    src/detail/mailbox.cpp
-    src/frame.cpp
-    src/input.cpp
-    src/session.cpp
-    src/storage.cpp
-    src/types.cpp
+    ${_hyremote_core_sources}
 )
 add_library(HyRemote::Core ALIAS hyremote-core)
 set_target_properties(hyremote-core PROPERTIES
