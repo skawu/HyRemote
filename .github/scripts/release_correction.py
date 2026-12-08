@@ -117,6 +117,13 @@ V036_NATIVE_TAG_SHA = "6019363043f34bce8873cde6944462c468222911"
 V036_NATIVE_VALIDATOR = ".github/scripts/release_correction.py"
 V036_NATIVE_NOTES = "docs/releases/v0.3.6.0.md"
 
+# #594 / #609: one additional, independently reviewed build-system correction.
+# Pin the selectively integrated tree rather than importing unrelated develop work.
+V036_BUILD_BASE_SHA = "d9e5f43108f144d0092a38aded84d4fdea1e25f2"
+V036_BUILD_SOURCE_SHA = "489fef720f45cfca81b9afe7b40062b588d27226"
+V036_BUILD_PROPOSAL_SHA = "45d7e5f86c279b7052f2611e7e0ed059865041e6"
+V036_BUILD_PROPOSAL_TREE = "3107aa1418793576522f90c4f4f8d180f96da5bf"
+
 
 def validate_v036_native(*, git, version, notes_name, base_notes, head_notes,
                          head_cmake, payload, governance_ref=DEVELOP_REF):
@@ -134,23 +141,52 @@ def validate_v036_native(*, git, version, notes_name, base_notes, head_notes,
         raise SystemExit("V036 native replacement denied: malformed PR event") from exc
 
     require(version == "0.3.6.0" and notes_name == V036_NATIVE_NOTES, "version/notes path")
+    build_update = base_sha == V036_BUILD_BASE_SHA
+    expected_base = V036_BUILD_BASE_SHA if build_update else V036_NATIVE_BASE_SHA
     require((base_ref, head_ref, base_sha) ==
-            (V036_NATIVE_BASE_REF, V036_NATIVE_HEAD_REF, V036_NATIVE_BASE_SHA),
+            (V036_NATIVE_BASE_REF, V036_NATIVE_HEAD_REF, expected_base),
             "exact PR base/branch")
     require(repositories == ("skawu/HyRemote", "skawu/HyRemote"), "repository identity")
     require(isinstance(head_sha, str) and re.fullmatch(r"[0-9a-f]{40}", head_sha),
             "PR head SHA")
     require(git("rev-parse", "refs/remotes/origin/" + base_ref).decode().strip()
-            == V036_NATIVE_BASE_SHA, "fetched protected base")
+            == expected_base, "fetched protected base")
+    parents = ([V036_BUILD_PROPOSAL_SHA] if build_update
+               else [V036_NATIVE_PREVIOUS_HEAD, V036_NATIVE_SOURCE_SHA])
     require(git("show", "-s", "--format=%P", head_sha).decode().split()
-            == [V036_NATIVE_PREVIOUS_HEAD, V036_NATIVE_SOURCE_SHA], "exact ordered candidate parents")
-    git("merge-base", "--is-ancestor", V036_NATIVE_BASE_SHA, V036_NATIVE_PREVIOUS_HEAD)
+            == parents, "exact ordered candidate parents")
+    if build_update:
+        require(git("show", "-s", "--format=%P", V036_BUILD_PROPOSAL_SHA).decode().split()
+                == [V036_BUILD_BASE_SHA], "exact proposal parent")
+        require(git("rev-parse", V036_BUILD_PROPOSAL_SHA + "^{tree}").decode().strip()
+                == V036_BUILD_PROPOSAL_TREE, "exact reviewed proposal tree")
+        git("merge-base", "--is-ancestor", V036_BUILD_SOURCE_SHA, governance_ref)
+    else:
+        git("merge-base", "--is-ancestor", V036_NATIVE_BASE_SHA, V036_NATIVE_PREVIOUS_HEAD)
     require(not git("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0").strip(),
             "candidate already tagged")
     require(git("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2^{}").decode().split()
             == [V036_NATIVE_TAG_SHA, "refs/tags/v0.3.5.2^{}"], "accepted maintenance tag")
     require(git("ls-remote", "--heads", "origin", "refs/heads/main").decode().split()
             == [V036_NATIVE_TAG_SHA, "refs/heads/main"], "accepted main moved")
+    if build_update:
+        git("merge-base", "--is-ancestor", V036_NATIVE_TAG_SHA, V036_BUILD_BASE_SHA)
+        require(base_notes.startswith(CANDIDATE_MARKER)
+                and head_notes.startswith(CANDIDATE_MARKER)
+                and head_notes == git("show", V036_BUILD_PROPOSAL_SHA + ":" + notes_name).decode("utf-8"),
+                "exact pending build notes")
+        require(head_cmake == git("show", V036_BUILD_PROPOSAL_SHA + ":CMakeLists.txt"),
+                "exact reviewed build CMake")
+        require(set(git("diff", "--no-renames", "--name-only",
+                        V036_BUILD_PROPOSAL_SHA, head_sha).decode().splitlines())
+                == {V036_NATIVE_VALIDATOR}, "exact build proposal surface")
+        require(git("ls-tree", head_sha, "--", V036_NATIVE_VALIDATOR)
+                == git("ls-tree", governance_ref, "--", V036_NATIVE_VALIDATOR),
+                "validator not independently merged")
+        require(not git("diff", "--no-renames", "--name-only", head_sha, "HEAD").strip(),
+                "actual checkout differs from PR head tree")
+        return "v036-exact-mainstream-build-correction"
+
     git("merge-base", "--is-ancestor", V036_NATIVE_TAG_SHA, V036_NATIVE_SOURCE_SHA)
 
     require(base_notes.startswith(CANDIDATE_MARKER)
@@ -232,6 +268,64 @@ def _test_v036_native_validator() -> tuple[int, int]:
         except SystemExit:
             passed = fault != "none"
         print(("ok" if passed else "FAIL") + ": V036 native " + fault)
+        failures += not passed
+    return failures, len(faults)
+
+
+def _test_v036_build_validator() -> tuple[int, int]:
+    candidate = "1" * 40
+    notes = CANDIDATE_MARKER + "\n# 中文\n# English\n"
+    root = b"project(HyRemote VERSION 0.3.6.0 LANGUAGES CXX)\n"
+    faults = ("none", "parents", "proposal-parent", "proposal-tree", "source",
+              "tagged", "notes", "cmake", "extra", "validator", "merge-tree")
+    failures = 0
+    for fault in faults:
+        payload = {"pull_request": {
+            "base": {"ref": V036_NATIVE_BASE_REF, "sha": V036_BUILD_BASE_SHA,
+                     "repo": {"full_name": "skawu/HyRemote"}},
+            "head": {"ref": V036_NATIVE_HEAD_REF, "sha": candidate,
+                     "repo": {"full_name": "skawu/HyRemote"}}}}
+        responses = {
+            ("rev-parse", "refs/remotes/origin/" + V036_NATIVE_BASE_REF): V036_BUILD_BASE_SHA.encode(),
+            ("show", "-s", "--format=%P", candidate):
+                b"wrong" if fault == "parents" else V036_BUILD_PROPOSAL_SHA.encode(),
+            ("show", "-s", "--format=%P", V036_BUILD_PROPOSAL_SHA):
+                b"wrong" if fault == "proposal-parent" else V036_BUILD_BASE_SHA.encode(),
+            ("rev-parse", V036_BUILD_PROPOSAL_SHA + "^{tree}"):
+                b"wrong" if fault == "proposal-tree" else V036_BUILD_PROPOSAL_TREE.encode(),
+            ("merge-base", "--is-ancestor", V036_BUILD_SOURCE_SHA, DEVELOP_REF): b"",
+            ("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0"):
+                b"already tagged" if fault == "tagged" else b"",
+            ("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2^{}"):
+                (V036_NATIVE_TAG_SHA + " refs/tags/v0.3.5.2^{}").encode(),
+            ("ls-remote", "--heads", "origin", "refs/heads/main"):
+                (V036_NATIVE_TAG_SHA + " refs/heads/main").encode(),
+            ("merge-base", "--is-ancestor", V036_NATIVE_TAG_SHA, V036_BUILD_BASE_SHA): b"",
+            ("show", V036_BUILD_PROPOSAL_SHA + ":" + V036_NATIVE_NOTES): notes.encode(),
+            ("show", V036_BUILD_PROPOSAL_SHA + ":CMakeLists.txt"): root,
+            ("diff", "--no-renames", "--name-only", V036_BUILD_PROPOSAL_SHA, candidate):
+                (V036_NATIVE_VALIDATOR + ("\nsrc/extra.cpp" if fault == "extra" else "")).encode(),
+            ("ls-tree", candidate, "--", V036_NATIVE_VALIDATOR):
+                b"100755 blob different" if fault == "validator" else b"100644 blob reviewed",
+            ("ls-tree", DEVELOP_REF, "--", V036_NATIVE_VALIDATOR): b"100644 blob reviewed",
+            ("diff", "--no-renames", "--name-only", candidate, "HEAD"):
+                b"src/extra.cpp" if fault == "merge-tree" else b"",
+        }
+
+        def git(*args):
+            if fault == "source" and args == ("merge-base", "--is-ancestor", V036_BUILD_SOURCE_SHA, DEVELOP_REF):
+                raise subprocess.CalledProcessError(1, args)
+            return responses[args]
+
+        try:
+            stage = validate_v036_native(
+                git=git, version="0.3.6.0", notes_name=V036_NATIVE_NOTES,
+                base_notes=notes, head_notes=notes + ("changed" if fault == "notes" else ""),
+                head_cmake=root + (b"changed" if fault == "cmake" else b""), payload=payload)
+            passed = fault == "none" and stage == "v036-exact-mainstream-build-correction"
+        except (SystemExit, subprocess.CalledProcessError):
+            passed = fault != "none"
+        print(("ok" if passed else "FAIL") + ": V036 mainstream build " + fault)
         failures += not passed
     return failures, len(faults)
 
@@ -2295,6 +2389,10 @@ def self_test() -> int:
     native_failures, native_cases = _test_v036_native_validator()
     failures += native_failures
     cases += native_cases
+
+    build_failures, build_cases = _test_v036_build_validator()
+    failures += build_failures
+    cases += build_cases
 
     v036_h01b_failures, v036_h01b_cases = _test_v036_h_t01_b_validator()
     failures += v036_h01b_failures
