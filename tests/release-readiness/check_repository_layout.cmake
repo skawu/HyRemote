@@ -159,7 +159,12 @@ foreach(forbidden_frontend_edge IN ITEMS
     forbid_token("${cpp_cmake}" "${forbidden_frontend_edge}"
                  "the C++ frontend must not enter the shared runtime or another frontend")
 endforeach()
-require_token("${cpp_cmake}" "src/remote_access.cpp"
+read_repo_file("src/hyremote-shared-sources.pri" shared_sources)
+require_token("${shared_sources}" "HYREMOTE_CPP_SOURCES += src/integrations/cpp/src/remote_access.cpp"
+              "the shared inventory lost its RemoteAccess facade")
+require_token("${cpp_cmake}" "hyremote_shared_sources(CPP _hyremote_cpp_sources)"
+              "the C++ frontend lost its shared facade inventory")
+require_token("${cpp_cmake}" [=[target_sources(hyremote-remoteaccess PRIVATE ${_hyremote_cpp_sources})]=]
               "the C++ frontend lost its RemoteAccess facade")
 
 read_repo_file("src/runtime/CMakeLists.txt" runtime_cmake)
@@ -214,6 +219,10 @@ foreach(module_cmake IN ITEMS
         "src/integrations/generic/CMakeLists.txt"
         "src/integrations/qpa/CMakeLists.txt")
     read_repo_file("${module_cmake}" module_text)
+    if(NOT module_cmake STREQUAL "src/integrations/cpp/CMakeLists.txt")
+        forbid_token("${module_text}" "hyremote_shared_sources(CPP "
+                     "only the C++ frontend may consume the facade group")
+    endif()
     forbid_token("${module_text}" "research/"
                  "product/integration module depends on non-product research (${module_cmake})")
     forbid_token("${module_text}" "logo/"

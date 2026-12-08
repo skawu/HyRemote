@@ -623,7 +623,8 @@ hyb_resolve_path(HYB_CXX_COMPILER TRUE "C++ compiler")
 # Precedence is deliberate and absolute: a --qt-prefix on the command line, or a value in build.yml, is used exactly as
 # given and is never second-guessed. Only an empty prefix is resolved here, first from the environment, then from the
 # platform's standard installer layout. Discovery adopts a kit only when exactly one candidate is both real and usable;
-# anything else fails closed for an execution that actually needs Qt, while report-only runs state the unresolved tier
+# a previous managed build identity is reused only when the current environment supplies no Qt roots.
+# Anything else fails closed for an execution that actually needs Qt, while report-only runs state the unresolved tier
 # without guessing. A deliberately Core-only build may continue without Qt when the runtime/frontends/examples/tests
 # are all disabled explicitly.
 #
@@ -822,11 +823,17 @@ if(_qt_runtime_requested OR HYB_EXAMPLES OR HYB_TESTS_BUILD
     set(_qt_execution_needs_qt TRUE)
 endif()
 
-# A managed build tree already records the exact Qt identity used to create it.
-# Reuse that choice before discovery so an ambiguous machine does not prompt on
-# every build. An explicit CLI/profile prefix still wins, and the identity check
-# below will recreate a tree if the user deliberately switches Kit.
-if(HYB_QT_PREFIX STREQUAL "" AND NOT HYB_BUILD_DIR STREQUAL ""
+# A managed build tree records its previous Qt identity, but it is not the
+# authority for the current Kit. A caller's current environment (including
+# an invalid or ambiguous choice) must be resolved before reusing that
+# identity; otherwise switching the Kit can silently build against old Qt.
+# Explicit CLI/profile prefixes still take precedence over both.
+set(_qt_environment_roots "")
+if(HYB_QT_PREFIX STREQUAL "" AND HYB_QT_DISCOVERY_REQUIRED)
+    hyb_qt_environment_roots(_qt_environment_roots)
+endif()
+if(HYB_QT_PREFIX STREQUAL "" AND NOT _qt_environment_roots
+   AND NOT HYB_BUILD_DIR STREQUAL ""
    AND NOT "$ENV{HYREMOTE_QT_IGNORE_IDENTITY}" STREQUAL "1")
     # Resolve the build directory against the repository before reading its
     # identity; the wrapper may be invoked from outside the checkout.
@@ -868,7 +875,6 @@ if(HYB_QT_PREFIX STREQUAL "" AND HYB_QT_DISCOVERY_REQUIRED)
     # Tiers are resolved in the frozen order, one at a time, and never merged into a single pool. The environment tier
     # is selected by the caller naming roots, not by those roots already containing a usable Qt. Otherwise a typo or a
     # stale QTDIR would silently fall through to /opt/Qt, $HOME/Qt or C:/Qt and replace an explicit choice.
-    hyb_qt_environment_roots(_qt_environment_roots)
     if(_qt_environment_roots)
         hyb_qt_tier_candidates("${_qt_environment_roots}" _qt_candidates)
         set(_qt_tier_name "environment (QTDIR / CMAKE_PREFIX_PATH)")
