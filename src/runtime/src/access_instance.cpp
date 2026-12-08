@@ -525,6 +525,11 @@ public:
         auto captureCompleted = [demand = m_demand,
                                  onFrame = std::move(onFrame)](
                                     hyremote::RemoteFrame frame) mutable {
+            if (frame.storage) {
+                HYREMOTE_P1_COUNT(FieldSourceWithStorage);
+            } else {
+                HYREMOTE_P1_COUNT(FieldSourceWithoutStorage);
+            }
             HYREMOTE_P1_TRACE_FRAME(SourceCompleted, frame, 0);
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE)
             demand->noteCaptureCompleted();
@@ -664,12 +669,14 @@ public:
             // GPU fence, Qt render or worker join. Stop may wait only for
             // this already-entered hook to return, not for any capture frame.
             m_source->releaseIdleResources();
+            HYREMOTE_P1_COUNT(FieldSourceIdleRelease);
             {
                 std::lock_guard<std::mutex> lock(m_idleReleaseMutex);
                 --m_idleReleasesInFlight;
             }
             m_idleReleaseDrained.notify_all();
         }
+        HYREMOTE_P1_COUNT(FieldCaptureRequested);
         HYREMOTE_P1_TRACE_REQUEST(CaptureRequest, request);
 #if defined(HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE)
         m_demand->noteCaptureStarted();

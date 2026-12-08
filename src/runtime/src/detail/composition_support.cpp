@@ -1,4 +1,5 @@
 #include "detail/composition_support.hpp"
+#include "detail/perf_probe.hpp"
 
 #include <limits>
 #include <utility>
@@ -8,7 +9,27 @@ namespace HyRemote::detail {
 WritableCpuFrame createWritableCpuFrame(std::size_t bytesPerLine, std::size_t height)
 {
     WritableCpuFrame result;
-    auto storage = hyremote::CpuFrameStorage::createSinglePlane(bytesPerLine, height);
+    std::shared_ptr<hyremote::CpuFrameStorage> storage;
+#if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
+    if (p1perf::Recorder::instance().enabled()) {
+        // Arm only after successful construction.
+        auto ticket = std::make_shared<std::size_t>(0);
+        storage = hyremote::CpuFrameStorage::createSinglePlane(bytesPerLine, height, [ticket] {
+            if (*ticket) {
+                HYREMOTE_P1_COUNT(FieldComposedFreed);
+                HYREMOTE_P1_BYTES(FieldComposedFreed, *ticket);
+            }
+        });
+        if (storage) {
+            *ticket = storage->totalBytes();
+            HYREMOTE_P1_COUNT(FieldComposedAllocated);
+            HYREMOTE_P1_BYTES(FieldComposedAllocated, *ticket);
+        }
+    } else
+#endif
+    {
+        storage = hyremote::CpuFrameStorage::createSinglePlane(bytesPerLine, height);
+    }
     if (storage) {
         result.data = storage->mutablePlane(0);
         result.bytesPerLine = bytesPerLine;

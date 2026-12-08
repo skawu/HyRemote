@@ -60,6 +60,21 @@ enum class Stage : std::size_t {
     RfbEncode,
     RfbWrite,
     HeapTrim, // #790: synchronous Linux/glibc allocator return at the zero-Viewer edge
+    FieldCaptureRequested,
+    FieldSourceWithStorage,
+    FieldSourceWithoutStorage,
+    FieldRfbChanged,
+    FieldRfbUnchanged,
+    FieldRfbIdleRelease,
+    FieldSourceIdleRelease,
+    FieldChildCreated,
+    FieldChildDestroyed,
+    FieldGlCpuAllocated,
+    FieldGlCpuFreed,
+    FieldComposedAllocated,
+    FieldComposedFreed,
+    FieldEncodedCacheRetained,
+    FieldEncodedCacheDropped,
     Count
 };
 
@@ -73,7 +88,22 @@ inline constexpr std::array<const char *, static_cast<std::size_t>(Stage::Count)
     "quick_native_fallback", "quick_stale_drop",
     "quick_d3d11_staging_reuse", "quick_d3d11_staging_allocation",
     "generic_compose", "watermark_compose",
-    "watermark_reuse", "rfb_compare", "rfb_encode", "rfb_write", "heap_trim"
+    "watermark_reuse", "rfb_compare", "rfb_encode", "rfb_write", "heap_trim",
+    "field_capture_requested",
+    "field_source_with_storage",
+    "field_source_without_storage",
+    "field_rfb_changed",
+    "field_rfb_unchanged",
+    "field_rfb_idle_release",
+    "field_source_idle_release",
+    "field_child_created",
+    "field_child_destroyed",
+    "field_gl_cpu_allocated",
+    "field_gl_cpu_freed",
+    "field_composed_allocated",
+    "field_composed_freed",
+    "field_encoded_cache_retained",
+    "field_encoded_cache_dropped"
 };
 
 // Unlike snapshots of a thread enumeration, these bookend the CURRENT thread's
@@ -322,7 +352,12 @@ public:
             Clock::now() - m_start).count();
         // Several AccessInstance instances may coexist. Allow only one sample
         // per ~second even when multiple object-owned reporters tick together.
-        if (elapsed >= kFieldProbeSeconds * 1000LL || elapsed - m_lastReportMs < 750)
+        if (elapsed >= kFieldProbeSeconds * 1000LL) {
+            m_traceEnabled.store(false, std::memory_order_relaxed);
+            m_enabled.store(false, std::memory_order_relaxed);
+            return;
+        }
+        if (elapsed - m_lastReportMs < 750)
             return;
         m_lastReportMs = elapsed;
         writeSnapshotLocked(elapsed, gl);
@@ -358,9 +393,10 @@ private:
         const bool valid = processCpuNs(processCpu);
         std::fprintf(file,
                      "{\"schema\":2,\"pid\":%lu,\"elapsed_ms\":%lld,"
-                     "\"process_cpu_ns\":%llu,\"process_cpu_valid\":%s,\"stages\":{",
+                     "\"monotonic_ns\":%llu,\"process_cpu_ns\":%llu,\"process_cpu_valid\":%s,\"stages\":{",
                      processId(),
                      static_cast<long long>(elapsed),
+                     static_cast<unsigned long long>(monotonicNs(Clock::now())),
                      static_cast<unsigned long long>(valid && processCpu >= m_startCpuNs
                                                          ? processCpu - m_startCpuNs : 0),
                      valid ? "true" : "false");
@@ -450,8 +486,8 @@ private:
 
     static constexpr std::size_t kTraceCapacity = 2048;
     using Clock = std::chrono::steady_clock;
-    bool m_enabled = false;
-    bool m_traceEnabled = false;
+    std::atomic<bool> m_enabled{false};
+    std::atomic<bool> m_traceEnabled{false};
     std::string m_path;
     std::string m_tracePath;
     Clock::time_point m_start{};

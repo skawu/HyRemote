@@ -13,17 +13,73 @@ from tempfile import TemporaryDirectory
 
 
 NANOS_PER_SECOND = 1_000_000_000
+FIELD_OPTIONAL_STAGES = (
+    "quick_gl_render_callback",
+    "quick_gl_gpu_map_copy",
+    "quick_gl_cpu_repack",
+    "quick_gl_explicit_render",
+    "quick_gl_retirement_render",
+    "quick_gl_gpu_submit",
+    "quick_gl_pbo_resize",
+    "quick_gl_pbo_reuse",
+    "quick_native_fallback",
+    "quick_stale_drop",
+    "quick_d3d11_staging_reuse",
+    "quick_d3d11_staging_allocation",
+    "field_capture_requested",
+    "field_source_with_storage",
+    "field_source_without_storage",
+    "field_rfb_changed",
+    "field_rfb_unchanged",
+    "field_rfb_idle_release",
+    "field_source_idle_release",
+    "field_child_created",
+    "field_child_destroyed",
+    "field_gl_cpu_allocated",
+    "field_gl_cpu_freed",
+    "field_composed_allocated",
+    "field_composed_freed",
+    "field_encoded_cache_retained",
+    "field_encoded_cache_dropped",
+)
 STAGES = (
     "widget_buffer", "widget_paint", "quick_accepted_requests",
     "quick_gui_batches", "quick_grab_submit", "quick_grab_ready_wall",
     "quick_convert", "quick_buffer", "quick_copy", "generic_compose",
     "watermark_compose", "watermark_reuse", "rfb_compare", "rfb_encode", "rfb_write",
     "heap_trim",
-)
+) + FIELD_OPTIONAL_STAGES
 NEW_STAGES = frozenset({"quick_accepted_requests", "quick_gui_batches",
                         "watermark_compose", "watermark_reuse", "heap_trim"})
-OPTIONAL_SCHEMA2_STAGES = frozenset({"heap_trim"})
-COUNT_ONLY = frozenset({"quick_accepted_requests", "quick_gui_batches", "watermark_reuse"})
+OPTIONAL_SCHEMA2_STAGES = frozenset({"heap_trim", *FIELD_OPTIONAL_STAGES})
+NEW_STAGES = NEW_STAGES | frozenset(FIELD_OPTIONAL_STAGES)
+COUNT_ONLY = frozenset({"quick_accepted_requests", "quick_gui_batches", "watermark_reuse",
+    "quick_gl_explicit_render",
+    "quick_gl_retirement_render",
+    "quick_gl_gpu_submit",
+    "quick_gl_pbo_resize",
+    "quick_gl_pbo_reuse",
+    "quick_native_fallback",
+    "quick_stale_drop",
+    "quick_d3d11_staging_reuse",
+    "quick_d3d11_staging_allocation",
+    "field_capture_requested",
+    "field_source_with_storage",
+    "field_source_without_storage",
+    "field_rfb_changed",
+    "field_rfb_unchanged",
+    "field_rfb_idle_release",
+    "field_source_idle_release",
+    "field_child_created",
+    "field_child_destroyed",
+    "field_gl_cpu_allocated",
+    "field_gl_cpu_freed",
+    "field_composed_allocated",
+    "field_composed_freed",
+    "field_encoded_cache_retained",
+    "field_encoded_cache_dropped",
+})
+NESTED_CPU_STAGES = frozenset({"quick_gl_cpu_repack"})
 BACKENDS = ("unknown", "software", "opengl", "d3d11", "d3d12", "vulkan", "metal", "other")
 WALL_ONLY = frozenset({"quick_grab_ready_wall"})
 
@@ -129,7 +185,7 @@ def print_result(label, result):
             continue
         s = result["stages"][stage]
         if stage in COUNT_ONLY:
-            print(f"  {stage:24} count={s['calls']:5} (not CPU time)")
+            print(f"  {stage:24} count={s['calls']:5} bytes={s['bytes']:10} (not CPU time)")
             continue
         if stage in WALL_ONLY:
             print(f"  {stage:24} calls={s['calls']:5} "
@@ -137,10 +193,12 @@ def print_result(label, result):
                   "  (NOT CPU)")
             continue
         cpu = s["cpu_ns"] / NANOS_PER_SECOND
-        measured += cpu
+        if stage not in NESTED_CPU_STAGES:
+            measured += cpu
         print(f"  {stage:24} calls={s['calls']:5} cpu_s={cpu:8.4f} "
               f"wall_s={s['wall_ns']/NANOS_PER_SECOND:8.4f} "
               f"bytes={s['bytes']:10} cpu_clock_misses={s['cpu_samples_missing']}")
+    print("  quick_gl_cpu_repack is nested inside quick_gl_gpu_map_copy; do not add both.")
     if result["backends"] is not None:
         print("  public Qt Quick grab submissions by reported scenegraph API: "
               + ", ".join(f"{api}={count}" for api, count

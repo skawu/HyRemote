@@ -390,6 +390,7 @@ private:
         if (!mappable) {
             mapFailure = "GL capture geometry cannot become an owned CPU frame";
         } else {
+            HYREMOTE_P1_SCOPE(QuickGlGpuMapCopy);
             GLint oldPack = 0;
             gl->glGetIntegerv(kPackBinding, &oldPack);
             gl->glBindBuffer(kPackTarget, job.pbo);
@@ -399,9 +400,21 @@ private:
                 mapFailure = "GL PBO map returned no CPU address";
             } else {
                 try {
-                    owned = std::shared_ptr<std::byte>(
-                        new (std::nothrow) std::byte[bytes],
-                        std::default_delete<std::byte[]>());
+                    auto *raw = new (std::nothrow) std::byte[bytes];
+#if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
+                    if (raw && p1perf::Recorder::instance().enabled()) {
+                        HYREMOTE_P1_COUNT(FieldGlCpuAllocated);
+                        HYREMOTE_P1_BYTES(FieldGlCpuAllocated, bytes);
+                        owned = std::shared_ptr<std::byte>(raw, [bytes](std::byte *ptr) noexcept {
+                            delete[] ptr;
+                            HYREMOTE_P1_COUNT(FieldGlCpuFreed);
+                            HYREMOTE_P1_BYTES(FieldGlCpuFreed, bytes);
+                        });
+                    } else
+#endif
+                    {
+                        owned = std::shared_ptr<std::byte>(raw, std::default_delete<std::byte[]>());
+                    }
                 } catch (...) {
                     owned.reset();
                 }

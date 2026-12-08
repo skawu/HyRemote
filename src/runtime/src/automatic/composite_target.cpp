@@ -259,6 +259,9 @@ public:
 private:
     struct ChildRuntime
     {
+        ChildRuntime() { HYREMOTE_P1_COUNT(FieldChildCreated); }
+        ~ChildRuntime() { HYREMOTE_P1_COUNT(FieldChildDestroyed); }
+
         QPointer<QObject> target;
         std::unique_ptr<hyremote::CaptureSource> capture;
         bool ownerRetired = false; // guarded by State::mutex

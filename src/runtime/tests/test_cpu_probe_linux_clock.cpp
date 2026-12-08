@@ -91,7 +91,11 @@ int main(int argc, char **argv)
         || !check(afterProcess > beforeProcess + 1000000ULL, "process time did not advance"))
         return 5;
 
-    recorder.snapshot();
+    HYREMOTE_P1_COUNT(FieldGlCpuAllocated);
+    HYREMOTE_P1_BYTES(FieldGlCpuAllocated, 4096);
+    HYREMOTE_P1_COUNT(FieldGlCpuFreed);
+    HYREMOTE_P1_BYTES(FieldGlCpuFreed, 4096);
+    recorder.snapshot(GlResourceSnapshot{true, 2, 2, 1, 0});
     std::ifstream stream(argv[1]);
     std::string json;
     if (!check(static_cast<bool>(std::getline(stream, json)), "missing JSON snapshot"))
@@ -116,7 +120,15 @@ int main(int argc, char **argv)
         || !check(json.find("\"bytes\":8192") != std::string::npos,
                   "byte counter not recorded")
         || !check(json.find("\"cpu_samples_missing\":0") != std::string::npos,
-                  "CPU stage samples missing"))
+                  "CPU stage samples missing")
+        || !check(json.find("\"monotonic_ns\":") != std::string::npos,
+                  "monotonic correlation timestamp missing")
+        || !check(json.find("\"gl_pbo_resources\":{\"available\":true,\"buffers_created\":2,\"buffers_deleted\":2,\"workers_created\":1,\"workers_retired\":0}") != std::string::npos,
+                  "GL resource snapshot serialization invalid")
+        || !check(json.find("\"field_gl_cpu_allocated\":{\"calls\":1,\"cpu_ns\":0,\"wall_ns\":0,\"bytes\":4096") != std::string::npos,
+                  "field allocation accounting invalid")
+        || !check(json.find("\"field_gl_cpu_freed\":{\"calls\":1,\"cpu_ns\":0,\"wall_ns\":0,\"bytes\":4096") != std::string::npos,
+                  "field release accounting invalid"))
         return 7;
 #if defined(__GLIBC__)
     if (!check(json.find("\"heap_trim\":{\"calls\":1") != std::string::npos,

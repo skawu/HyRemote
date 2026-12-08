@@ -692,6 +692,7 @@ public:
         m_clients.clear();
         publishCaptureBackpressure();
         m_observedFrame.reset();
+        recordEncodedCacheDrop();
         m_sharedUpdate.reset();
         m_lastComparedFrameUnchanged = false;
         m_decorationFailed = false;
@@ -740,16 +741,27 @@ public:
             }));
     }
 
+    // Worker-thread-only logical cache ownership, not allocator residency.
+    void recordEncodedCacheDrop() const noexcept
+    {
+        if (m_sharedUpdate) {
+            HYREMOTE_P1_COUNT(FieldEncodedCacheDropped);
+            HYREMOTE_P1_BYTES(FieldEncodedCacheDropped, m_sharedUpdate->bytes.size());
+        }
+    }
+
     void releaseIdleFrameCaches()
     {
         // Caller MUST hold the product opt-in: standalone transports must retain
         // their last observed/marked pixels for immediate first-FBU and exact
         // incremental damage, even when no Viewer is connected.
         m_observedFrame.reset();
+        recordEncodedCacheDrop();
         m_sharedUpdate.reset();
         m_lastComparedFrameUnchanged = false;
         std::lock_guard<std::mutex> lock(m_frames->mutex);
         m_frames->latest.reset();
+        HYREMOTE_P1_COUNT(FieldRfbIdleRelease);
         // Keep the mailbox locked until the scheduler has its release
         // acknowledgement. A concurrent enqueue then calls frameQueuedObserver
         // only after this ticket exists, invalidating it before any later trim.
@@ -766,6 +778,7 @@ public:
     {
         // A new served frame invalidates the shared encoded bytes. The cache
         // never outlives one frame, one disconnect or one stop.
+        recordEncodedCacheDrop();
         m_sharedUpdate.reset();
         auto frame = takeNotifiedFrame(*m_frames);
         if (!frame)
@@ -858,6 +871,13 @@ public:
         // refers to is the current mailbox baseline.
         const bool servedChanged =
             geometryChanged || !damage || !damage->empty();
+        if (hasNormalClient) {
+            if (servedChanged) {
+                HYREMOTE_P1_COUNT(FieldRfbChanged);
+            } else {
+                HYREMOTE_P1_COUNT(FieldRfbUnchanged);
+            }
+        }
 
         for (auto &entry : m_clients) {
             ClientState &client = *entry.second;
@@ -892,6 +912,7 @@ public:
             return;
         m_decorationFailed = true;
         m_observedFrame.reset();
+        recordEncodedCacheDrop();
         m_sharedUpdate.reset();
         m_lastComparedFrameUnchanged = false;
 
@@ -1068,7 +1089,8 @@ private:
                 // independently of that raw-frame policy, including 2->1 and
                 // 1->0 disconnects with no further published frames.
                 if (normalViewerCount() < 2)
-                    m_sharedUpdate.reset();
+                    recordEncodedCacheDrop();
+        m_sharedUpdate.reset();
                 publishCaptureBackpressure();
                 if (m_clients.empty() && m_security.releaseIdleFrameBuffers) {
                     // 2→1 always retains, 1→0 releases true raw bytes only for
@@ -2387,7 +2409,10 @@ private:
                 cached.alphaMode = frame->geometry.alphaMode;
                 cached.rects = selected.rects();
                 cached.bytes = update;
+                recordEncodedCacheDrop();
                 m_sharedUpdate = std::move(cached);
+                HYREMOTE_P1_COUNT(FieldEncodedCacheRetained);
+                HYREMOTE_P1_BYTES(FieldEncodedCacheRetained, m_sharedUpdate->bytes.size());
             }
         }
         HYREMOTE_P1_BYTES(RfbEncode, update.size());
