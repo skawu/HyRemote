@@ -124,6 +124,7 @@ V036_BUILD_SOURCE_SHA = "489fef720f45cfca81b9afe7b40062b588d27226"
 V036_BUILD_PROPOSAL_SHA = "45d7e5f86c279b7052f2611e7e0ed059865041e6"
 V036_BUILD_PROPOSAL_TREE = "3107aa1418793576522f90c4f4f8d180f96da5bf"
 V036_BUILD_METADATA_CHECK = "tests/release-readiness/check_release_metadata.cmake"
+V036_BUILD_LAYOUT_CHECK = "tests/release-readiness/check_repository_layout.cmake"
 
 
 def validate_v036_native(*, git, version, notes_name, base_notes, head_notes,
@@ -180,8 +181,9 @@ def validate_v036_native(*, git, version, notes_name, base_notes, head_notes,
                 "exact reviewed build CMake")
         require(set(git("diff", "--no-renames", "--name-only",
                         V036_BUILD_PROPOSAL_SHA, head_sha).decode().splitlines())
-                == {V036_NATIVE_VALIDATOR, V036_BUILD_METADATA_CHECK}, "exact build proposal surface")
-        for path in (V036_NATIVE_VALIDATOR, V036_BUILD_METADATA_CHECK):
+                == {V036_NATIVE_VALIDATOR, V036_BUILD_METADATA_CHECK, V036_BUILD_LAYOUT_CHECK},
+                "exact build proposal surface")
+        for path in (V036_NATIVE_VALIDATOR, V036_BUILD_METADATA_CHECK, V036_BUILD_LAYOUT_CHECK):
             require(git("ls-tree", head_sha, "--", path)
                     == git("ls-tree", governance_ref, "--", path),
                     "validator/readiness check not independently merged: " + path)
@@ -279,7 +281,7 @@ def _test_v036_build_validator() -> tuple[int, int]:
     notes = CANDIDATE_MARKER + "\n# 中文\n# English\n"
     root = b"project(HyRemote VERSION 0.3.6.0 LANGUAGES CXX)\n"
     faults = ("none", "parents", "proposal-parent", "proposal-tree", "source",
-              "tagged", "notes", "cmake", "extra", "validator", "metadata", "merge-tree")
+              "tagged", "notes", "cmake", "extra", "validator", "metadata", "layout", "merge-tree")
     failures = 0
     for fault in faults:
         payload = {"pull_request": {
@@ -306,7 +308,7 @@ def _test_v036_build_validator() -> tuple[int, int]:
             ("show", V036_BUILD_PROPOSAL_SHA + ":" + V036_NATIVE_NOTES): notes.encode(),
             ("show", V036_BUILD_PROPOSAL_SHA + ":CMakeLists.txt"): root,
             ("diff", "--no-renames", "--name-only", V036_BUILD_PROPOSAL_SHA, candidate):
-                (V036_NATIVE_VALIDATOR + "\n" + V036_BUILD_METADATA_CHECK +
+                (V036_NATIVE_VALIDATOR + "\n" + V036_BUILD_METADATA_CHECK + "\n" + V036_BUILD_LAYOUT_CHECK +
                  ("\nsrc/extra.cpp" if fault == "extra" else "")).encode(),
             ("ls-tree", candidate, "--", V036_NATIVE_VALIDATOR):
                 b"100755 blob different" if fault == "validator" else b"100644 blob reviewed",
@@ -314,6 +316,9 @@ def _test_v036_build_validator() -> tuple[int, int]:
             ("ls-tree", candidate, "--", V036_BUILD_METADATA_CHECK):
                 b"100755 blob different" if fault == "metadata" else b"100644 blob reviewed",
             ("ls-tree", DEVELOP_REF, "--", V036_BUILD_METADATA_CHECK): b"100644 blob reviewed",
+            ("ls-tree", candidate, "--", V036_BUILD_LAYOUT_CHECK):
+                b"100755 blob different" if fault == "layout" else b"100644 blob reviewed",
+            ("ls-tree", DEVELOP_REF, "--", V036_BUILD_LAYOUT_CHECK): b"100644 blob reviewed",
             ("diff", "--no-renames", "--name-only", candidate, "HEAD"):
                 b"src/extra.cpp" if fault == "merge-tree" else b"",
         }
