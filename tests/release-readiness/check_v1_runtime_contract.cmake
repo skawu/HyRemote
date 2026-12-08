@@ -18,9 +18,9 @@ function(require_file_token relative_path token description)
 endfunction()
 
 # Concrete transport and target adapters are Common Runtime implementation, not Embedded C++ frontend code.
-require_file_token("src/runtime/src/transport/rfb_transport.cpp" "m_keyHolderCounts" "per-key concurrent-viewer holder accounting")
-require_file_token("src/runtime/src/transport/rfb_transport.cpp" "m_buttonHolderCounts" "per-button concurrent-viewer holder accounting")
-require_file_token("src/runtime/src/transport/rfb_transport.cpp" "aggregateModifiers() const" "aggregate remote modifier state")
+require_file_token("src/runtime/src/transport/hyrfbtransport.cpp" "m_keyHolderCounts" "per-key concurrent-viewer holder accounting")
+require_file_token("src/runtime/src/transport/hyrfbtransport.cpp" "m_buttonHolderCounts" "per-button concurrent-viewer holder accounting")
+require_file_token("src/runtime/src/transport/hyrfbtransport.cpp" "aggregateModifiers() const" "aggregate remote modifier state")
 require_file_token("src/runtime/tests/test_rfb_multi_client_input.cpp" "testConcurrentViewerHeldStateIsolation" "two-viewer deterministic held-state regression")
 require_file_token("src/runtime/tests/test_rfb_multi_client_input.cpp" "countKey(inputs, hyremote::KeyCode::B, true) == 2" "same-viewer key repeat preservation")
 require_file_token("src/runtime/tests/test_rfb_multi_client_input.cpp" "countKey(inputs, hyremote::KeyCode::C, false) == 0" "cross-viewer unmatched-release isolation")

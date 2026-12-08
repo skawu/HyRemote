@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYRFBPIXELPOLICY_P_H
+#define HYRFBPIXELPOLICY_P_H
 
 #include <cstdint>
 
@@ -22,3 +23,5 @@ inline std::uint8_t rfbOpaqueChannel(std::uint8_t channel,
 }
 
 }  // namespace HyRemote::detail
+
+#endif // HYRFBPIXELPOLICY_P_H

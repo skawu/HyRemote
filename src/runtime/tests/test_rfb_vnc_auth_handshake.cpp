@@ -11,8 +11,8 @@
 #include <QTcpSocket>
 
 #include "hyremote/core/transport.hpp"
-#include "transport/rfb_transport.hpp"
-#include "transport/vnc_auth.hpp"
+#include "transport/hyrfbtransport_p.h"
+#include "transport/hyvncauth_p.h"
 
 #include <algorithm>
 #include <chrono>

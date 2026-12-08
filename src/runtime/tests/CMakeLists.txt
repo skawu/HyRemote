@@ -291,8 +291,8 @@ endif()
 # exchange. Linking the Shared Runtime target is component identity, not a C++ frontend dependency.
 if(HYREMOTE_WITH_VNC AND HYREMOTE_TRANSPORT_SECURITY_AVAILABLE)
     add_executable(hyremote-vnc-auth-test
-        test_vnc_auth.cpp
-        ../src/transport/vnc_auth.cpp
+        test_hyvncauth.cpp
+        ../src/transport/hyvncauth.cpp
     )
     target_link_libraries(hyremote-vnc-auth-test
         PRIVATE
@@ -310,7 +310,7 @@ if(HYREMOTE_WITH_VNC AND HYREMOTE_TRANSPORT_SECURITY_AVAILABLE)
 
     add_executable(hyremote-rfb-vnc-auth-handshake-test
         test_rfb_vnc_auth_handshake.cpp
-        ../src/transport/vnc_auth.cpp
+        ../src/transport/hyvncauth.cpp
     )
     target_link_libraries(hyremote-rfb-vnc-auth-handshake-test
         PRIVATE

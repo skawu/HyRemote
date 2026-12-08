@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYVNCAUTH_P_H
+#define HYVNCAUTH_P_H
 
 #include <QByteArray>
 #include <QByteArrayView>
@@ -28,3 +29,5 @@ bool verifyVncAuthResponse(QByteArrayView password,
                            QString &error);
 
 }  // namespace HyRemote::detail
+
+#endif // HYVNCAUTH_P_H

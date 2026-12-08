@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYRFBTRANSPORT_P_H
+#define HYRFBTRANSPORT_P_H
 
 #include <QByteArray>
 #include <QHostAddress>
@@ -114,3 +115,5 @@ HYREMOTE_REMOTEACCESS_EXPORT std::unique_ptr<hyremote::Transport> createRfbTrans
     const RfbSecurityConfig &security);
 
 }  // namespace HyRemote::detail
+
+#endif // HYRFBTRANSPORT_P_H

@@ -1,4 +1,4 @@
-#include "transport/rfb_transport.hpp"
+#include "transport/hyrfbtransport_p.h"
 
 #include <QAbstractSocket>
 #include <QByteArray>
@@ -33,14 +33,14 @@
 
 #include "hyremote/core/storage.hpp"
 #include "detail/perf_probe.hpp"
-#include "rfb_delivery_state.hpp"
-#include "rfb_trle.hpp"
+#include "hyrfbdeliverystate_p.h"
+#include "hyrfbtrle_p.h"
 
 #ifdef HYREMOTE_HAS_TRANSPORT_SECURITY
 // The VNC challenge/response primitive is compiled only when the transport-security capability is available, so the
 // handshake includes it under the same condition: without OpenSSL the transport simply has no authentication to
 // offer, and RemoteAccess refuses a secure profile before a listener is opened.
-#include "vnc_auth.hpp"
+#include "hyvncauth_p.h"
 #endif
 
 namespace HyRemote::detail {

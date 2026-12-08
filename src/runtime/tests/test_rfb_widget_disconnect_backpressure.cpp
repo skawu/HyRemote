@@ -33,7 +33,7 @@
 #include "hyremote/core/session.hpp"
 #include "hyremote/core/storage.hpp"
 #include "rfb_interaction_latency_stats.hpp"
-#include "transport/rfb_transport.hpp"
+#include "transport/hyrfbtransport_p.h"
 
 namespace {
 

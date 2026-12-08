@@ -73,8 +73,8 @@
     {
       "id": "rfb-authentication",
       "prefixes": [
-        "src/runtime/src/transport/vnc_auth.cpp",
-        "src/runtime/src/transport/vnc_auth.hpp"
+        "src/runtime/src/transport/hyvncauth.cpp",
+        "src/runtime/src/transport/hyvncauth_p.h"
       ],
       "cases": [
         "hyremote-rfb-wire-robustness-test",

@@ -258,7 +258,7 @@ def self_test(registry: dict) -> None:
     unknown = select(registry, ["src/unknown_module/new_feature.cpp"], "G1", sha, "970")
     assert unknown["status"] == "BLOCKED_UNMAPPED"
     assert select(registry, ["src/core/src/session.cpp"], "G1", sha, "970")["status"] == "ADVISORY"
-    rfb = select(registry, ["src/runtime/src/transport/rfb_transport.cpp"], "G1", sha, "970")
+    rfb = select(registry, ["src/runtime/src/transport/hyrfbtransport.cpp"], "G1", sha, "970")
     assert "hyremote-rfb-wire-robustness-test" in rfb["case_ids"]
     assert select(registry, ["SRC/core/src/session.cpp"], "G1", sha, "970")["status"] == "BLOCKED_UNMAPPED"
     assert select(registry, ["build.cmd.backup"], "G1", sha, "970")["status"] == "BLOCKED_UNMAPPED"

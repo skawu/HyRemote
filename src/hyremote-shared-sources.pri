@@ -21,9 +21,9 @@ HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/watermark_store.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/composition_support.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/listener_binding.cpp
 
-HYREMOTE_RFB_SOURCES += src/runtime/src/transport/rfb_transport.cpp
+HYREMOTE_RFB_SOURCES += src/runtime/src/transport/hyrfbtransport.cpp
 
-HYREMOTE_SECURITY_SOURCES += src/runtime/src/transport/vnc_auth.cpp
+HYREMOTE_SECURITY_SOURCES += src/runtime/src/transport/hyvncauth.cpp
 
 HYREMOTE_WIDGETS_SOURCES += src/runtime/src/widgets/widget_target.cpp
 HYREMOTE_WIDGETS_SOURCES += src/runtime/src/widgets/widget_surface_scope.cpp

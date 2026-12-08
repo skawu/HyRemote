@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYRFBTRLE_P_H
+#define HYRFBTRLE_P_H
 
 #include <QByteArray>
 
@@ -9,7 +10,7 @@
 #include <limits>
 
 #include "hyremote/core/frame.hpp"
-#include "rfb_pixel_policy.hpp"
+#include "hyrfbpixelpolicy_p.h"
 
 namespace HyRemote::detail {
 
@@ -225,3 +226,5 @@ inline bool appendNativeTrlePayload(QByteArray &out,
 }
 
 }  // namespace HyRemote::detail
+
+#endif // HYRFBTRLE_P_H

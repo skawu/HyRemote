@@ -1,4 +1,4 @@
-#include "transport/vnc_auth.hpp"
+#include "transport/hyvncauth_p.h"
 
 #include <openssl/crypto.h>
 #include <openssl/des.h>

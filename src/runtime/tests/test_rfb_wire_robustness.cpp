@@ -42,13 +42,13 @@
 
 #include "hyremote/core/frame.hpp"
 #include "hyremote/core/input.hpp"
-#include "../src/transport/rfb_trle.hpp"
+#include "../src/transport/hyrfbtrle_p.h"
 
 #include "hyremote/core/storage.hpp"
 #include "hyremote/core/transport.hpp"
 #include "rfb_interaction_latency_stats.hpp"
-#include "transport/rfb_delivery_state.hpp"
-#include "transport/rfb_transport.hpp"
+#include "transport/hyrfbdeliverystate_p.h"
+#include "transport/hyrfbtransport_p.h"
 #include "detail/viewer_capture_demand.hpp"
 
 #ifdef HYREMOTE_TEST_QUICK_RFB

@@ -9,7 +9,7 @@
 #include "quick/quick_target.hpp"
 #endif
 #ifdef HYREMOTE_HAS_RFB_TRANSPORT
-#include "transport/rfb_transport.hpp"
+#include "transport/hyrfbtransport_p.h"
 #endif
 
 #include <mutex>

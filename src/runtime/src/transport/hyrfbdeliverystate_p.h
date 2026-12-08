@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYRFBDELIVERYSTATE_P_H
+#define HYRFBDELIVERYSTATE_P_H
 
 #include <algorithm>
 #include <cstddef>
@@ -10,7 +11,7 @@
 #include <vector>
 
 #include "hyremote/core/frame.hpp"
-#include "rfb_pixel_policy.hpp"  // common black-matte channel policy; no Qt dependency
+#include "hyrfbpixelpolicy_p.h"  // common black-matte channel policy; no Qt dependency
 
 namespace HyRemote::detail {
 
@@ -675,3 +676,5 @@ inline RfbDamageRegion changedRfbTiles(const hyremote::RemoteFrame *previous,
 }
 
 }  // namespace HyRemote::detail
+
+#endif // HYRFBDELIVERYSTATE_P_H
