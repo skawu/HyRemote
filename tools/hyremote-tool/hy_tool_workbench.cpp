@@ -763,16 +763,20 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     ok = ok && clipboard && clipboard->text().contains(QStringLiteral("target: window"))
              && clipboard->text().contains(QStringLiteral("enabled: true"));
 
-    for (const auto &missing : {qMakePair(QStringLiteral("/missing-cpp-export"), QStringLiteral("RemoteAccessExport.h")),
-                                qMakePair(QStringLiteral("/missing-cpp-import"), QStringLiteral("HyRemoteRemoteAccess.lib"))}) {
-        setSdkRoot(sdkRoot + missing.first);
+    const auto verifyMissingCpp = [&](const QString &suffix, const QString &file) {
+        setSdkRoot(sdkRoot + suffix);
         setKitRoot(kitRoot);
         inspectSelectedPaths();
         const QVariantMap summary = inspectionSummary();
-        ok = ok && checkResult(m_report, QStringLiteral("cpp"), HySdkInspector::Result::FailObserved)
-                 && summary.value(QStringLiteral("status")).toString() == QStringLiteral("STATIC_MISSING")
-                 && summary.value(QStringLiteral("reason")).toString().contains(missing.second);
-    }
+        return checkResult(m_report, QStringLiteral("cpp"), HySdkInspector::Result::FailObserved)
+            && summary.value(QStringLiteral("status")).toString() == QStringLiteral("STATIC_MISSING")
+            && summary.value(QStringLiteral("reason")).toString().contains(file);
+    };
+    const bool missingExport = verifyMissingCpp(QStringLiteral("/missing-cpp-export"),
+                                                QStringLiteral("RemoteAccessExport.h"));
+    const bool missingImport = verifyMissingCpp(QStringLiteral("/missing-cpp-import"),
+                                                QStringLiteral("HyRemoteRemoteAccess.lib"));
+    ok = ok && missingExport && missingImport;
 
     const HySdkInspector::Report missingPayload = HySdkInspector::inspect(
         sdkRoot + QStringLiteral("/missing-qml-payload"), kitRoot);
