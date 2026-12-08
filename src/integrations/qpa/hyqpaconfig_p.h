@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYQPACONFIG_P_H
+#define HYQPACONFIG_P_H
 
 #include <QHostAddress>
 #include <QString>
@@ -54,3 +55,5 @@ QString runtimeIdentityError(const QString &runningVersion,
                              int expectedPatch);
 
 }  // namespace HyRemote::Qpa
+
+#endif // HYQPACONFIG_P_H

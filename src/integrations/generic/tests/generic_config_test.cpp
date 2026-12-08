@@ -1,7 +1,7 @@
 // #174 mapping, Generic Plugin: the launch syntax onto the one frontend-neutral runtime contract. This is mapping
 // only - the parser never resolves an interface and never invents an address - so a real adapter is not needed here.
 
-#include "../generic_config.hpp"
+#include "../hygenericconfig_p.h"
 #include "detail/windows_unicode_launch.hpp"
 
 #include <QHostAddress>

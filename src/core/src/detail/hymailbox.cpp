@@ -1,4 +1,4 @@
-#include "detail/hymailbox.hpp"
+#include "detail/hymailbox_p.h"
 
 #include <algorithm>
 #include <utility>

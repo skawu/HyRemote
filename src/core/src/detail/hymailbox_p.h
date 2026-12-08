@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYMAILBOX_P_H
+#define HYMAILBOX_P_H
 
 // Internal implementation detail of hyremote-core: the bounded completed-frame mailbox.
 //
@@ -97,3 +98,5 @@ private:
 };
 
 }  // namespace hyremote::detail
+
+#endif // HYMAILBOX_P_H
