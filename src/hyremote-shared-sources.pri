@@ -2,13 +2,13 @@
 # One declarative assignment per line; both qmake and CMake consume this list.
 # Keep capability groups separate so CMake retains its existing conditions.
 
-HYREMOTE_CORE_SOURCES += src/core/src/capabilities.cpp
-HYREMOTE_CORE_SOURCES += src/core/src/detail/mailbox.cpp
-HYREMOTE_CORE_SOURCES += src/core/src/frame.cpp
-HYREMOTE_CORE_SOURCES += src/core/src/input.cpp
-HYREMOTE_CORE_SOURCES += src/core/src/session.cpp
-HYREMOTE_CORE_SOURCES += src/core/src/storage.cpp
-HYREMOTE_CORE_SOURCES += src/core/src/types.cpp
+HYREMOTE_CORE_SOURCES += src/core/src/hycapabilities.cpp
+HYREMOTE_CORE_SOURCES += src/core/src/detail/hymailbox.cpp
+HYREMOTE_CORE_SOURCES += src/core/src/hyframe.cpp
+HYREMOTE_CORE_SOURCES += src/core/src/hyinput.cpp
+HYREMOTE_CORE_SOURCES += src/core/src/hysession.cpp
+HYREMOTE_CORE_SOURCES += src/core/src/hystorage.cpp
+HYREMOTE_CORE_SOURCES += src/core/src/hytypes.cpp
 
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/access_instance.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/component_factories.cpp
