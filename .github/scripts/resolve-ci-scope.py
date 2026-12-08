@@ -151,7 +151,7 @@ TOOL_INSTALLED_TEST = "hyremote-tool-installed-diagnostic$"
 TOOL_INSTALLED_PREFIXES = (
     "tools/hyremote-tool/",
     # Direct shared Tool sources and parent registration also need to build Tool.
-    "examples/hyremote_branding.",
+    "examples/hyremotebranding.",
     "tools/CMakeLists.txt",
     "logo/hyremote-branding.qrc",
     "logo/huayan-logo-single.png",
@@ -807,7 +807,7 @@ def self_test() -> int:
             ("Tool shared branding source selects installed execution", "pull_request",
              ["examples/hyremotebranding.cpp"], True),
             ("Tool shared branding header selects installed execution", "pull_request",
-             ["examples/hyremote_branding.h"], True),
+             ["examples/hyremotebranding.h"], True),
             ("Tool canonical logo qrc selects installed execution", "pull_request",
              ["logo/hyremote-branding.qrc"], True),
             ("Tool canonical logo image selects installed execution", "pull_request",

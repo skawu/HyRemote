@@ -52,9 +52,9 @@
 - `src/integrations/qml/QmlRemoteAccess.h`
 - `src/integrations/qml/QmlRemoteAccessDiagnostics.cpp`
 
-它们只作为历史例外，不是新文件的命名先例。新增或迁移内部文件遵守上述 Qt 命名惯例与 `hy` 前缀；不另设强制 snake_case 规则。
+此外，保留既有 Core 接口头的九个路径、公开 SDK 头及 Qt 应用固定 `main.cpp` / `Main.qml` 入口；QML 自有类型文件使用 Qt 的大写类型名（如 `HyToolWorkbench.qml`）。上述例外不是新文件的命名先例。新增或迁移内部文件遵守上述 Qt 命名惯例与 `hy` 前缀；不另设强制 snake_case 规则。
 
-仓库以 `.github/scripts/check_source_naming.py` 做命名审计；当前工作流为 advisory，不是 required status。审计只报告，不重命名、不格式化；自动检查覆盖的项目不等于 Qt 风格或全仓迁移已全部验收。
+仓库以 `.github/scripts/check_source_naming.py` 做命名审计；当前工作流为 advisory，不是 required status。审计检查全仓适用 C++ 源码路径和私有库头的 include guard，包括既有及 Git rename 文件；平台特化后缀与实际类型对应关系仍需人工审查。审计只报告，不重命名、不格式化；自动检查覆盖的项目不等于 Qt 风格或全仓迁移已全部验收。
 
 ## CMake
 

@@ -377,7 +377,7 @@ if(manifest_CPP STREQUAL "ON")
     # presence in a consume path would turn the SDK into an implementation dump.
     foreach(private IN ITEMS
             "hyaccessinstance_p.h" "hyaccesstypes_p.h" "hylistenerbinding_p.h" "hyautomaticaccessconfig_p.h"
-            "hycomponentfactories_p.h" "QmlRemoteAccess.h" "qpa_config.hpp" "generic_config.hpp")
+            "hycomponentfactories_p.h" "QmlRemoteAccess.h" "hyqpaconfig_p.h" "hygenericconfig_p.h" "qpa_config.hpp" "generic_config.hpp")
         _glob_under("${install_root}" "*/${private}" leaked)
         if(NOT leaked EQUAL 0)
             message(FATAL_ERROR "build-install-contract: the tree installs the private header ${private}")

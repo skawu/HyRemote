@@ -52,9 +52,9 @@ These existing V1 QML frontend files retain their names within the established r
 - `src/integrations/qml/QmlRemoteAccess.h`
 - `src/integrations/qml/QmlRemoteAccessDiagnostics.cpp`
 
-They are historical exceptions only, not precedent for new files. New or migrated internal files follow the Qt naming conventions and `hy` prefix above; there is no separate mandatory snake_case rule.
+The nine existing Core interface header paths, installed SDK headers and fixed Qt application entries `main.cpp` / `Main.qml` are also preserved. Project-owned QML types follow Qt's capitalized type-file naming (for example `HyToolWorkbench.qml`). These exceptions are not precedent for new files. New or migrated internal files follow the Qt naming conventions and `hy` prefix above; there is no separate mandatory snake_case rule.
 
-The repository audits this with `.github/scripts/check_source_naming.py`; the workflow is currently advisory, not a required status. The audit only reports; it never renames or reformats. Its automated coverage is not evidence that the complete Qt style or whole-tree migration has been accepted.
+The repository audits this with `.github/scripts/check_source_naming.py`; the workflow is currently advisory, not a required status. The audit covers applicable C++ source paths and private-library header guards across the tree, including existing and renamed files; actual platform specializations and type correspondence remain review matters. The audit only reports; it never renames or reformats. Its automated coverage is not evidence that the complete Qt style or whole-tree migration has been accepted.
 
 ## CMake
 
