@@ -40,6 +40,8 @@ message(STATUS "  Build examples:      ${HYREMOTE_BUILD_EXAMPLES}")
 message(STATUS "  VNC backend:         ${HYREMOTE_WITH_VNC}")
 message(STATUS "  VNC Authentication: ${HYREMOTE_WITH_TRANSPORT_SECURITY} (OpenSSL Crypto; the RFB stream is authenticated, not encrypted)")
 
+include("${CMAKE_CURRENT_LIST_DIR}/src/hyremote-shared-sources.cmake")
+
 # Shared implementation stays in src/core and src/runtime; application-facing frontends are peer
 # siblings under src/integrations.
 if(HYREMOTE_BUILD_CORE)

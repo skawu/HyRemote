@@ -9,17 +9,9 @@ if(TARGET hyremote-remoteaccess OR TARGET HyRemote::RemoteAccess)
     message(FATAL_ERROR "HyRemote common runtime target already exists")
 endif()
 
+hyremote_shared_sources(RUNTIME _hyremote_runtime_sources)
 add_library(hyremote-remoteaccess SHARED
-    src/access_instance.cpp
-    src/detail/component_factories.cpp
-    src/detail/runtime_notifications.cpp
-    src/detail/runtime_diagnostics.cpp
-    src/detail/security_descriptor.cpp
-    src/detail/host_paths.cpp
-    src/detail/watermark_policy.cpp
-    src/detail/watermark_store.cpp
-    src/detail/composition_support.cpp
-    src/detail/listener_binding.cpp
+    ${_hyremote_runtime_sources}
 )
 add_library(HyRemote::RemoteAccess ALIAS hyremote-remoteaccess)
 
@@ -175,15 +167,13 @@ if(HYREMOTE_BUILD_TESTS)
 endif()
 
 if(HYREMOTE_WITH_VNC)
-    target_sources(hyremote-remoteaccess PRIVATE
-        src/transport/rfb_transport.cpp
-    )
+    hyremote_shared_sources(RFB _hyremote_rfb_sources)
+    target_sources(hyremote-remoteaccess PRIVATE ${_hyremote_rfb_sources})
     target_compile_definitions(hyremote-remoteaccess PRIVATE HYREMOTE_HAS_RFB_TRANSPORT=1)
 
     if(HYREMOTE_TRANSPORT_SECURITY_AVAILABLE)
-        target_sources(hyremote-remoteaccess PRIVATE
-            src/transport/vnc_auth.cpp
-        )
+        hyremote_shared_sources(SECURITY _hyremote_security_sources)
+        target_sources(hyremote-remoteaccess PRIVATE ${_hyremote_security_sources})
         target_link_libraries(hyremote-remoteaccess PRIVATE OpenSSL::Crypto)
         target_compile_definitions(hyremote-remoteaccess PRIVATE HYREMOTE_HAS_TRANSPORT_SECURITY=1)
     endif()
@@ -197,10 +187,8 @@ if(HYREMOTE_BUILD_WIDGETS_ADAPTER)
     endif()
 
     if(TARGET Qt6::Widgets)
-        target_sources(hyremote-remoteaccess PRIVATE
-            src/widgets/widget_target.cpp
-            src/widgets/widget_surface_scope.cpp
-        )
+        hyremote_shared_sources(WIDGETS _hyremote_widgets_sources)
+        target_sources(hyremote-remoteaccess PRIVATE ${_hyremote_widgets_sources})
         target_link_libraries(hyremote-remoteaccess PRIVATE Qt6::Widgets)
         target_compile_definitions(hyremote-remoteaccess PRIVATE HYREMOTE_HAS_WIDGETS_ADAPTER=1)
         set(HYREMOTE_REMOTEACCESS_WITH_WIDGETS TRUE CACHE INTERNAL
@@ -341,9 +329,8 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS OR HYREMOTE_REMOTEACCESS_WITH_QUICK)
             "matching the Qt build used by the application")
     endif()
 
-    target_sources(hyremote-remoteaccess PRIVATE
-        src/detail/qt_window_system_input.cpp
-    )
+    hyremote_shared_sources(INPUT _hyremote_input_sources)
+    target_sources(hyremote-remoteaccess PRIVATE ${_hyremote_input_sources})
     target_link_libraries(hyremote-remoteaccess PRIVATE Qt6::Gui Qt6::GuiPrivate)
 endif()
 
@@ -358,13 +345,8 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS
     endif()
 
     if(TARGET Qt6::Gui)
-        target_sources(hyremote-remoteaccess PRIVATE
-            src/automatic/application_surface_model.cpp
-            src/automatic/composite_target.cpp
-            src/automatic/composite_target_routing.cpp
-            src/automatic/interactive_composite_target.cpp
-            src/automatic/automatic_access_controller.cpp
-        )
+        hyremote_shared_sources(AUTOMATIC _hyremote_automatic_sources)
+        target_sources(hyremote-remoteaccess PRIVATE ${_hyremote_automatic_sources})
         target_link_libraries(hyremote-remoteaccess PRIVATE Qt6::Gui)
         set(HYREMOTE_AUTOMATIC_RUNTIME_AVAILABLE TRUE CACHE INTERNAL
             "Common runtime contains the application-level automatic access controller" FORCE)
@@ -380,10 +362,8 @@ endif()
 if(TARGET Qt6::Gui)
     set(HYREMOTE_WATERMARK_RENDERING_AVAILABLE 1 CACHE INTERNAL
         "Server-side static text watermark compositor (#589 W2)" FORCE)
-    target_sources(hyremote-remoteaccess PRIVATE
-        src/detail/watermark_compositor.cpp
-        src/detail/watermark_frame_decorator.cpp
-    )
+    hyremote_shared_sources(WATERMARK _hyremote_watermark_sources)
+    target_sources(hyremote-remoteaccess PRIVATE ${_hyremote_watermark_sources})
     target_link_libraries(hyremote-remoteaccess PRIVATE Qt6::Gui)
 else()
     set(HYREMOTE_WATERMARK_RENDERING_AVAILABLE 0 CACHE INTERNAL
