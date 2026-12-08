@@ -55,7 +55,7 @@ jobs:
           done
           ar rcs "$out/libhyremote-core.a" "${objects[@]}"
           shopt -s nullglob
-          tests=(src/core/tests/test_*.cpp)
+          tests=(src/core/tests/hytest*.cpp)
           test "${#tests[@]}" -ge 11
           for source in "${tests[@]}"; do
             name="$(basename "${source%.cpp}")"
@@ -64,11 +64,11 @@ jobs:
             "$out/tests/$name" | tee "$out/tests/$name.log"
           done
           # Prevent a renamed/skipped Core test from making a green lane.
-          grep -Fq "[ PASS ] identified_completion_is_exactly_once_and_never_steals_another_credit"             "$out/tests/test_session_lifecycle.log"
-          grep -Fq "[ PASS ] legacy_unidentified_frame_still_retires_oldest_credit"             "$out/tests/test_session_lifecycle.log"
-          grep -Fq "[ PASS ] legacy_unidentified_unsolicited_frame_preserves_prior_acceptance" "$out/tests/test_session_lifecycle.log"
+          grep -Fq "[ PASS ] identified_completion_is_exactly_once_and_never_steals_another_credit"             "$out/tests/hytestsessionlifecycle.log"
+          grep -Fq "[ PASS ] legacy_unidentified_frame_still_retires_oldest_credit"             "$out/tests/hytestsessionlifecycle.log"
+          grep -Fq "[ PASS ] legacy_unidentified_unsolicited_frame_preserves_prior_acceptance" "$out/tests/hytestsessionlifecycle.log"
           echo "CORE_TEST_PROGRAMS_EXECUTED=${#tests[@]}"
-          grep -Fq "[ PASS ] sync_terminal_then_request_rejection_cannot_steal_peer_credit" "$out/tests/test_session_lifecycle.log"
+          grep -Fq "[ PASS ] sync_terminal_then_request_rejection_cannot_steal_peer_credit" "$out/tests/hytestsessionlifecycle.log"
           echo "CORE_LEDGER_RESULT=PASS"
 
       - name: Enforce Qt-free Core architecture boundary and guard self-test
@@ -107,7 +107,7 @@ jobs:
           project(HyRemoteCoreOnly LANGUAGES CXX)
           set(HYREMOTE_BUILD_TESTS OFF CACHE BOOL "No nested tests" FORCE)
           add_subdirectory("${HYREMOTE_SOURCE_ROOT}/src/core" core)
-          file(GLOB source_tests "${HYREMOTE_SOURCE_ROOT}/src/core/tests/test_*.cpp")
+          file(GLOB source_tests "${HYREMOTE_SOURCE_ROOT}/src/core/tests/hytest*.cpp")
           foreach(source IN LISTS source_tests)
             get_filename_component(testname "${source}" NAME_WE)
             add_executable("${testname}" "${source}")
@@ -121,7 +121,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build $build --config Release --parallel 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tests = @(Get-ChildItem -Path src/core/tests/test_*.cpp)
+          $tests = @(Get-ChildItem -Path src/core/tests/hytest*.cpp)
           if ($tests.Count -lt 11) { throw "Core tests absent" }
           foreach ($test in $tests) {
             $name = $test.BaseName
@@ -132,7 +132,7 @@ jobs:
             $exitCode = $LASTEXITCODE
             $result | ForEach-Object { Write-Host $_ }
             if ($exitCode -ne 0) { throw "Core test $name failed exit=$exitCode" }
-            if ($name -eq 'test_session_lifecycle') {
+            if ($name -eq 'hytestsessionlifecycle') {
               $output = $result -join "`n"
               foreach ($case in @(
                   'identified_completion_is_exactly_once_and_never_steals_another_credit',

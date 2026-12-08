@@ -5,7 +5,7 @@ if(NOT HYREMOTE_SOURCE_DIR)
     message(FATAL_ERROR "HYREMOTE_SOURCE_DIR is required")
 endif()
 
-add_executable(deploy-probe EXCLUDE_FROM_ALL dummy.cpp)
+add_executable(deploy-probe EXCLUDE_FROM_ALL hydummy.cpp)
 
 # Simulate an application-owned import path established before HyRemote is configured. QML mode
 # must preserve it while adding the installed HyRemote import root; non-QML mode must not alter it.

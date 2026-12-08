@@ -6,20 +6,20 @@ project(HyRemoteRemoteSupportShowcase LANGUAGES CXX)
 # HyRemote-enabled application and does not link or embed the HyRemote Runtime.
 add_executable(hyremote-remote-support-showcase
     main.cpp
-    framebuffer_view.cpp
-    framebuffer_view.h
-    rfb_client.cpp
-    rfb_client.h
-    language_preference.hpp
-    connection_profile_store.cpp
-    connection_profile_store.hpp
-    basic_diagnostics.cpp
-    basic_diagnostics.hpp
-    tool_diagnostic_session.cpp
-    tool_diagnostic_session.hpp
-    tool_diagnostics_dialog.cpp
-    tool_diagnostics_dialog.hpp
-    ../../examples/hyremote_branding.cpp
+    hyframebufferview.cpp
+    hyframebufferview.h
+    hyrfbclient.cpp
+    hyrfbclient.h
+    hylanguagepreference.h
+    hyconnectionprofilestore.cpp
+    hyconnectionprofilestore.h
+    hybasicdiagnostics.cpp
+    hybasicdiagnostics.h
+    hytooldiagnosticsession.cpp
+    hytooldiagnosticsession.h
+    hytooldiagnosticsdialog.cpp
+    hytooldiagnosticsdialog.h
+    ../../examples/hyremotebranding.cpp
     ../../logo/hyremote-branding.qrc
 )
 set_target_properties(hyremote-remote-support-showcase PROPERTIES
@@ -65,10 +65,10 @@ if(HYREMOTE_QT_MAJOR STREQUAL "6"
     find_package(Qt6 6.8 REQUIRED COMPONENTS QuickControls2)
     qt_policy(SET QTP0001 NEW)
     target_sources(hyremote-remote-support-showcase PRIVATE
-        hy_sdk_inspector.hpp
-        hy_sdk_inspector.cpp
-        hy_tool_workbench.hpp
-        hy_tool_workbench.cpp
+        hysdkinspector.h
+        hysdkinspector.cpp
+        hytoolworkbench.h
+        hytoolworkbench.cpp
     )
     target_compile_definitions(hyremote-remote-support-showcase PRIVATE HYREMOTE_TOOL_WORKBENCH=1)
     target_link_libraries(hyremote-remote-support-showcase PRIVATE
@@ -113,9 +113,9 @@ endif()
 
 if(HYREMOTE_BUILD_TESTS)
     add_executable(hyremote-tool-basic-diagnostics-test
-        test_basic_diagnostics.cpp
-        basic_diagnostics.cpp
-        basic_diagnostics.hpp
+        hytestbasicdiagnostics.cpp
+        hybasicdiagnostics.cpp
+        hybasicdiagnostics.h
     )
     target_compile_features(hyremote-tool-basic-diagnostics-test PRIVATE cxx_std_17)
     target_link_libraries(hyremote-tool-basic-diagnostics-test
@@ -128,11 +128,11 @@ if(HYREMOTE_BUILD_TESTS)
     endif()
 
     add_executable(hyremote-tool-diagnostic-session-test
-        test_tool_diagnostic_session.cpp
-        tool_diagnostic_session.cpp
-        tool_diagnostic_session.hpp
-        basic_diagnostics.cpp
-        basic_diagnostics.hpp
+        hytesttooldiagnosticsession.cpp
+        hytooldiagnosticsession.cpp
+        hytooldiagnosticsession.h
+        hybasicdiagnostics.cpp
+        hybasicdiagnostics.h
     )
     target_compile_features(hyremote-tool-diagnostic-session-test PRIVATE cxx_std_17)
     target_link_libraries(hyremote-tool-diagnostic-session-test
@@ -145,9 +145,9 @@ if(HYREMOTE_BUILD_TESTS)
     endif()
 
     add_executable(hyremote-tool-connection-profiles-test
-        test_connection_profile_store.cpp
-        connection_profile_store.cpp
-        connection_profile_store.hpp
+        hytestconnectionprofilestore.cpp
+        hyconnectionprofilestore.cpp
+        hyconnectionprofilestore.h
     )
     target_compile_features(hyremote-tool-connection-profiles-test PRIVATE cxx_std_17)
     target_link_libraries(hyremote-tool-connection-profiles-test PRIVATE Qt6::Core)
@@ -159,8 +159,8 @@ if(HYREMOTE_BUILD_TESTS)
     endif()
 
     add_executable(hyremote-tool-language-preference-test
-        test_language_preference.cpp
-        language_preference.hpp
+        hytestlanguagepreference.cpp
+        hylanguagepreference.h
     )
     target_compile_features(hyremote-tool-language-preference-test PRIVATE cxx_std_17)
     target_link_libraries(hyremote-tool-language-preference-test PRIVATE Qt6::Core)
@@ -172,13 +172,13 @@ if(HYREMOTE_BUILD_TESTS)
     endif()
 
     add_executable(hyremote-tool-rfb-client-test
-        test_rfb_client.cpp
-        rfb_client.cpp
-        rfb_client.h
-        tool_diagnostic_session.cpp
-        tool_diagnostic_session.hpp
-        basic_diagnostics.cpp
-        basic_diagnostics.hpp
+        hytestrfbclient.cpp
+        hyrfbclient.cpp
+        hyrfbclient.h
+        hytooldiagnosticsession.cpp
+        hytooldiagnosticsession.h
+        hybasicdiagnostics.cpp
+        hybasicdiagnostics.h
     )
     target_compile_features(hyremote-tool-rfb-client-test PRIVATE cxx_std_17)
     target_link_libraries(hyremote-tool-rfb-client-test

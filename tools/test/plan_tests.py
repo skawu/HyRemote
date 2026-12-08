@@ -228,7 +228,7 @@ def select(registry: dict, files: list[str], gate: str, source_sha: str, issue: 
 
 def self_test(registry: dict) -> None:
     sha = "a" * 40
-    quick = select(registry, ["src/runtime/src/quick/quick_gl_pbo_capture_source.cpp"], "G1", sha, "967")
+    quick = select(registry, ["src/runtime/src/quick/hyquickglpbocapturesource.cpp"], "G1", sha, "967")
     assert "hyremote-runtime-dll-lifecycle-test" in quick["case_ids"]
     assert "hyremote-quick-capture-test" in quick["case_ids"]
     assert "hyremote-runtime-diagnostics-test" not in quick["case_ids"]

@@ -32,7 +32,7 @@
 #include <vector>
 
 #include "hyremote/core/storage.hpp"
-#include "detail/perf_probe.hpp"
+#include "detail/hyperfprobe_p.h"
 #include "hyrfbdeliverystate_p.h"
 #include "hyrfbtrle_p.h"
 

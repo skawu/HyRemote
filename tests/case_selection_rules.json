@@ -11,7 +11,7 @@
       "id": "quick-native",
       "prefixes": [
         "src/runtime/src/quick/",
-        "src/runtime/tests/test_quick_capture.cpp"
+        "src/runtime/tests/hytestquickcapture.cpp"
       ],
       "cases": [
         "hyremote-quick-capture-test",
@@ -23,8 +23,8 @@
     {
       "id": "quick-d3d11",
       "prefixes": [
-        "src/runtime/src/quick/quick_d3d11_staging_capture_source.cpp",
-        "src/runtime/src/quick/quick_d3d11_staging_capture_source.hpp"
+        "src/runtime/src/quick/hyquickd3d11stagingcapturesource.cpp",
+        "src/runtime/src/quick/hyquickd3d11stagingcapturesource_p.h"
       ],
       "cases": [
         "hyremote-quick-capture-test",
@@ -60,7 +60,7 @@
     {
       "id": "rfb",
       "prefixes": [
-        "src/integrations/cpp/tests/rfb_test_server.cpp",
+        "src/integrations/cpp/tests/hyrfbtestserver.cpp",
         "src/integrations/cpp/tests/rfb_product_fit.py",
         "src/runtime/src/transport/"
       ],
@@ -86,8 +86,8 @@
     {
       "id": "runtime-lifecycle",
       "prefixes": [
-        "src/runtime/src/access_instance.cpp",
-        "src/runtime/src/access_instance.hpp"
+        "src/runtime/src/hyaccessinstance.cpp",
+        "src/runtime/src/hyaccessinstance_p.h"
       ],
       "cases": [
         "hyremote-viewer-capture-demand-test",

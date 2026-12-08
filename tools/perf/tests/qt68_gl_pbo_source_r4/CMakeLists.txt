@@ -13,7 +13,7 @@ get_filename_component(HYREMOTE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABS
 add_subdirectory("${HYREMOTE_ROOT}/src/core" "${CMAKE_BINARY_DIR}/core")
 add_executable(hyremote-qt68-gl-pbo-source-r4
     main.cpp
-    "${HYREMOTE_ROOT}/src/runtime/src/quick/quick_gl_pbo_capture_source.cpp")
+    "${HYREMOTE_ROOT}/src/runtime/src/quick/hyquickglpbocapturesource.cpp")
 target_compile_features(hyremote-qt68-gl-pbo-source-r4 PRIVATE cxx_std_17)
 target_include_directories(hyremote-qt68-gl-pbo-source-r4 PRIVATE
     "${HYREMOTE_ROOT}/src/runtime/src")
@@ -28,7 +28,7 @@ endif()
 if(WIN32 AND NOT HYREMOTE_R4_QT5)
     add_executable(hyremote-qt68-d3d11-staging-source-r4
         main.cpp
-        "${HYREMOTE_ROOT}/src/runtime/src/quick/quick_d3d11_staging_capture_source.cpp")
+        "${HYREMOTE_ROOT}/src/runtime/src/quick/hyquickd3d11stagingcapturesource.cpp")
     target_compile_definitions(hyremote-qt68-d3d11-staging-source-r4 PRIVATE
         HYREMOTE_R4_D3D11=1)
     target_compile_features(hyremote-qt68-d3d11-staging-source-r4 PRIVATE cxx_std_17)

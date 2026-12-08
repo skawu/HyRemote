@@ -8,7 +8,7 @@ get_filename_component(_hyremote_root_dir "${CMAKE_CURRENT_SOURCE_DIR}/../../.."
 # Application surface discovery/composition/input routing is owned by src/runtime. The QPA payload
 # contains only QPA-specific Factory Trampoline bootstrap/configuration code and links the one shared runtime.
 add_library(hyremote-qpa-platform MODULE
-    hyremote_platform_plugin.cpp
+    hyremoteplatformplugin.cpp
     hyqpaconfig.cpp
 )
 add_library(HyRemote::QpaPlatform ALIAS hyremote-qpa-platform)

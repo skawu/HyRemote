@@ -1,7 +1,7 @@
 # The #174 listener binding contract: mode inference, the four interface resolutions and the locality rule, decided
 # from an injected interface snapshot so none of it depends on the host or on timing.
 add_executable(hyremote-runtime-listener-binding-test
-    test_listener_binding.cpp
+    hytestlistenerbinding.cpp
 )
 target_compile_features(hyremote-runtime-listener-binding-test PRIVATE cxx_std_17)
 target_include_directories(hyremote-runtime-listener-binding-test PRIVATE ../src)
@@ -14,8 +14,8 @@ if(WIN32 AND HYREMOTE_BUILD_CPP_API AND HYREMOTE_WITH_VNC
    AND HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
    AND Qt6Core_VERSION VERSION_EQUAL 6.8.3
    AND TARGET Qt6::Quick)
-    target_sources(hyremote-remoteaccess PRIVATE dll_lifecycle_bridge.cpp)
-    add_executable(hyremote-runtime-dll-lifecycle-test test_dll_lifecycle.cpp)
+    target_sources(hyremote-remoteaccess PRIVATE hydlllifecyclebridge.cpp)
+    add_executable(hyremote-runtime-dll-lifecycle-test hytestdlllifecycle.cpp)
     target_compile_features(hyremote-runtime-dll-lifecycle-test PRIVATE cxx_std_17)
     target_link_libraries(hyremote-runtime-dll-lifecycle-test PRIVATE
         Qt6::Quick Qt6::Network)
@@ -45,8 +45,8 @@ endif()
 # configurations register.
 if(HYREMOTE_AUTOMATIC_RUNTIME_AVAILABLE)
     add_executable(hyremote-runtime-automatic-surface-model-test
-        automatic_application_surface_model_test.cpp
-        ../src/automatic/application_surface_model.cpp
+        hyautomaticapplicationsurfacemodeltest.cpp
+        ../src/automatic/hyapplicationsurfacemodel.cpp
     )
     target_compile_features(hyremote-runtime-automatic-surface-model-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-runtime-automatic-surface-model-test PRIVATE ../src)
@@ -56,9 +56,9 @@ if(HYREMOTE_AUTOMATIC_RUNTIME_AVAILABLE)
     set_tests_properties(hyremote-runtime-automatic-surface-model-test PROPERTIES TIMEOUT 15)
 
     add_executable(hyremote-runtime-automatic-composite-capture-test
-        automatic_composite_capture_test.cpp
-        ../src/automatic/application_surface_model.cpp
-        ../src/automatic/composite_target.cpp
+        hyautomaticcompositecapturetest.cpp
+        ../src/automatic/hyapplicationsurfacemodel.cpp
+        ../src/automatic/hycompositetarget.cpp
     )
     target_compile_features(hyremote-runtime-automatic-composite-capture-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-runtime-automatic-composite-capture-test PRIVATE ../src)
@@ -70,11 +70,11 @@ if(HYREMOTE_AUTOMATIC_RUNTIME_AVAILABLE)
     set_tests_properties(hyremote-runtime-automatic-composite-capture-test PROPERTIES TIMEOUT 15)
 
     add_executable(hyremote-runtime-automatic-composite-input-test
-        automatic_composite_input_test.cpp
-        ../src/automatic/application_surface_model.cpp
-        ../src/automatic/composite_target.cpp
-        ../src/automatic/composite_target_routing.cpp
-        ../src/automatic/interactive_composite_target.cpp
+        hyautomaticcompositeinputtest.cpp
+        ../src/automatic/hyapplicationsurfacemodel.cpp
+        ../src/automatic/hycompositetarget.cpp
+        ../src/automatic/hycompositetargetrouting.cpp
+        ../src/automatic/hyinteractivecompositetarget.cpp
     )
     target_compile_features(hyremote-runtime-automatic-composite-input-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-runtime-automatic-composite-input-test PRIVATE ../src)
@@ -89,7 +89,7 @@ if(HYREMOTE_AUTOMATIC_RUNTIME_AVAILABLE)
     # through the private test factories, so a notification is proven by the event that produced it rather
     # than by a timer or a wall-clock wait.
     add_executable(hyremote-runtime-notifications-test
-        access_instance_notifications_test.cpp
+        hyaccessinstancenotificationstest.cpp
     )
     target_compile_features(hyremote-runtime-notifications-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-runtime-notifications-test PRIVATE ../src)
@@ -105,8 +105,8 @@ endif()
 # runtime target already exposes to the build tree, so they register whenever tests are enabled -
 # not only when the C++ frontend or the application-level automatic controller is built.
 add_executable(hyremote-host-paths-test
-    test_host_paths.cpp
-    ../src/detail/host_paths.cpp
+    hytesthostpaths.cpp
+    ../src/detail/hyhostpaths.cpp
 )
 target_link_libraries(hyremote-host-paths-test
     PRIVATE
@@ -121,7 +121,7 @@ set_tests_properties(hyremote-host-paths-test PROPERTIES TIMEOUT 60)
 # explicitly enabled watermark is refused rather than silently dropped are all Runtime contracts, so they are
 # tested without a capture adapter or a viewer.
 add_executable(hyremote-watermark-policy-test
-    test_watermark_policy.cpp
+    hytestwatermarkpolicy.cpp
 )
 target_compile_features(hyremote-watermark-policy-test PRIVATE cxx_std_17)
 target_link_libraries(hyremote-watermark-policy-test
@@ -152,9 +152,9 @@ set_tests_properties(hyremote-watermark-policy-test PROPERTIES TIMEOUT 15)
 # Gui module exists; the runtime-only configuration without any capture adapter simply has no compositor to test.
 if(TARGET Qt6::Gui)
     add_executable(hyremote-watermark-compositor-test
-        test_watermark_compositor.cpp
-        ../src/detail/watermark_compositor.cpp
-        ../src/detail/watermark_policy.cpp
+        hytestwatermarkcompositor.cpp
+        ../src/detail/hywatermarkcompositor.cpp
+        ../src/detail/hywatermarkpolicy.cpp
     )
     target_compile_features(hyremote-watermark-compositor-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-watermark-compositor-test PRIVATE ../src)
@@ -172,9 +172,9 @@ if(TARGET Qt6::Gui)
     # #589 W2b: the transport-facing decorator. It pins the frame identity the damage bookkeeping depends on and the
     # rule that the captured buffer is never modified.
     add_executable(hyremote-watermark-frame-decorator-test
-        test_watermark_frame_decorator.cpp
-        ../src/detail/watermark_frame_decorator.cpp
-        ../src/detail/watermark_compositor.cpp
+        hytestwatermarkframedecorator.cpp
+        ../src/detail/hywatermarkframedecorator.cpp
+        ../src/detail/hywatermarkcompositor.cpp
     )
     target_compile_features(hyremote-watermark-frame-decorator-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-watermark-frame-decorator-test PRIVATE ../src)
@@ -190,8 +190,8 @@ if(TARGET Qt6::Gui)
 endif()
 
 add_executable(hyremote-security-descriptor-test
-    test_security_descriptor.cpp
-    ../src/detail/security_descriptor.cpp
+    hytestsecuritydescriptor.cpp
+    ../src/detail/hysecuritydescriptor.cpp
 )
 target_link_libraries(hyremote-security-descriptor-test
     PRIVATE
@@ -207,7 +207,7 @@ add_test(NAME hyremote-security-descriptor-test COMMAND hyremote-security-descri
 set_tests_properties(hyremote-security-descriptor-test PROPERTIES TIMEOUT 15)
 
 add_executable(hyremote-target-component-provider-test
-    test_target_component_provider.cpp
+    hytesttargetcomponentprovider.cpp
 )
 target_link_libraries(hyremote-target-component-provider-test
     PRIVATE
@@ -222,7 +222,7 @@ target_include_directories(hyremote-target-component-provider-test
 add_test(NAME hyremote-target-component-provider-test COMMAND hyremote-target-component-provider-test)
 
 add_executable(hyremote-input-mailbox-admission-test
-    test_input_mailbox_admission.cpp
+    hytestinputmailboxadmission.cpp
 )
 target_link_libraries(hyremote-input-mailbox-admission-test
     PRIVATE
@@ -240,7 +240,7 @@ set_tests_properties(hyremote-input-mailbox-admission-test PROPERTIES TIMEOUT 15
 if(HYREMOTE_WITH_VNC)
     # Deterministic transport-level regression for simultaneous viewers sharing one Qt target.
     add_executable(hyremote-rfb-multi-client-input-test
-        test_rfb_multi_client_input.cpp
+        hytestrfbmulticlientinput.cpp
     )
     target_link_libraries(hyremote-rfb-multi-client-input-test
         PRIVATE
@@ -260,7 +260,7 @@ if(HYREMOTE_WITH_VNC)
     # malformed/oversized messages. This deliberately reuses the real transport instead of adding
     # a parser-only seam merely for tests.
     add_executable(hyremote-rfb-wire-robustness-test
-        test_rfb_wire_robustness.cpp
+        hytestrfbwirerobustness.cpp
     )
     target_link_libraries(hyremote-rfb-wire-robustness-test
         PRIVATE
@@ -291,7 +291,7 @@ endif()
 # exchange. Linking the Shared Runtime target is component identity, not a C++ frontend dependency.
 if(HYREMOTE_WITH_VNC AND HYREMOTE_TRANSPORT_SECURITY_AVAILABLE)
     add_executable(hyremote-vnc-auth-test
-        test_hyvncauth.cpp
+        hytestvncauth.cpp
         ../src/transport/hyvncauth.cpp
     )
     target_link_libraries(hyremote-vnc-auth-test
@@ -309,7 +309,7 @@ if(HYREMOTE_WITH_VNC AND HYREMOTE_TRANSPORT_SECURITY_AVAILABLE)
     set_tests_properties(hyremote-vnc-auth-test PROPERTIES TIMEOUT 15)
 
     add_executable(hyremote-rfb-vnc-auth-handshake-test
-        test_rfb_vnc_auth_handshake.cpp
+        hytestrfbvncauthhandshake.cpp
         ../src/transport/hyvncauth.cpp
     )
     target_link_libraries(hyremote-rfb-vnc-auth-handshake-test
@@ -333,7 +333,7 @@ endif()
 # adapter capability itself and is independent of whether the Embedded C++ facade is built.
 if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS)
     add_executable(hyremote-widgets-capture-test
-        test_widgets_capture.cpp
+        hytestwidgetscapture.cpp
     )
     target_link_libraries(hyremote-widgets-capture-test
         PRIVATE
@@ -362,7 +362,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS)
     # deliberately NOT registered with QT_QPA_PLATFORM=offscreen; the test itself skips on other platforms.
     if(WIN32)
         add_executable(hyremote-widgets-native-popup-capture-test
-            test_widgets_native_popup_capture.cpp
+            hytestwidgetsnativepopupcapture.cpp
         )
         target_link_libraries(hyremote-widgets-native-popup-capture-test
             PRIVATE
@@ -382,7 +382,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS)
     endif()
 
     add_executable(hyremote-widgets-input-backpressure-test
-        test_widgets_input_backpressure.cpp
+        hytestwidgetsinputbackpressure.cpp
     )
     target_link_libraries(hyremote-widgets-input-backpressure-test
         PRIVATE
@@ -399,7 +399,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS)
     )
 
     add_executable(hyremote-widgets-input-routing-test
-        test_widgets_input_routing.cpp
+        hytestwidgetsinputrouting.cpp
     )
     target_link_libraries(hyremote-widgets-input-routing-test
         PRIVATE
@@ -417,7 +417,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS)
 
     # Behavioral acceptance for the shared Qt window-system pointer ingress.
     add_executable(hyremote-widgets-input-preflight-test
-        test_widgets_input_preflight.cpp
+        hytestwidgetsinputpreflight.cpp
     )
     target_link_libraries(hyremote-widgets-input-preflight-test
         PRIVATE
@@ -437,7 +437,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS)
     # When VNC is unavailable it must be absent from the test graph rather than left unbuildable or skipped.
     if(HYREMOTE_WITH_VNC)
         add_executable(hyremote-rfb-widget-disconnect-backpressure-test
-            test_rfb_widget_disconnect_backpressure.cpp
+            hytestrfbwidgetdisconnectbackpressure.cpp
         )
         target_link_libraries(hyremote-rfb-widget-disconnect-backpressure-test
             PRIVATE
@@ -456,7 +456,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS)
 
         # Production RFB raw-pointer acceptance through the shared Qt window-system ingress.
         add_executable(hyremote-rfb-input-preflight-test
-            test_rfb_input_preflight.cpp
+            hytestrfbinputpreflight.cpp
         )
         target_link_libraries(hyremote-rfb-input-preflight-test
             PRIVATE
@@ -480,7 +480,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_QUICK)
     # #609: read-only QImage backing storage, independent of any GPU backend.
     # Exercise both Qt5 and Qt6 when the corresponding Quick adapter is enabled.
     add_executable(hyremote-quick-image-storage-test
-        test_quick_image_frame_storage.cpp
+        hytestquickimageframestorage.cpp
     )
     target_compile_features(hyremote-quick-image-storage-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-quick-image-storage-test PRIVATE ../src)
@@ -491,7 +491,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_QUICK)
     set_tests_properties(hyremote-quick-image-storage-test PROPERTIES TIMEOUT 15)
 
     add_executable(hyremote-quick-capture-test
-        test_quick_capture.cpp
+        hytestquickcapture.cpp
     )
     target_link_libraries(hyremote-quick-capture-test
         PRIVATE
@@ -532,7 +532,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_QUICK)
     )
 
     add_executable(hyremote-quick-input-routing-test
-        test_quick_input_routing.cpp
+        hytestquickinputrouting.cpp
     )
     target_link_libraries(hyremote-quick-input-routing-test
         PRIVATE
@@ -549,7 +549,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_QUICK)
     )
 
     add_executable(hyremote-quick-input-backpressure-test
-        test_quick_input_backpressure.cpp
+        hytestquickinputbackpressure.cpp
     )
     target_link_libraries(hyremote-quick-input-backpressure-test
         PRIVATE
@@ -567,7 +567,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_QUICK)
 
     # Behavioral acceptance for Qt Quick below the shared window-system pointer ingress.
     add_executable(hyremote-quick-input-preflight-test
-        test_quick_input_preflight.cpp
+        hytestquickinputpreflight.cpp
     )
     target_link_libraries(hyremote-quick-input-preflight-test
         PRIVATE
@@ -590,7 +590,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_QUICK)
     find_package(Qt6 QUIET COMPONENTS QuickControls2)
     if(Qt6QuickControls2_FOUND)
         add_executable(hyremote-quick-controls-preflight-test
-            test_quick_controls_preflight.cpp
+            hytestquickcontrolspreflight.cpp
         )
         target_link_libraries(hyremote-quick-controls-preflight-test
             PRIVATE
@@ -617,7 +617,7 @@ endif()
 # Widgets target adapter used by the fixture and the VNC/RFB backend, but not the Embedded C++ facade.
 if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS AND HYREMOTE_WITH_VNC)
     add_executable(hyremote-rfb-listener-reachability-test
-        test_rfb_listener_reachability.cpp
+        hytestrfblistenerreachability.cpp
     )
     target_link_libraries(hyremote-rfb-listener-reachability-test
         PRIVATE

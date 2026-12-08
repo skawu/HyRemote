@@ -103,7 +103,7 @@ endif()
 set(_probe ".dependency-guard-selfcheck")
 file(REMOVE_RECURSE "${_probe}")
 file(MAKE_DIRECTORY "${_probe}/include" "${_probe}/src")
-file(WRITE "${_probe}/CMakeLists.txt" "add_library(probe STATIC src/probe.cpp)\n")
+file(WRITE "${_probe}/CMakeLists.txt" "add_library(probe STATIC src/hyprobe.cpp)\n")
 file(WRITE "${_probe}/include/forbidden_includes.hpp"
     "#pragma once\n#include <EGL/egl.h>\n#include <aml/aml.h>\n#include <rhi/qrhi.h>\n#include <QImage>\n")
 file(WRITE "${_probe}/include/forward_declarations.hpp"

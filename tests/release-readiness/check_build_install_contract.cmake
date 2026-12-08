@@ -171,7 +171,7 @@ _forbid_text("${build_system}" "file(WRITE \"\${HYB_INSTALL_ROOT}/HYREMOTE-MANIF
              "build.cmd must not maintain a second manifest writer")
 
 # The defaults the manifest states have to be the runtime's own defaults, or the manifest is a claim rather than a fact.
-_read("${source_dir}/src/runtime/src/access_instance.cpp" runtime_defaults)
+_read("${source_dir}/src/runtime/src/hyaccessinstance.cpp" runtime_defaults)
 _require_text("${runtime_defaults}" "SecurityProfile securityProfile = SecurityProfile::Insecure"
               "the manifest states authentication off, so the runtime default must still be Insecure")
 _require_text("${runtime_defaults}" "bool remoteInputEnabled = false"
@@ -376,8 +376,8 @@ if(manifest_CPP STREQUAL "ON")
     # Packaging convenience is never a reason to publish an implementation header. These are the private headers whose
     # presence in a consume path would turn the SDK into an implementation dump.
     foreach(private IN ITEMS
-            "access_instance.hpp" "access_types.hpp" "listener_binding.hpp" "automatic_access_config.hpp"
-            "component_factories.hpp" "QmlRemoteAccess.h" "qpa_config.hpp" "generic_config.hpp")
+            "hyaccessinstance_p.h" "hyaccesstypes_p.h" "hylistenerbinding_p.h" "hyautomaticaccessconfig_p.h"
+            "hycomponentfactories_p.h" "QmlRemoteAccess.h" "qpa_config.hpp" "generic_config.hpp")
         _glob_under("${install_root}" "*/${private}" leaked)
         if(NOT leaked EQUAL 0)
             message(FATAL_ERROR "build-install-contract: the tree installs the private header ${private}")

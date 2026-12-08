@@ -1,6 +1,6 @@
 #include "QmlRemoteAccess.h"
 
-#include "access_instance.hpp"
+#include "hyaccessinstance_p.h"
 
 #include <QHostAddress>
 #include <QMetaObject>

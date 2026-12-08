@@ -6,7 +6,7 @@
 // frontend's own vocabulary onto the one frontend-neutral runtime configuration and decides nothing else: it never
 // resolves an interface, never chooses an address and never widens a bind.
 
-#include "automatic/automatic_access_config.hpp"
+#include "automatic/hyautomaticaccessconfig_p.h"
 
 #include <QString>
 
