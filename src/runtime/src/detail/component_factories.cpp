@@ -130,8 +130,11 @@ TransportComponent createDefaultTransport(const QHostAddress &listenAddress,
 #ifdef HYREMOTE_HAS_RFB_TRANSPORT
     TransportComponent result;
     result.transport = createRfbTransport(listenAddress, port, security);
-    if (!result.transport)
+    if (!result.transport) {
         result.error = QStringLiteral("failed to construct the built-in HyRemote RFB transport");
+    } else {
+        result.frameQueueObserverOwnsDemand = true;
+    }
     return result;
 #else
     TransportComponent result;

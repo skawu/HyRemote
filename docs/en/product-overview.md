@@ -152,9 +152,9 @@ Combined payloads are allowed only when the selected integration semantics make 
 
 Applications must not manually copy internal HyRemote libraries or plugins, and must not depend on source-tree or build-tree runtime paths.
 
-## 6. Current product line: V0.3.0.0 Product Preview
+## 6. Current product line: V0.3.5.1 maintenance release
 
-V0.3.0.0 is the current released version. Its goal is self-service adoption: a Qt developer can integrate HyRemote and obtain a working remote-access path. The version includes:
+The latest published release is V0.3.5.1 (source distribution). V0.3.5.2 is an activated but unreleased customer-maintenance train; V0.3.6.0 is native capture productization and V0.3.7.0 is the SDK development and diagnostics workbench; neither is released. The current product line continues the V0.3.0.0 productization baseline and includes later maintenance releases; it declares no additional Qt/platform qualification. It includes:
 
 - Windows x86_64 and Linux x86_64;
 - the Qt 6.8.3 reference SDK;
@@ -163,7 +163,7 @@ V0.3.0.0 is the current released version. Its goal is self-service adoption: a Q
 - the C++ API, QML API, Generic Plugin, and QPA as peer frontends;
 - HyRemoteTool, a companion client that connects to a remote HyRemote-enabled application by explicit IP and port and provides viewing, view-only or control input, FPS/throughput telemetry, and connection diagnostics.
 
-HyRemoteTool management-plane capabilities are outside V0.3.0.0. See [`../versioning.md`](../versioning.md) for version semantics and later product lines.
+HyRemoteTool management-plane capabilities are outside the current product line. See [`../versioning.md`](../versioning.md) for version semantics and later product lines.
 
 ## 7. Security model
 

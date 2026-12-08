@@ -725,7 +725,8 @@ std::unique_ptr<hyremote::Transport> startTransport(
     HyRemote::detail::RfbFrameDecorator frameDecorator = {},
     std::function<void(bool)> frameChangeObserver = {},
     std::function<void(bool, bool)> frameBackpressureObserver = {},
-    std::function<void()> frameFullRefreshObserver = {})
+    std::function<void()> frameFullRefreshObserver = {},
+    HyRemote::detail::RfbUpdateWrittenObserver frameUpdateWrittenObserver = {})
 {
     HyRemote::detail::RfbSecurityConfig security;
     security.cursorProvider = std::move(cursorProvider);
@@ -733,6 +734,7 @@ std::unique_ptr<hyremote::Transport> startTransport(
     security.frameChangeObserver = std::move(frameChangeObserver);
     security.frameBackpressureObserver = std::move(frameBackpressureObserver);
     security.frameFullRefreshObserver = std::move(frameFullRefreshObserver);
+    security.frameUpdateWrittenObserver = std::move(frameUpdateWrittenObserver);
     auto transport = HyRemote::detail::createRfbTransport(QHostAddress::LocalHost, port,
                                                           std::move(security));
     if (!transport)
@@ -977,10 +979,34 @@ void testProducerBackedIdleRawFrameRelease()
         return;
 
     Recorder recorder;
+    std::mutex observedStorageMutex;
+    std::weak_ptr<const hyremote::FrameStorage> observedStorage;
+    std::atomic<int> callbackSequence{0};
+    std::atomic<int> queuedSequence{0};
+    std::atomic<int> releasedSequence{0};
+    std::atomic<int> releaseCount{0};
+    std::atomic<bool> everyReleaseFollowedStorageDrop{true};
     HyRemote::detail::RfbSecurityConfig security;
     security.initialFramebufferWidth = 128;
     security.initialFramebufferHeight = 128;
     security.releaseIdleFrameBuffers = true;
+    security.frameQueuedObserver = [&](bool usableForServerInit) {
+        (void)usableForServerInit;
+        queuedSequence.store(callbackSequence.fetch_add(1, std::memory_order_acq_rel) + 1,
+                             std::memory_order_release);
+    };
+    security.idleFrameBuffersReleased = [&] {
+        bool expired = false;
+        {
+            std::lock_guard<std::mutex> lock(observedStorageMutex);
+            expired = observedStorage.expired();
+        }
+        if (!expired)
+            everyReleaseFollowedStorageDrop.store(false, std::memory_order_release);
+        releasedSequence.store(callbackSequence.fetch_add(1, std::memory_order_acq_rel) + 1,
+                               std::memory_order_release);
+        releaseCount.fetch_add(1, std::memory_order_acq_rel);
+    };
     auto transport = HyRemote::detail::createRfbTransport(QHostAddress::LocalHost, port, security);
     CHECK(transport != nullptr);
     if (!transport)
@@ -995,10 +1021,27 @@ void testProducerBackedIdleRawFrameRelease()
         return storage.expired();
     };
 
+    const auto setObservedStorage = [&](const std::weak_ptr<const hyremote::FrameStorage> &storage) {
+        std::lock_guard<std::mutex> lock(observedStorageMutex);
+        observedStorage = storage;
+    };
+    const auto waitForReleaseCount = [&](int expected) {
+        QElapsedTimer timer;
+        timer.start();
+        while (releaseCount.load(std::memory_order_acquire) < expected && timer.elapsed() < 2000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return releaseCount.load(std::memory_order_acquire) >= expected;
+    };
+
     auto bootstrap = makeFrame(128, 128, 0x203040U);
     const std::weak_ptr<const hyremote::FrameStorage> firstStorage = bootstrap.storage;
+    setObservedStorage(firstStorage);
     transport->enqueueFrame(std::move(bootstrap));
+    CHECK(waitForReleaseCount(1));
     CHECK(released(firstStorage)); // idle before a first Viewer needs no cached RGBA pixels
+    CHECK(everyReleaseFollowedStorageDrop.load(std::memory_order_acquire));
+    CHECK(queuedSequence.load(std::memory_order_acquire)
+          < releasedSequence.load(std::memory_order_acquire));
 
     for (int attempt = 0; attempt < 3; ++attempt) {
         QTcpSocket viewer;
@@ -1012,6 +1055,8 @@ void testProducerBackedIdleRawFrameRelease()
         CHECK(noFramebufferData(viewer, 75)); // no old raw pixels/invalid fallback
         auto fresh = makeFrame(128, 128, 0x203040U);
         const std::weak_ptr<const hyremote::FrameStorage> currentStorage = fresh.storage;
+        setObservedStorage(currentStorage);
+        const int releaseTarget = releaseCount.load(std::memory_order_acquire) + 1;
         transport->enqueueFrame(std::move(fresh)); // simulate Runtime's ClientConnected-triggered new grab
         TestFramebuffer frame;
         frame.resize(width, height);
@@ -1023,10 +1068,17 @@ void testProducerBackedIdleRawFrameRelease()
         CHECK(!currentStorage.expired());
         viewer.disconnectFromHost();
         CHECK(waitForDisconnected(viewer));
+        CHECK(waitForReleaseCount(releaseTarget));
         CHECK(released(currentStorage)); // no retained unmarked raw frame at zero viewers
+        CHECK(everyReleaseFollowedStorageDrop.load(std::memory_order_acquire));
+        CHECK(queuedSequence.load(std::memory_order_acquire)
+              < releasedSequence.load(std::memory_order_acquire));
     }
 
     transport->stop();
+    CHECK(everyReleaseFollowedStorageDrop.load(std::memory_order_acquire));
+    CHECK(queuedSequence.load(std::memory_order_acquire)
+          < releasedSequence.load(std::memory_order_acquire));
 }
 
 // #790: the Runtime releases any zero-Viewer input frame instead of painting
@@ -1929,12 +1981,15 @@ void testRawFallbackBulkPackingPreservesWireBytes()
         char blueShift;
         std::array<std::uint8_t, 4> wire;
         int bytes;
+        bool offersTrle;
     };
     const std::array<Case, 3> cases{{
-        {8, 6, 3, 3, 3, 4, 2, 0, {0x10, 0, 0, 0}, 1},
-        {16, 16, 31, 63, 31, 11, 5, 0, {0x02, 0x41, 0, 0}, 2},
+        // Unsupported TRLE format must still fall back to exact Raw bytes.
+        {8, 6, 3, 3, 3, 4, 2, 0, {0x10, 0, 0, 0}, 1, true},
+        {16, 16, 31, 63, 31, 11, 5, 0, {0x02, 0x41, 0, 0}, 2, false},
+        // LE BGRX without TRLE offer must use the direct Raw packing bytes.
         {32, 24, char(255), char(255), char(255), 16, 8, 0,
-         {0x10, 0x20, 0x40, 0x00}, 4},
+         {0x10, 0x20, 0x40, 0x00}, 4, false},
     }};
 
     for (const Case &spec : cases) {
@@ -1974,7 +2029,10 @@ void testRawFallbackBulkPackingPreservesWireBytes()
             CHECK(sendPixelFormat(socket, spec.bits, spec.depth,
                                   spec.redMax, spec.greenMax, spec.blueMax,
                                   spec.redShift, spec.greenShift, spec.blueShift));
-            CHECK(sendSetEncodings(socket, {0}));
+            CHECK(sendSetEncodings(
+                socket, spec.offersTrle
+                    ? std::vector<std::int32_t>{15, 0}
+                    : std::vector<std::int32_t>{0}));
             CHECK(sendUpdateRequest(socket, false, 0, 0, width, height));
             const QByteArray header = readExact(socket, 4);
             CHECK(header.size() == 4);
@@ -2000,6 +2058,95 @@ void testRawFallbackBulkPackingPreservesWireBytes()
                         CHECK(static_cast<std::uint8_t>(
                                   payload.at(pixel * spec.bytes + byte)) == spec.wire[byte]);
                     }
+                }
+            }
+        }
+        socket.disconnectFromHost();
+        waitForDisconnected(socket);
+        transport->stop();
+    }
+
+    // BGRX + Opaque/Premultiplied: exact Raw bytes are B,G,R,0. Use a
+    // non-zero rectangle origin and padded source stride so the row copy is
+    // exercised rather than the full-frame zero-offset path.
+    constexpr std::uint16_t frameWidth = 24;
+    constexpr std::uint16_t frameHeight = 12;
+    constexpr std::uint16_t originX = 3;
+    constexpr std::uint16_t originY = 2;
+    constexpr std::uint16_t requestWidth = 17;
+    constexpr std::uint16_t requestHeight = 9;
+    constexpr std::size_t paddedStride = frameWidth * 4U + 16U;
+    for (const auto alphaMode : {hyremote::AlphaMode::Opaque,
+                                 hyremote::AlphaMode::Premultiplied}) {
+        const quint16 port = freePort();
+        CHECK(port != 0);
+        if (!port)
+            return;
+        Recorder recorder;
+        auto frame = makeFrame(frameWidth, frameHeight, 0U);
+        auto storage = hyremote::CpuFrameStorage::createSinglePlane(
+            paddedStride, frameHeight);
+        CHECK(storage != nullptr);
+        if (!storage)
+            return;
+        auto *bytes = reinterpret_cast<std::uint8_t *>(storage->mutablePlane(0));
+        CHECK(bytes != nullptr);
+        if (!bytes)
+            return;
+        for (std::size_t row = 0; row < frameHeight; ++row) {
+            for (std::size_t col = 0; col < frameWidth; ++col) {
+                std::uint8_t *pixel = bytes + row * paddedStride + col * 4U;
+                pixel[0] = 128U;
+                pixel[1] = 64U;
+                pixel[2] = 32U;
+                pixel[3] = 128U;
+            }
+        }
+        frame.storage = std::move(storage);
+        frame.geometry.alphaMode = alphaMode;
+        auto transport = startTransport(port, recorder, std::move(frame));
+        CHECK(transport != nullptr);
+        if (!transport)
+            return;
+
+        QTcpSocket socket;
+        std::uint16_t width = 0, height = 0;
+        const bool connected = connectRawRfb(socket, port, false, &width, &height);
+        CHECK(connected);
+        if (connected) {
+            CHECK(width == frameWidth && height == frameHeight);
+            CHECK(sendPixelFormat(socket, 32, 24, char(255), char(255),
+                                  char(255), 16, 8, 0));
+            CHECK(sendSetEncodings(socket, {0}));
+            CHECK(sendUpdateRequest(socket, false, originX, originY,
+                                    requestWidth, requestHeight));
+            const QByteArray header = readExact(socket, 4);
+            CHECK(header.size() == 4);
+            if (header.size() == 4) {
+                CHECK(static_cast<std::uint8_t>(header.at(0)) == 0U);
+                CHECK(readU16(header, 2) == 1U);
+            }
+            const QByteArray rect = readExact(socket, 12);
+            CHECK(rect.size() == 12);
+            if (rect.size() == 12) {
+                CHECK(readU16(rect, 0) == originX
+                      && readU16(rect, 2) == originY);
+                CHECK(readU16(rect, 4) == requestWidth
+                      && readU16(rect, 6) == requestHeight);
+                CHECK(readS32(rect, 8) == 0);
+            }
+            const qsizetype payloadSize =
+                static_cast<qsizetype>(requestWidth) * requestHeight * 4;
+            const QByteArray payload = readExact(socket, payloadSize);
+            CHECK(payload.size() == payloadSize);
+            if (payload.size() == payloadSize) {
+                const std::array<std::uint8_t, 4> expected{
+                    0x20, 0x40, 0x80, 0x00};
+                for (qsizetype pixel = 0; pixel < static_cast<qsizetype>(
+                         requestWidth) * requestHeight; ++pixel) {
+                    for (int byte = 0; byte < 4; ++byte)
+                        CHECK(static_cast<std::uint8_t>(
+                                  payload.at(pixel * 4 + byte)) == expected[byte]);
                 }
             }
         }
@@ -2036,27 +2183,34 @@ void testHighEntropyTrleRawTileBytesAndAlpha()
         }
         frame.storage = std::move(storage);
         frame.geometry.alphaMode = mode;
-        for (const std::uint32_t left : {0U, 16U}) {
-            const std::uint32_t tileWidth = left == 0U ? 16U : 4U;
-            QByteArray actual;
-            CHECK(HyRemote::detail::appendNativeTrlePayload(
-                actual, frame, left, 0U, tileWidth, 16U));
-            CHECK(actual.size() == static_cast<qsizetype>(1U + tileWidth * 16U * 3U));
-            if (actual.isEmpty())
-                continue;
-            CHECK(static_cast<std::uint8_t>(actual.at(0)) == 0U);
-            for (std::uint32_t row = 0; row < 16U; ++row) {
-                for (std::uint32_t col = 0; col < tileWidth; ++col) {
-                    const auto *rgba =
-                        base + static_cast<std::size_t>(row) * stride
-                             + static_cast<std::size_t>(left + col) * 4U;
-                    const auto offset = static_cast<qsizetype>(
-                        1U + (row * tileWidth + col) * 3U);
-                    for (std::uint32_t channel = 0; channel < 3U; ++channel) {
-                        const auto wanted = HyRemote::detail::rfbOpaqueChannel(
-                            rgba[channel], rgba[3], mode);
-                        CHECK(static_cast<std::uint8_t>(actual.at(
-                                  offset + static_cast<qsizetype>(channel))) == wanted);
+        for (const auto order : {HyRemote::detail::RfbCpixelOrder::Rgb,
+                                 HyRemote::detail::RfbCpixelOrder::Bgr}) {
+            for (const std::uint32_t left : {0U, 16U}) {
+                const std::uint32_t tileWidth = left == 0U ? 16U : 4U;
+                QByteArray actual;
+                CHECK(HyRemote::detail::appendNativeTrlePayload(
+                    actual, frame, left, 0U, tileWidth, 16U, order));
+                CHECK(actual.size() == static_cast<qsizetype>(1U + tileWidth * 16U * 3U));
+                if (actual.isEmpty())
+                    continue;
+                CHECK(static_cast<std::uint8_t>(actual.at(0)) == 0U);
+                for (std::uint32_t row = 0; row < 16U; ++row) {
+                    for (std::uint32_t col = 0; col < tileWidth; ++col) {
+                        const auto *rgba =
+                            base + static_cast<std::size_t>(row) * stride
+                                 + static_cast<std::size_t>(left + col) * 4U;
+                        const auto offset = static_cast<qsizetype>(
+                            1U + (row * tileWidth + col) * 3U);
+                        for (std::uint32_t channel = 0; channel < 3U; ++channel) {
+                            const std::uint32_t sourceChannel =
+                                order == HyRemote::detail::RfbCpixelOrder::Bgr
+                                    ? 2U - channel
+                                    : channel;
+                            const auto wanted = HyRemote::detail::rfbOpaqueChannel(
+                                rgba[sourceChannel], rgba[3], mode);
+                            CHECK(static_cast<std::uint8_t>(actual.at(
+                                      offset + static_cast<qsizetype>(channel))) == wanted);
+                        }
                     }
                 }
             }
@@ -2187,6 +2341,92 @@ void testTrlePreferredOverRawOrder()
     socket.disconnectFromHost();
     waitForDisconnected(socket);
     transport->stop();
+
+    // BGRX must use the same strict TRLE eligibility but emit B,G,R CPIXEL in
+    // all three tile modes. The test decoder only understands RGB, so this
+    // block reads the raw wire bytes instead of adding a second decoder.
+    const quint16 bgrxPort = freePort();
+    CHECK(bgrxPort != 0);
+    if (!bgrxPort)
+        return;
+    Recorder bgrxRecorder;
+    auto bgrxFrame = makeFrame(48, 16, 0U);
+    auto bgrxStorage = hyremote::CpuFrameStorage::createSinglePlane(48U * 4U, 16);
+    CHECK(bgrxStorage != nullptr);
+    if (!bgrxStorage)
+        return;
+    auto *bgrxBytes = reinterpret_cast<std::uint8_t *>(bgrxStorage->mutablePlane(0));
+    CHECK(bgrxBytes != nullptr);
+    if (!bgrxBytes)
+        return;
+    for (std::size_t row = 0; row < 16; ++row) {
+        for (std::size_t col = 0; col < 48; ++col) {
+            std::uint8_t *pixel = bgrxBytes + row * 48U * 4U + col * 4U;
+            if (col < 16U) {
+                pixel[0] = 128U; pixel[1] = 64U; pixel[2] = 32U;
+            } else if (col < 32U) {
+                const bool second = (row + col) % 2U != 0;
+                pixel[0] = second ? 64U : 128U;
+                pixel[1] = second ? 32U : 64U;
+                pixel[2] = second ? 16U : 32U;
+            } else {
+                pixel[0] = static_cast<std::uint8_t>(row * 16U + col - 32U);
+                pixel[1] = 64U;
+                pixel[2] = 32U;
+            }
+            pixel[3] = 255U;
+        }
+    }
+    bgrxFrame.storage = std::move(bgrxStorage);
+    bgrxFrame.geometry.alphaMode = hyremote::AlphaMode::Opaque;
+    auto bgrxTransport = startTransport(bgrxPort, bgrxRecorder,
+                                        std::move(bgrxFrame));
+    CHECK(bgrxTransport != nullptr);
+    if (!bgrxTransport)
+        return;
+    QTcpSocket bgrxSocket;
+    std::uint16_t bgrxWidth = 0, bgrxHeight = 0;
+    CHECK(connectRawRfb(bgrxSocket, bgrxPort, false, &bgrxWidth, &bgrxHeight));
+    CHECK(sendPixelFormat(bgrxSocket, 32, 24, char(255), char(255),
+                          char(255), 16, 8, 0));
+    CHECK(sendSetEncodings(bgrxSocket, {15, 0}));
+    CHECK(sendUpdateRequest(bgrxSocket, false, 0, 0, bgrxWidth, bgrxHeight));
+    const QByteArray bgrxHeader = readExact(bgrxSocket, 4);
+    CHECK(bgrxHeader.size() == 4
+          && static_cast<std::uint8_t>(bgrxHeader.at(0)) == 0U
+          && readU16(bgrxHeader, 2) == 1U);
+    const QByteArray bgrxRect = readExact(bgrxSocket, 12);
+    CHECK(bgrxRect.size() == 12
+          && readU16(bgrxRect, 4) == bgrxWidth
+          && readU16(bgrxRect, 6) == bgrxHeight
+          && readS32(bgrxRect, 8) == 15);
+
+    std::vector<std::uint8_t> bgrxExpected;
+    bgrxExpected.insert(bgrxExpected.end(), {1, 0x20, 0x40, 0x80});
+    bgrxExpected.insert(bgrxExpected.end(),
+                        {2, 0x20, 0x40, 0x80, 0x10, 0x20, 0x40});
+    for (std::size_t row = 0; row < 16; ++row) {
+        const std::uint8_t bits = row % 2U == 0U ? 0x55U : 0xAAU;
+        bgrxExpected.push_back(bits);
+        bgrxExpected.push_back(bits);
+    }
+    bgrxExpected.push_back(0);
+    for (std::size_t index = 0; index < 256; ++index) {
+        bgrxExpected.push_back(0x20);
+        bgrxExpected.push_back(0x40);
+        bgrxExpected.push_back(static_cast<std::uint8_t>(index));
+    }
+    const QByteArray bgrxPayload = readExact(
+        bgrxSocket, static_cast<qsizetype>(bgrxExpected.size()));
+    CHECK(bgrxPayload.size() == static_cast<qsizetype>(bgrxExpected.size()));
+    if (bgrxPayload.size() == static_cast<qsizetype>(bgrxExpected.size())) {
+        for (std::size_t index = 0; index < bgrxExpected.size(); ++index)
+            CHECK(static_cast<std::uint8_t>(bgrxPayload.at(index))
+                  == bgrxExpected[index]);
+    }
+    bgrxSocket.disconnectFromHost();
+    waitForDisconnected(bgrxSocket);
+    bgrxTransport->stop();
 }
 
 void testCursorPseudoEncoding()
@@ -4538,6 +4778,339 @@ hyremote::RemoteFrame makeTexturedPageFrame(std::uint32_t width,
     return frame;
 }
 
+void testOverlappingDamageUnionCoverage()
+{
+    using HyRemote::detail::RfbDamageRegion;
+    using HyRemote::detail::coalesceRfbDamageForPaint;
+    using HyRemote::detail::rfbDamageCoversPercent;
+
+    // The rectangle sum reaches exactly 25%, but overlap leaves the actual
+    // viewer-visible union below 25%; this must not trigger large-damage settle.
+    RfbDamageRegion overlapping;
+    overlapping.add({0, 0, 64, 32});
+    overlapping.add({40, 0, 64, 32});
+    CHECK(overlapping.size() == 2U);
+    constexpr std::uint64_t frameArea = 128U * 128U;
+    constexpr std::uint64_t summedArea = 2U * 64U * 32U;
+    CHECK(summedArea * 100U >= frameArea * 25U);
+    CHECK(!rfbDamageCoversPercent(overlapping, frameArea, 25U));
+    CHECK(rfbDamageCoversPercent(overlapping, frameArea, 20U));
+    CHECK(coalesceRfbDamageForPaint(overlapping, 128U, 128U).size() == 2U);
+
+    // A true overlapping large region still crosses the threshold.
+    RfbDamageRegion large;
+    large.add({0, 0, 64, 64});
+    large.add({32, 0, 64, 64});
+    CHECK(rfbDamageCoversPercent(large, frameArea, 25U));
+    CHECK(coalesceRfbDamageForPaint(large, 128U, 128U).size() == 1U);
+
+    // Disjoint regions retain the inexpensive exact sum path.
+    RfbDamageRegion disjoint;
+    disjoint.add({0, 0, 64, 32});
+    disjoint.add({0, 64, 64, 32});
+    CHECK(disjoint.size() == 2U);
+    CHECK(rfbDamageCoversPercent(disjoint, frameArea, 25U));
+}
+
+void testLargeDamageSettleWindow()
+{
+    constexpr std::uint16_t width = 128;
+    constexpr std::uint16_t height = 128;
+    const QByteArray settleEnv = "HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS";
+    const QByteArray previousSettle = qgetenv(settleEnv.constData());
+    const bool hadSettle = qEnvironmentVariableIsSet(settleEnv.constData());
+    struct RestoreSettleEnv {
+        QByteArray name;
+        QByteArray previous;
+        bool had;
+        ~RestoreSettleEnv()
+        {
+            if (had)
+                qputenv(name.constData(), previous);
+            else
+                qunsetenv(name.constData());
+        }
+    } restoreSettle{settleEnv, previousSettle, hadSettle};
+    qputenv(settleEnv.constData(), "40");
+
+    const quint16 port = freePort();
+    CHECK(port != 0);
+    if (port == 0)
+        return;
+
+    Recorder recorder;
+    auto transport = startTransport(port, recorder, makeFrame(width, height, 0x101010U));
+    CHECK(transport != nullptr);
+    if (!transport)
+        return;
+
+    QTcpSocket viewer;
+    std::uint16_t actualWidth = 0;
+    std::uint16_t actualHeight = 0;
+    const bool connected = connectRawRfb(viewer, port, false, &actualWidth, &actualHeight);
+    CHECK(connected);
+    if (!connected) {
+        transport->stop();
+        return;
+    }
+    CHECK(actualWidth == width && actualHeight == height);
+    CHECK(sendSetEncodings(viewer, {-313, 0}));
+    CHECK(readExact(viewer, 1) == QByteArray(1, char(150)));
+
+    TestFramebuffer frame;
+    frame.resize(width, height);
+    std::vector<UpdateRect> rectangles;
+    CHECK(sendUpdateRequest(viewer, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(viewer, frame, rectangles));
+    CHECK(sendContinuousUpdates(viewer, true, 0, 0, width, height));
+
+    std::atomic<bool> producerDone{false};
+    std::thread producer([&] {
+        for (int index = 0; index < 8; ++index) {
+            transport->enqueueFrame(makeFrame(
+                width, height,
+                static_cast<std::uint32_t>(0x200000U + index * 0x010101U)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        producerDone = true;
+    });
+
+    int fbuCount = 0;
+    QElapsedTimer deadline;
+    deadline.start();
+    while ((!producerDone || viewer.bytesAvailable() > 0) && deadline.elapsed() < 3000) {
+        if (viewer.bytesAvailable() == 0
+            && !viewer.waitForReadyRead(producerDone ? 50 : 1000))
+            continue;
+        if (!readFramebufferUpdate(viewer, frame, rectangles))
+            break;
+        ++fbuCount;
+        if (fbuCount > 16)
+            break;
+    }
+    producer.join();
+    transport->stop();
+
+    CHECK(fbuCount >= 1);
+    // Eight full-frame changes arrive within ~40 ms. The bounded large-damage
+    // settle window must collapse at least one pair; an unthrottled path sends
+    // one FBU per frame.
+    CHECK(fbuCount < 8);
+}
+
+void testLargeDamageSettleDeadlineIsPerViewer()
+{
+    constexpr std::uint16_t width = 128;
+    constexpr std::uint16_t height = 128;
+    const QByteArray settleEnv = "HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS";
+    const QByteArray previousSettle = qgetenv(settleEnv.constData());
+    const bool hadSettle = qEnvironmentVariableIsSet(settleEnv.constData());
+    struct RestoreSettleEnv {
+        QByteArray name;
+        QByteArray previous;
+        bool had;
+        ~RestoreSettleEnv()
+        {
+            if (had)
+                qputenv(name.constData(), previous);
+            else
+                qunsetenv(name.constData());
+        }
+    } restoreSettle{settleEnv, previousSettle, hadSettle};
+    qputenv(settleEnv.constData(), "200");
+    // The synthetic continuous request must hold at the actual send boundary;
+    // explicit requests and expired deadlines stay immediate.
+    CHECK(HyRemote::detail::runRfbSettleBoundaryRegression());
+
+    const quint16 port = freePort();
+    CHECK(port != 0);
+    if (port == 0)
+        return;
+
+    Recorder recorder;
+    std::atomic<int> changedFrames{0};
+    struct WriteRecord {
+        std::uint64_t viewer = 0;
+        std::uint64_t seq = 0;
+        std::uint64_t frame = 0;
+        std::chrono::steady_clock::time_point at{};
+    };
+    std::mutex writeMutex;
+    std::vector<WriteRecord> writes;
+    auto transport = startTransport(
+        port, recorder, makeFrame(width, height, 0x101010U), {}, {},
+        [&](bool changed) {
+            if (changed)
+                ++changedFrames;
+        },
+        {}, {},
+        [&](std::uint64_t viewer, std::uint64_t frame, std::uint64_t seq,
+            std::chrono::steady_clock::time_point at) {
+            std::lock_guard<std::mutex> lock(writeMutex);
+            writes.push_back(WriteRecord{viewer, seq, frame, at});
+        });
+    CHECK(transport != nullptr);
+    if (!transport)
+        return;
+
+    QTcpSocket earlyViewer;
+    std::uint16_t actualWidth = 0;
+    std::uint16_t actualHeight = 0;
+    const bool earlyConnected = connectRawRfb(
+        earlyViewer, port, false, &actualWidth, &actualHeight);
+    CHECK(earlyConnected && actualWidth == width && actualHeight == height);
+    if (!earlyConnected) {
+        transport->stop();
+        return;
+    }
+    CHECK(sendSetEncodings(earlyViewer, {-312, -313, 0}));
+    CHECK(readFence(earlyViewer) == makeFence(0U));
+    CHECK(readExact(earlyViewer, 1) == QByteArray(1, char(150)));
+    TestFramebuffer earlyFrame;
+    earlyFrame.resize(width, height);
+    std::vector<UpdateRect> earlyRects;
+    CHECK(sendUpdateRequest(earlyViewer, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(earlyViewer, earlyFrame, earlyRects));
+    CHECK(sendContinuousUpdates(earlyViewer, true, 0, 0, width, height));
+    // Same-socket Fence confirms Enable was parsed before cross-thread damage.
+    const QByteArray earlyBarrier("early-enable");
+    const bool earlyEnabled = writeAll(earlyViewer, makeFence(0x80000000U, earlyBarrier))
+        && readFence(earlyViewer) == makeFence(0U, earlyBarrier);
+    CHECK(earlyEnabled);
+    if (!earlyEnabled) {
+        transport->stop();
+        return;
+    }
+
+    const auto waitForChanged = [&](int expected) {
+        QElapsedTimer timer;
+        timer.start();
+        while (changedFrames.load() < expected && timer.elapsed() < 1000)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return changedFrames.load() >= expected;
+    };
+
+    const int beforeEarlyDamage = changedFrames.load();
+    auto earlyDamage = makeFrame(width, height, 0x202020U);
+    earlyDamage.id = 2;
+    transport->enqueueFrame(std::move(earlyDamage));
+    CHECK(waitForChanged(beforeEarlyDamage + 1));
+    // Let the first Viewer arm the shared timer before the second Viewer joins.
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+
+    QTcpSocket lateViewer;
+    const bool lateConnected = connectRawRfb(
+        lateViewer, port, false, &actualWidth, &actualHeight);
+    CHECK(lateConnected && actualWidth == width && actualHeight == height);
+    if (!lateConnected) {
+        earlyViewer.disconnectFromHost();
+        waitForDisconnected(earlyViewer);
+        transport->stop();
+        return;
+    }
+    CHECK(sendSetEncodings(lateViewer, {-312, -313, 0}));
+    CHECK(readFence(lateViewer) == makeFence(0U));
+    CHECK(readExact(lateViewer, 1) == QByteArray(1, char(150)));
+    TestFramebuffer lateFrame;
+    lateFrame.resize(width, height);
+    std::vector<UpdateRect> lateRects;
+    CHECK(sendUpdateRequest(lateViewer, false, 0, 0, width, height));
+    CHECK(readFramebufferUpdate(lateViewer, lateFrame, lateRects));
+    CHECK(lateFrame.get(0, 0) == 0x202020U);
+    CHECK(sendContinuousUpdates(lateViewer, true, 0, 0, width, height));
+    // Same-socket Fence confirms Enable was parsed before cross-thread damage.
+    const QByteArray lateBarrier("late-enable");
+    const bool lateEnabled = writeAll(lateViewer, makeFence(0x80000000U, lateBarrier))
+        && readFence(lateViewer) == makeFence(0U, lateBarrier);
+    CHECK(lateEnabled);
+    if (!lateEnabled) {
+        transport->stop();
+        return;
+    }
+
+    // Measure the real server write identities: a client-side baseline after
+    // parsing the first FBU is a different clock origin and can be 15ms late.
+    std::uint64_t lateBaselineSeq = 0;
+    std::chrono::steady_clock::time_point lateBaselineWrite{};
+    {
+        std::lock_guard<std::mutex> lock(writeMutex);
+        for (const WriteRecord &record : writes) {
+            if (record.viewer == 2 && record.frame == 2 && record.seq > lateBaselineSeq) {
+                lateBaselineSeq = record.seq;
+                lateBaselineWrite = record.at;
+            }
+        }
+    }
+    CHECK(lateBaselineSeq != 0);
+    if (lateBaselineSeq == 0) {
+        lateViewer.disconnectFromHost();
+        waitForDisconnected(lateViewer);
+        earlyViewer.disconnectFromHost();
+        waitForDisconnected(earlyViewer);
+        transport->stop();
+        return;
+    }
+
+    // The late Viewer has a newer lastUpdateSentAt than the early Viewer's
+    // already-active timer. Its own 200ms settle deadline must still be honored.
+    const int beforeLateDamage = changedFrames.load();
+    auto lateDamage = makeFrame(width, height, 0x303030U);
+    lateDamage.id = 3;
+    transport->enqueueFrame(std::move(lateDamage));
+    CHECK(waitForChanged(beforeLateDamage + 1));
+
+    // Replacing Enable clears the old deferral state. It must not bypass
+    // the recent large write's deadline when the same region remains pending.
+    CHECK(sendContinuousUpdates(lateViewer, true, 0, 0, width, height));
+    const QByteArray replacementBarrier("replace-enable");
+    CHECK(writeAll(lateViewer, makeFence(0x80000000U, replacementBarrier)));
+    CHECK(readFence(lateViewer) == makeFence(0U, replacementBarrier));
+
+    QElapsedTimer arrivalWait;
+    arrivalWait.start();
+    std::chrono::steady_clock::time_point lateSettledWrite{};
+    bool lateUpdateReady = false;
+    while (arrivalWait.elapsed() < 600) {
+        {
+            std::lock_guard<std::mutex> lock(writeMutex);
+            for (const WriteRecord &record : writes) {
+                if (record.viewer == 2 && record.seq > lateBaselineSeq) {
+                    CHECK(record.frame == 3);
+                    lateSettledWrite = record.at;
+                    break;
+                }
+            }
+        }
+        if (!lateSettledWrite.time_since_epoch().count())
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (lateViewer.bytesAvailable() > 0)
+            lateUpdateReady = true;
+        if (lateUpdateReady && lateSettledWrite.time_since_epoch().count())
+            break;
+        lateViewer.waitForReadyRead(5);
+    }
+    const auto serverWriteGapMs =
+        lateSettledWrite.time_since_epoch().count() == 0
+            ? -1
+            : std::chrono::duration_cast<std::chrono::milliseconds>(
+                  lateSettledWrite - lateBaselineWrite).count();
+    CHECK(lateUpdateReady);
+    if (serverWriteGapMs < 185 || serverWriteGapMs >= 500)
+        std::cerr << "per-viewer settle write gap ms=" << serverWriteGapMs << '\n';
+    CHECK(serverWriteGapMs >= 185);
+    CHECK(serverWriteGapMs < 500);
+    if (lateUpdateReady) {
+        CHECK(readFramebufferUpdate(lateViewer, lateFrame, lateRects));
+        CHECK(lateFrame.get(0, 0) == 0x303030U);
+    }
+
+    lateViewer.disconnectFromHost();
+    waitForDisconnected(lateViewer);
+    earlyViewer.disconnectFromHost();
+    waitForDisconnected(earlyViewer);
+    transport->stop();
+}
+
 void testFullPageTransitionSingleWireRectangle()
 {
     constexpr std::uint16_t width = 512;
@@ -4561,8 +5134,9 @@ void testFullPageTransitionSingleWireRectangle()
             transport->stop();
             continue;
         }
-        CHECK(sendSetEncodings(viewer, trle ? std::vector<std::int32_t>{15, 0}
-                                           : std::vector<std::int32_t>{0}));
+        CHECK(sendSetEncodings(viewer, trle ? std::vector<std::int32_t>{-312, 15, 0}
+                                           : std::vector<std::int32_t>{-312, 0}));
+        CHECK(readFence(viewer) == makeFence(0U));
         CHECK(sendUpdateRequest(viewer, false, 0, 0, width, height));
         TestFramebuffer received;
         received.resize(width, height);
@@ -4573,6 +5147,12 @@ void testFullPageTransitionSingleWireRectangle()
         // A complete changed page should reach the wire as ONE coherent RFB
         // FramebufferUpdate with ONE full-frame rectangle, not 64px row bands.
         CHECK(sendUpdateRequest(viewer, true, 0, 0, width, height));
+        const QByteArray requestBarrier("page-request");
+        CHECK(writeAll(viewer, makeFence(0x80000000U, requestBarrier)));
+        CHECK(readFence(viewer) == makeFence(0U, requestBarrier));
+        // The initial unchanged picture must not satisfy the incremental
+        // request. Preserve the failure instead of skipping a duplicate FBU.
+        CHECK(noFramebufferData(viewer, 25));
         transport->enqueueFrame(makeFrame(width, height, newPageColor));
         const bool gotPage = readFramebufferUpdate(viewer, received, rects);
         CHECK(gotPage);
@@ -4582,6 +5162,14 @@ void testFullPageTransitionSingleWireRectangle()
                 CHECK(rects.front().x == 0 && rects.front().y == 0);
                 CHECK(rects.front().width == width && rects.front().height == height);
                 CHECK(rects.front().encoding == (trle ? 15 : 0));
+            }
+            if (received.get(0, 0) != newPageColor
+                || received.get(width / 2, height / 2) != newPageColor
+                || received.get(width - 1, height - 1) != newPageColor) {
+                std::cerr << "page transition encoding=" << (trle ? "TRLE" : "Raw")
+                          << " first=" << received.get(0, 0)
+                          << " center=" << received.get(width / 2, height / 2)
+                          << " last=" << received.get(width - 1, height - 1) << '\n';
             }
             CHECK(received.get(0, 0) == newPageColor);
             CHECK(received.get(width / 2, height / 2) == newPageColor);
@@ -5219,6 +5807,9 @@ int main(int argc, char **argv)
     testChangedTileAreaThresholdAndClippedEdges();
     testDisjointSparseOverflowDoesNotInflateFullPage();
     testFullPageTransitionSingleWireRectangle();
+    testOverlappingDamageUnionCoverage();
+    testLargeDamageSettleWindow();
+    testLargeDamageSettleDeadlineIsPerViewer();
     testStaticViewerCaptureDemandFeedback();
     testRfbFeedbackUsesActualServedPixels();
     testRequestPausedViewerDoesNotStallContinuousPeer();

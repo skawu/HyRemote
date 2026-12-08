@@ -2,7 +2,7 @@
 
 > Language / 语言: **English** | [中文](../security-model.md)
 
-Status: security model for the latest **published V0.3.4.0** line ([release notes](../releases/v0.3.4.0.md)). This document describes implemented security boundaries and requirements for subsequent work; V0.3.5.0 development features are not yet a published release.
+Status: security model for the latest **published V0.3.5.1** line (source distribution, [release notes](../releases/v0.3.5.1.md)). The V0.3.5.2 customer-maintenance train is active but unreleased. This document describes implemented security boundaries and requirements for subsequent work.
 
 HyRemote is remote-access infrastructure. A working viewer connection does not make a deployment secure. See [`security.md`](security.md) for the concise user-facing deployment rules.
 

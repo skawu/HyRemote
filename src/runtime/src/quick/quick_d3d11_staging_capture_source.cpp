@@ -6,6 +6,9 @@
 #include "quick/quick_d3d11_staging_capture_source.hpp"
 #include "quick/quick_readback_timing.hpp"
 #include "quick/quick_readback_batch.hpp"
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+#  include "quick/quick_target.hpp"
+#endif
 
 #include <QCoreApplication>
 #include <QMetaObject>
@@ -51,7 +54,6 @@ namespace HyRemote::detail {
 namespace {
 using Microsoft::WRL::ComPtr;
 constexpr int kNormalOpportunityMs = QuickReadbackTiming::normalFrameOpportunityMs;
-constexpr int kMaxExtraRenders = QuickReadbackTiming::maxExtraRenders;
 constexpr int kRequestDeadlineMs = 750;
 std::atomic<unsigned> g_d3dStopPostRejectBudget{0};
 std::atomic<unsigned> g_d3dStopPostsFailed{0};
@@ -89,9 +91,12 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         QObject *dispatcher = nullptr;
         QThreadPool workers;
         std::uint64_t generation = 0;
+        std::uint64_t surfaceEpoch = 0;
         bool active = false;
         bool stopComplete = true;
         bool stopInProgress = false;
+        bool foreignStopInFlight = false;
+        QObject *stopDispatcher = nullptr;
         bool connected = false;
         bool guiKickPosted = false;
         bool fallbackTimerArmed = false;
@@ -108,6 +113,7 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         QMetaObject::Connection passConnection;
         QMetaObject::Connection renderConnection;
         QMetaObject::Connection invalidationConnection;
+        QMetaObject::Connection frameEndConnection;
         // Qt shutdown and target deletion must quiesce before a later
         // ~CaptureSource can no longer queue to the stopped GUI loop.
         QMetaObject::Connection targetDestroyedConnection;
@@ -124,6 +130,10 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
         ComPtr<ID3D11Texture2D> reusableStaging;
         ComPtr<ID3D11Device> reusableDevice;
         D3D11_TEXTURE2D_DESC reusableDesc{};
+        // CPU destination for Map's full-frame copy. Reused only when no
+        // published FrameStorage still owns the previous bytes; released on
+        // the zero-viewer idle edge together with the staging slot.
+        ReadbackBufferSlot cpuReadback;
         hyremote::TimePoint capturedPts{};
         hyremote::TimePoint submittedPts{};
         int pixelWidth = 0, pixelHeight = 0;
@@ -166,6 +176,10 @@ class D3d11StagingCaptureSource final : public hyremote::CaptureSource
     };
 
 public:
+    // Which lifecycle edge reached the GUI teardown. Only the target's own
+    // destruction is exempt from the render-loop barrier.
+    enum class StopOrigin : unsigned char { Gui, Foreign, TargetDestroyed };
+
     explicit D3d11StagingCaptureSource(QQuickWindow *window)
         : m_state(std::make_shared<State>())
     {
@@ -195,8 +209,12 @@ public:
         auto eventHandler = std::make_shared<const hyremote::CaptureEventHandler>(
             std::move(event));
         std::lock_guard<std::mutex> lock(s->mutex);
-        if (s->active || !s->target || s->target->thread() != app->thread())
+        if (!s->stopComplete || s->foreignStopInFlight || s->active || !s->target || s->target->thread() != app->thread())
             return false;
+        s->stopDispatcher = QObject::staticMetaObject.newInstance();
+        if (!s->stopDispatcher)
+            return false;
+        s->stopDispatcher->setParent(app);
         s->stopComplete = false;
         s->dispatcher = new QObject;
         s->workers.setMaxThreadCount(1);
@@ -216,7 +234,7 @@ public:
         // by stopOnGuiThread() before releasing COM staging resources.
         s->targetDestroyedConnection = QObject::connect(
             s->target.data(), &QObject::destroyed, s->target.data(),
-            [s] { stopOnGuiThread(s); }, Qt::DirectConnection);
+            [s] { stopOnGuiThread(s, StopOrigin::TargetDestroyed); }, Qt::DirectConnection);
         s->appQuitConnection = QObject::connect(
             app, &QCoreApplication::aboutToQuit, app,
             [s] { stopOnGuiThread(s); }, Qt::DirectConnection);
@@ -226,76 +244,71 @@ public:
     void stop() noexcept override
     {
         auto s = m_state;
-        bool onGuiThread = false;
-        {
-            std::unique_lock<std::mutex> lock(s->mutex);
-            if (s->stopComplete)
-                return;
-            if (s->stopInProgress) {
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
-            }
-            auto *app = QCoreApplication::instance();
-            if (!app)
-                return; // Qt must outlive an active native CaptureSource
-            onGuiThread = QThread::currentThread() == app->thread();
-        }
-        if (onGuiThread) {
+        auto *app = QCoreApplication::instance();
+        if (app && QThread::currentThread() == app->thread()) {
             stopOnGuiThread(s);
             return;
         }
 
         for (;;) {
-            std::unique_lock<std::mutex> lock(s->mutex);
-            if (s->stopComplete)
-                return;
-            if (s->stopInProgress) {
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
-            }
-            // Hold State::mutex from reading the Qt receiver to the END of
-            // the QUEUED invoke. aboutToQuit() must first acquire this same
-            // lock inside stopOnGuiThread(); thus it cannot complete teardown
-            // and destroy QCoreApplication between our check and Qt post.
-            // Do not cache the QObject* across retry sleeps. Qt::QueuedConnection
-            // posts asynchronously, so the GUI lambda cannot reenter this
-            // mutex while invokeMethod itself is running.
-            auto *app = QCoreApplication::instance();
-            if (!app)
-                return; // abnormal owner-first destruction cannot use Qt
-
-            bool posted = false;
-            if (!consumeNativeStopPostTestRejection(g_d3dStopPostRejectBudget)) {
-                try {
-                    posted = QMetaObject::invokeMethod(
-                        app, [s] { stopOnGuiThread(s); },
-                        Qt::QueuedConnection);
-                } catch (...) {
-                    // The Qt post allocation can fail; stop() is noexcept.
-                    // Retry after a bounded backoff, not a terminal wait.
+            bool admitted = false;
+            {
+                // A short-lived sender on the calling thread supplies a Qt
+                // blocking signal. Unlike a raw blocking invoke on a pointer,
+                // Qt serializes posting against receiver disconnection/deletion.
+                QObject request;
+                std::unique_lock<std::mutex> lock(s->mutex);
+                if (s->foreignStopInFlight || s->stopInProgress) {
+                    s->drained.wait(lock, [&] {
+                        return s->stopComplete && !s->foreignStopInFlight;
+                    });
+                    return;
                 }
-            }
-            if (posted)
+                if (s->stopComplete)
+                    return;
+                if (!s->stopDispatcher)
+                    return; // Qt must outlive the active source
+
+                if (!consumeNativeStopPostTestRejection(g_d3dStopPostRejectBudget)) {
+                    try {
+                        admitted = bool(QObject::connect(
+                            &request, &QObject::destroyed, s->stopDispatcher,
+                            [s] { stopOnGuiThread(s, StopOrigin::Foreign); },
+                            Qt::BlockingQueuedConnection));
+                    } catch (...) {
+                        // Connection allocation failed; retry while the run is live.
+                    }
+                }
+                if (!admitted) {
+                    ++g_d3dStopPostsFailed;
+                    s->drained.wait_for(lock, std::chrono::milliseconds(20),
+                                        [&] { return s->stopComplete; });
+                    continue;
+                }
+                s->foreignStopInFlight = true;
                 ++g_d3dStopPostsAccepted;
-            else
-                ++g_d3dStopPostsFailed;
-            if (posted) {
-                // An accepted GUI post (or Qt's direct lifecycle hook)
-                // owns the actual worker/GPU quiescence. Do not return before
-                // the source's terminal stop state has been published.
-                s->drained.wait(lock, [&] { return s->stopComplete; });
-                return;
+                lock.unlock();
+                // request's destructor emits destroyed() after the state lock
+                // is released. Qt waits for the metacall event to be destroyed,
+                // or cancels delivery if the direct GUI shutdown won the race.
             }
-            s->drained.wait_for(lock, std::chrono::milliseconds(20),
-                                [&] { return s->stopComplete; });
-            if (s->stopComplete)
-                return;
+
+            {
+                std::unique_lock<std::mutex> lock(s->mutex);
+                s->drained.wait(lock, [&] { return s->stopComplete; });
+                s->foreignStopInFlight = false;
+            }
+            s->drained.notify_all();
+            return;
         }
     }
 
-    static void stopOnGuiThread(const std::shared_ptr<State> &s) noexcept
+    static void stopOnGuiThread(const std::shared_ptr<State> &s,
+                                StopOrigin origin = StopOrigin::Gui) noexcept
     {
+        const bool foreignStop = origin == StopOrigin::Foreign;
         QObject *dispatcher = nullptr;
+        QObject *stopDispatcher = nullptr;
         {
             std::unique_lock<std::mutex> lock(s->mutex);
             if (s->stopComplete || s->stopInProgress)
@@ -306,8 +319,10 @@ public:
             QObject::disconnect(s->passConnection);
             QObject::disconnect(s->renderConnection);
             QObject::disconnect(s->invalidationConnection);
+            QObject::disconnect(s->frameEndConnection);
             QObject::disconnect(s->targetDestroyedConnection);
             QObject::disconnect(s->appQuitConnection);
+            s->frameEndConnection = {};
             s->targetDestroyedConnection = {};
             s->appQuitConnection = {};
             s->passConnection = {};
@@ -323,6 +338,21 @@ public:
             s->idleRelease.clear();
             s->onFrame = {};
             s->onEvent = {};
+#if defined(HYREMOTE_HAS_QUICK_PRIVATE)
+            // This provider owns its render slots, so it also owns the barrier
+            // between disconnect and resource release. A direct GUI stop and a
+            // Qt quit (aboutToQuit handler) both arrive here on the GUI thread;
+            // a foreign stop arrives through stopDispatcher. A target being
+            // destroyed is already joined by Qt inside its own render loop and
+            // must never be touched. Never hold State::mutex across Qt's wait.
+            if (origin != StopOrigin::TargetDestroyed) {
+                QQuickWindow *window = s->target.data();
+                lock.unlock();
+                if (quickNativeWindowEligible(window))
+                    window->releaseResources();
+                lock.lock();
+            }
+#endif
             // Prevent any CPU worker from executing after Runtime DLL unload.
             s->drained.wait(lock, [&] {
                 return s->callbacksInFlight == 0
@@ -330,12 +360,29 @@ public:
                     && s->cpuWorkersInFlight == 0;
             });
             dispatcher = std::exchange(s->dispatcher, nullptr);
+            stopDispatcher = std::exchange(s->stopDispatcher, nullptr);
             // Only release owned COM references, after the last user.
             // The D3D immediate context remains render-thread-only.
             releaseNative(*s);
         }
         s->workers.waitForDone(); // includes runnable destruction, not just its callback
         delete dispatcher;
+        // The ordinary receiver has no stop event executing on it. The
+        // separate stop receiver is a plain Qt QObject with no timers or
+        // other Runtime work. Never delete it inside its own metacall.
+        if (stopDispatcher) {
+            if (foreignStop) {
+                // The stop receiver is constructed by Qt's own metaobject
+                // (QObject's Q_INVOKABLE constructor), not by Runtime code.
+                // Its deferred deletion contains only Qt code. The blocking
+                // metacall and the short-lived sender retire every Runtime
+                // closure before the foreign caller returns. A destroyed()
+                // observer is not an after-destructor barrier.
+                stopDispatcher->deleteLater();
+            } else {
+                delete stopDispatcher;
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(s->mutex);
             s->stopComplete = true;
@@ -416,6 +463,19 @@ public:
                     s->invalidationConnection = QObject::connect(
                         window, &QQuickWindow::sceneGraphInvalidated,
                         window, [s] { onInvalidated(s); },
+                        Qt::DirectConnection);
+                    // #609: a staged copy of the frame's render target can
+                    // only be mapped after that frame's Present has been
+                    // submitted. afterFrameEnd is emitted on the render
+                    // thread after endFrame/Present, so a non-blocking Map
+                    // there turns a completed readback around one frame
+                    // earlier than the next frame's afterRendering and can
+                    // drop the extra retirement render entirely. Outside a
+                    // frame beginExternalCommands() is a no-op, so the same
+                    // retire path is reused without raw command recording.
+                    s->frameEndConnection = QObject::connect(
+                        window, &QQuickWindow::afterFrameEnd,
+                        window, [s, window] { onAfterRender(s, window, true); },
                         Qt::DirectConnection);
                 }
                 if (!window->isVisible()) {
@@ -545,13 +605,25 @@ private:
         }
     }
 
+    static bool matchesDeliverySurface(std::uint64_t capturedEpoch, std::uint64_t currentEpoch,
+                                       bool visible, int pixelWidth, int pixelHeight, float dpr,
+                                       int logicalWidth, int logicalHeight, qreal actualDpr) noexcept
+    {
+        return capturedEpoch == currentEpoch && visible
+            && qRound(logicalWidth * actualDpr) == pixelWidth
+            && qRound(logicalHeight * actualDpr) == pixelHeight
+            && float(actualDpr) == dpr;
+    }
+
     static void deliver(const std::shared_ptr<State> &s,
                         std::uint64_t generation,
                         std::vector<hyremote::CaptureRequest> requests,
                         std::shared_ptr<const hyremote::FrameStorage> storage,
                         int width, int height, float dpr,
                         hyremote::TimePoint renderPts,
-                        const char *error = nullptr)
+                        const char *error = nullptr,
+                        std::uint64_t surfaceEpoch = 0,
+                        bool notifyEvent = true)
     {
         if (requests.empty())
             return;
@@ -562,15 +634,21 @@ private:
             return;
         }
         if (!postToDispatcher(s,
-            [s, generation, batch,
+            [s, generation, batch, surfaceEpoch, notifyEvent,
              storage = std::move(storage), width, height, dpr, renderPts, error] {
                 std::shared_ptr<const hyremote::FrameReadyHandler> frameCallback;
                 std::shared_ptr<const hyremote::CaptureEventHandler> eventCallback;
                 CallbackDrain drain{s};
+                bool current = false;
                 {
                     std::lock_guard<std::mutex> lock(s->mutex);
                     if (!s->active || s->generation != generation)
                         return;
+                    auto *window = s->target.data();
+                    const auto actualDpr = window ? window->effectiveDevicePixelRatio() : 0;
+                    current = storage && window && matchesDeliverySurface(
+                        surfaceEpoch, s->surfaceEpoch, window->isVisible(),
+                        width, height, dpr, window->width(), window->height(), actualDpr);
                     frameCallback = s->onFrame;
                     eventCallback = s->onEvent;
                     if (batch->claimed.exchange(true, std::memory_order_acq_rel))
@@ -578,7 +656,7 @@ private:
                     ++s->callbacksInFlight;
                     drain.admitted = true;
                 }
-                if (!storage && eventCallback && *eventCallback) {
+                if (notifyEvent && !storage && eventCallback && *eventCallback) {
                     try {
                         hyremote::CaptureEvent event;
                         event.code = hyremote::CaptureEventCode::TemporarilyUnavailable;
@@ -588,14 +666,15 @@ private:
                     } catch (...) {}
                 }
                 if (frameCallback && *frameCallback) {
+                    const auto completionTime = hyremote::Clock::now();
                     for (const auto &request : batch->requests) {
                         try {
                             hyremote::RemoteFrame frame;
                             frame.requestId = request.id;
                             frame.timing.requestTime = request.requestTime;
-                            frame.timing.completionTime = hyremote::Clock::now();
+                            frame.timing.completionTime = completionTime;
                             frame.timing.ptsSource = hyremote::PtsSource::Completion;
-                            if (storage) {
+                            if (current) {
                                 frame.geometry.size = {
                                     static_cast<std::uint32_t>(width),
                                     static_cast<std::uint32_t>(height)};
@@ -603,7 +682,7 @@ private:
                                 frame.geometry.alphaMode = hyremote::AlphaMode::Premultiplied;
                                 frame.geometry.devicePixelRatio = dpr;
                                 frame.geometry.planeCount = 1;
-                                frame.damage = hyremote::Damage::fullFrame();
+                                frame.damage.kind = hyremote::DamageKind::FullFrame;
                                 frame.storage = storage;
                                 frame.timing.pts = renderPts;
                                 frame.timing.ptsSource = hyremote::PtsSource::Render;
@@ -625,10 +704,12 @@ private:
         if (!window)
             return;
         std::lock_guard<std::mutex> lock(s->mutex);
-        if (!s->active || s->generation != generation || s->fallbackTimerArmed)
+        if (!s->active || s->generation != generation || s->fallbackTimerArmed
+            || s->queued.empty())
             return;
         s->fallbackTimerArmed = true;
-        QTimer::singleShot(kNormalOpportunityMs, s->dispatcher,
+        try {
+            QTimer::singleShot(kNormalOpportunityMs, s->dispatcher,
             [s, window, generation] {
                 bool shouldUpdate = false;
                 {
@@ -644,6 +725,10 @@ private:
                     window->update();
                 }
             });
+        } catch (...) {
+            // No timer owns this arm if Qt cannot allocate its event.
+            s->fallbackTimerArmed = false;
+        }
     }
 
     static void requestRetirementRender(const std::shared_ptr<State> &s,
@@ -702,6 +787,10 @@ private:
         state.reusableStaging.Reset();
         state.reusableDevice.Reset();
         state.reusableDesc = {};
+        // A stopped or invalidated source may outlive this session; do not
+        // retain a full-frame CPU destination. Published FrameStorage keeps
+        // its own shared_ptr ownership.
+        state.cpuReadback.reset();
     }
 
     static bool canReuseStaging(const State &state, ID3D11Device *device,
@@ -735,6 +824,25 @@ private:
         state.reusableStaging.Reset();
         state.reusableDevice.Reset();
         state.reusableDesc = {};
+        state.cpuReadback.reset();
+    }
+
+    // Detach accepted IDs without allocating after the first queue is moved.
+    // Notify only one unavailable episode for all three independent batches.
+    static void deliverRevoked(const std::shared_ptr<State> &s,
+                               std::uint64_t generation, const char *reason,
+                               std::vector<hyremote::CaptureRequest> &queued,
+                               std::vector<hyremote::CaptureRequest> &submitted,
+                               std::vector<hyremote::CaptureRequest> &converting)
+    {
+        bool notifyEvent = true;
+        for (auto *batch : {&queued, &submitted, &converting}) {
+            if (batch->empty())
+                continue;
+            deliver(s, generation, std::move(*batch), {}, 0, 0, 1.f, {},
+                    reason, 0, notifyEvent);
+            notifyEvent = false;
+        }
     }
 
     static void onInvalidated(const std::shared_ptr<State> &s)
@@ -742,26 +850,22 @@ private:
         RenderDrain drain(*s);
         if (!drain.admitted)
             return;
-        std::vector<hyremote::CaptureRequest> lost;
+        std::vector<hyremote::CaptureRequest> queued, submitted, converting;
         std::uint64_t generation = 0;
         {
             std::lock_guard<std::mutex> lock(s->mutex);
             generation = s->generation;
+            ++s->surfaceEpoch;
             if (s->active) {
-                lost.swap(s->queued);
-                lost.insert(lost.end(), s->submitted.begin(), s->submitted.end());
-                s->submitted.clear();
-                // Conversion uses CPU-owned bytes but the pixels belong to
-                // the invalidated Surface. Cancel their delivery now; the
-                // worker still drains its memory before CaptureSource stop.
-                lost.insert(lost.end(), s->converting.begin(), s->converting.end());
-                s->converting.clear();
+                queued.swap(s->queued);
+                submitted.swap(s->submitted);
+                converting.swap(s->converting);
+                s->cpuConversionPending = false;
             }
             releaseNative(*s);
         }
-        if (!lost.empty())
-            deliver(s, generation, std::move(lost), {}, 0, 0, 1.f, {},
-                    "D3D11 scenegraph was invalidated");
+        deliverRevoked(s, generation, "D3D11 scenegraph was invalidated",
+                       queued, submitted, converting);
     }
 
     static void onRenderPass(const std::shared_ptr<State> &s,
@@ -771,7 +875,7 @@ private:
         if (!drain.admitted)
             return;
         std::uint64_t generation = 0;
-        std::vector<hyremote::CaptureRequest> unsupported;
+        std::vector<hyremote::CaptureRequest> unsupported, submitted, converting;
         const char *unsupportedReason = nullptr;
         {
             QuickD3d11SurfaceFacts facts;
@@ -834,26 +938,27 @@ private:
             // existing controlled fallback policy decide the route.
             generation = s->generation;
             unsupportedReason = admission.reason;
-            const std::size_t revokedCount = collectUnsupportedRequests(
-                s->queued, s->submitted, s->converting, unsupported);
-            if (revokedCount == 0)
-                return; // contained allocation failure: the deadline retires
+            ++s->surfaceEpoch;
+            unsupported.swap(s->queued);
+            submitted.swap(s->submitted);
+            converting.swap(s->converting);
+            s->cpuConversionPending = false;
             releaseNative(*s);
         }
         // deliver() takes the state lock and posts to the GUI dispatcher, so it
         // is never called while holding the mutex.
-        if (!unsupported.empty())
-            deliver(s, generation, std::move(unsupported), {}, 0, 0, 1.f, {},
-                    unsupportedReason);
+        deliverRevoked(s, generation, unsupportedReason,
+                       unsupported, submitted, converting);
     }
 
     static void finishCpu(const std::shared_ptr<State> &s,
-                          std::uint64_t generation,
+                          std::uint64_t generation, std::uint64_t surfaceEpoch,
                           std::shared_ptr<std::byte> raw, std::size_t bytes,
                           std::size_t pitch, std::size_t rowBytes,
                           int width, int height, float dpr, DXGI_FORMAT format,
                           hyremote::TimePoint pts)
     {
+        const auto *readbackBytes = raw.get();
         const auto storage = adoptReadbackFrameStorage(
             std::move(raw), bytes, pitch, rowBytes, static_cast<std::size_t>(height),
             ReadbackRowOrder::TopDown,
@@ -862,7 +967,14 @@ private:
         std::vector<hyremote::CaptureRequest> requests;
         {
             std::lock_guard<std::mutex> lock(s->mutex);
-            if (!s->active || s->generation != generation)
+            // The CPU worker has finished with the acquired destination;
+            // whether adoption succeeded or not, only this exact generation's
+            // buffer may release the in-flight guard.
+            if (!s->active || s->generation != generation
+                || s->surfaceEpoch != surfaceEpoch)
+                return;
+            s->cpuReadback.complete(readbackBytes);
+            if (!s->cpuConversionPending)
                 return;
             s->cpuConversionPending = false;
             requests.swap(s->converting);
@@ -870,7 +982,7 @@ private:
         if (!requests.empty())
             deliver(s, generation, std::move(requests), storage,
                     width, height, dpr, pts,
-                    storage ? nullptr : "D3D11 CPU frame conversion failed");
+                    storage ? nullptr : "D3D11 CPU frame conversion failed", surfaceEpoch);
 
         postToDispatcher(s, [s, generation] {
                 QPointer<QQuickWindow> window;
@@ -883,8 +995,12 @@ private:
             });
     }
 
+    // Shared by two render-thread edges: afterRendering submits a new staging
+    // copy, while afterFrameEnd (post-Present) only retires an already
+    // submitted readback. The last bounded retirement frame decides at its own
+    // frame end, because afterRendering of that frame still precedes Present.
     static void onAfterRender(const std::shared_ptr<State> &s,
-                              QQuickWindow *window)
+                              QQuickWindow *window, bool frameEnded = false)
     {
         RenderDrain drain(*s);
         if (!drain.admitted)
@@ -893,6 +1009,7 @@ private:
         std::vector<hyremote::CaptureRequest> failed;
         const char *failure = "D3D11 staging readback failed";
         std::uint64_t generation = 0;
+        std::uint64_t surfaceEpoch = 0;
         std::size_t bytes = 0, pitch = 0, rowBytes = 0;
         DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
         int width = 0, height = 0;
@@ -912,9 +1029,14 @@ private:
                 releaseActiveReadback(*s);
                 maybeReleaseIdleStaging(*s);
             }
+            // The post-Present edge only observes a readback that was already
+            // submitted by afterRendering of a frame.
+            if (frameEnded && !s->staging)
+                return;
             if (!s->staging && s->queued.empty())
                 s->capturedTarget.Reset();
             generation = s->generation;
+            surfaceEpoch = s->surfaceEpoch;
             if (!s->staging && (s->queued.empty() || s->cpuConversionPending))
                 return;
             auto *iface = window->rendererInterface();
@@ -936,17 +1058,27 @@ private:
                 if (s->stagingDevice.Get() != device) {
                     failed.swap(s->submitted);
                     failure = "D3D11 device changed during readback";
+                    ++s->surfaceEpoch;
                     releaseNative(*s);
                 } else {
                     D3D11_MAPPED_SUBRESOURCE mapped{};
                     const HRESULT hr = context->Map(s->staging.Get(), 0,
                         D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
                     if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-                        if (s->retirementGate.forcedRenders() < kMaxExtraRenders) pump = true;
-                        else {
+                        switch (quickReadbackNotReadyAction(
+                            frameEnded, s->retirementGate.forcedRenders())) {
+                        case QuickReadbackNotReady::PumpNextRender:
+                            pump = true;
+                            break;
+                        case QuickReadbackNotReady::AwaitFrameEnd:
+                            // The bounded retirement budget is spent; this
+                            // frame's post-Present edge owns the last attempt.
+                            break;
+                        case QuickReadbackNotReady::Fail:
                             failed.swap(s->submitted);
                             failure = "D3D11 staging Map not ready after bounded renders";
                             releaseNative(*s);
+                            break;
                         }
                     } else if (FAILED(hr)) {
                         failed.swap(s->submitted);
@@ -970,9 +1102,11 @@ private:
                             && pitch <= std::numeric_limits<std::size_t>::max()
                                     / static_cast<std::size_t>(height)) {
                             bytes = pitch * static_cast<std::size_t>(height);
-                            raw = std::shared_ptr<std::byte>(
-                                new (std::nothrow) std::byte[bytes],
-                                std::default_delete<std::byte[]>());
+                            // Map/Unmap and the copy stay on Qt's render
+                            // thread because the staging resource is owned by
+                            // that device context. Only the destination
+                            // allocation is moved out of the per-frame path.
+                            raw = s->cpuReadback.acquire(bytes);
                             if (raw)
                                 std::memcpy(raw.get(), mapped.pData, bytes);
                         }
@@ -1006,7 +1140,10 @@ private:
                         tryNext = !s->queued.empty() && !s->cpuConversionPending;
                     }
                 }
-            } else if (s->capturedTarget && !s->queued.empty()) {
+            } else if (!frameEnded && s->capturedTarget && !s->queued.empty()) {
+                // A new copy needs the render pass of the frame whose target
+                // onRenderPass borrowed, so the post-Present edge only ever
+                // retires an already submitted readback.
                 D3D11_TEXTURE2D_DESC desc{};
                 s->capturedTarget->GetDesc(&desc);
                 desc.Usage = D3D11_USAGE_STAGING;
@@ -1064,17 +1201,19 @@ private:
         if (raw) {
             try {
                 s->workers.start(
-                    [s, generation, raw = std::move(raw), bytes, pitch, rowBytes,
+                    [s, generation, surfaceEpoch, raw = std::move(raw), bytes, pitch, rowBytes,
                      width, height, dpr, format, pts] {
                         WorkerDrain drain{s};
                         try {
-                            finishCpu(s, generation, raw, bytes, pitch, rowBytes,
+                            finishCpu(s, generation, surfaceEpoch, raw, bytes, pitch, rowBytes,
                                       width, height, dpr, format, pts);
                         } catch (...) {
                             std::vector<hyremote::CaptureRequest> abandoned;
                             {
                                 std::lock_guard<std::mutex> lock(s->mutex);
-                                if (s->active && s->generation == generation) {
+                                if (s->active && s->generation == generation
+                                    && s->surfaceEpoch == surfaceEpoch) {
+                                    s->cpuReadback.complete(raw.get());
                                     s->cpuConversionPending = false;
                                     abandoned.swap(s->converting);
                                 }
@@ -1091,7 +1230,9 @@ private:
                 std::vector<hyremote::CaptureRequest> unscheduled;
                 {
                     std::lock_guard<std::mutex> lock(s->mutex);
-                    if (s->active && s->generation == generation) {
+                    if (s->active && s->generation == generation
+                        && s->surfaceEpoch == surfaceEpoch) {
+                        s->cpuReadback.reset();
                         s->cpuConversionPending = false;
                         unscheduled.swap(s->converting);
                     }
@@ -1215,11 +1356,81 @@ public:
         }
         deliver(s, 3, {{703, issued}}, {},
                 0, 0, 1.f, {}, "new-generation post rejection");
-        return rejectedBatch && queuedBatch && oldGenerationInert
+        const bool original = rejectedBatch && queuedBatch && oldGenerationInert
             && terminalIds
                 == std::vector<hyremote::CaptureRequestId>{701, 702, 704, 703}
             && terminalWasEmpty == std::vector<bool>{true, true, true, true}
             && eventCount == 1 && s->callbacksInFlight == 0;
+
+        // Invalidate all queue stages and allow a fresh conversion before
+        // the old CPU worker returns. The late result must not claim its IDs.
+        auto epochState = std::make_shared<State>();
+        epochState->active = true;
+        epochState->generation = 1;
+        epochState->dispatcher = &dispatcher;
+        std::vector<hyremote::CaptureRequestId> epochIds;
+        std::vector<bool> epochEmpty;
+        int epochEvents = 0;
+        // Install the second pair before arming its copy-failure oracle,
+        // exactly as for the first pair above.
+        throwOnCopy = false;
+        epochState->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            FrameSink{&epochIds, &epochEmpty, &throwOnCopy});
+        epochState->onEvent = std::make_shared<const hyremote::CaptureEventHandler>(
+            EventSink{&epochEvents, &throwOnCopy});
+        throwOnCopy = true;
+        const auto oldEpoch = epochState->surfaceEpoch;
+        auto oldRaw = epochState->cpuReadback.acquire(4);
+        if (!oldRaw)
+            return false;
+        std::memset(oldRaw.get(), 0, 4);
+        epochState->queued.push_back({711, issued});
+        epochState->submitted.push_back({712, issued});
+        epochState->converting.push_back({713, issued});
+        epochState->cpuConversionPending = true;
+        onInvalidated(epochState);
+        QCoreApplication::processEvents();
+        const bool invalidated = epochIds == std::vector<hyremote::CaptureRequestId>{711, 712, 713}
+            && epochEmpty == std::vector<bool>{true, true, true}
+            && epochEvents == 1 && !epochState->cpuConversionPending
+            && epochState->surfaceEpoch != oldEpoch;
+        const auto freshEpoch = epochState->surfaceEpoch;
+        auto freshRaw = epochState->cpuReadback.acquire(4);
+        if (!freshRaw)
+            return false;
+        std::memset(freshRaw.get(), 0, 4);
+        epochState->converting.push_back({714, issued});
+        epochState->cpuConversionPending = true;
+        finishCpu(epochState, 1, oldEpoch, oldRaw, 4, 4, 4,
+                  1, 1, 1.f, DXGI_FORMAT_R8G8B8A8_UNORM, issued);
+        const bool oldInert = epochIds.size() == 3 && epochState->cpuConversionPending
+            && epochState->converting.size() == 1 && epochState->converting.front().id == 714;
+        // A hidden real Qt window refuses pixels at the final GUI boundary,
+        // including a valid CPU buffer produced by the current epoch.
+        QQuickWindow hidden;
+        hidden.resize(1, 1);
+        epochState->target = &hidden;
+        finishCpu(epochState, 1, freshEpoch, freshRaw, 4, 4, 4,
+                  1, 1, 1.f, DXGI_FORMAT_R8G8B8A8_UNORM, issued);
+        QCoreApplication::processEvents();
+        const bool freshRetired = epochIds == std::vector<hyremote::CaptureRequestId>{711, 712, 713, 714}
+            && epochEmpty == std::vector<bool>{true, true, true, true}
+            && !epochState->cpuConversionPending && epochState->converting.empty();
+        deliver(epochState, 1, {{715, issued}},
+                hyremote::CpuFrameStorage::createSinglePlane(4, 1),
+                1, 1, 1.f, issued, nullptr, freshEpoch);
+        onInvalidated(epochState); // queued GUI delivery belongs to the old epoch
+        QCoreApplication::processEvents();
+        const bool staleDelivery = epochIds
+                == std::vector<hyremote::CaptureRequestId>{711, 712, 713, 714, 715}
+            && epochEmpty == std::vector<bool>{true, true, true, true, true}
+            && epochState->callbacksInFlight == 0;
+        const bool surfaceChecks = matchesDeliverySurface(2, 2, true, 150, 90, 1.5f, 100, 60, 1.5)
+            && !matchesDeliverySurface(1, 2, true, 150, 90, 1.5f, 100, 60, 1.5)
+            && !matchesDeliverySurface(2, 2, false, 150, 90, 1.5f, 100, 60, 1.5)
+            && !matchesDeliverySurface(2, 2, true, 150, 90, 1.5f, 101, 60, 1.5)
+            && !matchesDeliverySurface(2, 2, true, 150, 90, 1.0f, 100, 60, 1.5);
+        return original && invalidated && oldInert && freshRetired && staleDelivery && surfaceChecks;
     }
 
 private:

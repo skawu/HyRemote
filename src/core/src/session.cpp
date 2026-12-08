@@ -215,6 +215,7 @@ struct Session::Impl
     // `runGeneration` identifies the run that start() is establishing. Every claim (start() run
     // claim, teardown claim) increments it, so an in-progress start() can tell at its next boundary
     // that its run was cancelled by a concurrent stop().
+    bool capabilityQueryActive = false;
     bool teardownStarted = false;
     std::uint64_t runGeneration = 0;
 
@@ -254,10 +255,15 @@ struct Session::Impl
         return true;
     }
 
-    static void setFaultedLocked(Impl &impl, SessionErrorCode code, const std::string &message)
+    static void setFaultedLocked(Impl &impl, SessionErrorCode code, std::string_view message)
     {
         impl.state = SessionState::Faulted;
-        impl.lastError = SessionError{code, message, false};
+        impl.lastError = SessionError{code, {}, false};
+        try {
+            impl.lastError->message = message;
+        } catch (...) {
+            // The error code and Faulted state remain observable even under allocation failure.
+        }
     }
 
     // Worker startup handshake.
@@ -667,11 +673,13 @@ struct Session::Impl
     static void markStartCancelledLocked(Impl &impl)
     {
         if (impl.state != SessionState::Running) {
-            impl.lastError =
-                SessionError{SessionErrorCode::StartCancelled,
-                             "Session::start() was cancelled by a concurrent stop(); the Session "
-                             "is Stopped",
-                             false};
+            impl.lastError = SessionError{SessionErrorCode::StartCancelled, {}, false};
+            try {
+                impl.lastError->message =
+                    "Session::start() was cancelled by a concurrent stop(); the Session is Stopped";
+            } catch (...) {
+                // Preserve the cancellation code even when diagnostic storage is unavailable.
+            }
         }
     }
 
@@ -686,7 +694,7 @@ struct Session::Impl
     // publishes `Faulted` (for a startup failure) or `Stopped` (when called from stop()), so that
     // the observable sequence of ADR-0003 is preserved:
     //   Starting -> Faulted -> (stop) -> Stopping -> Stopped
-    static void teardownRun(Impl &impl, bool faulted, SessionErrorCode code, const std::string &message)
+    static void teardownRun(Impl &impl, bool faulted, SessionErrorCode code, std::string_view message)
     {
         CaptureSource *source = nullptr;
         Transport *transport = nullptr;
@@ -885,6 +893,11 @@ bool Session::start()
         return false;
     }
 
+    // Non-owning failure diagnostics cannot allocate before ordered cleanup.
+    constexpr std::string_view sourceFailure = "capture source threw from start()";
+    constexpr std::string_view workerFailure = "failed to create a Core worker thread";
+    constexpr std::string_view transportFailure = "transport threw from start()";
+
     // A Core-owned callback gate makes late adapter callbacks harmless: the callbacks capture the
     // gate, not `&impl`, and closing the gate invalidates the target before Impl is destroyed. It is
     // installed together with the run claim below (one critical section), so there is never a moment
@@ -894,6 +907,8 @@ bool Session::start()
 
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
+        if (impl.capabilityQueryActive)
+            return false;
         if (impl.state != SessionState::Stopped) {
             impl.lastError = SessionError{SessionErrorCode::InvalidConfiguration,
                                           std::string("Session::start() requires the Stopped state "
@@ -914,28 +929,44 @@ bool Session::start()
             return false;
         }
 
-        // Adapter exceptions must not escape start(): this path runs before anything is started, so
-        // it fails cleanly while the Session is still Stopped.
-        CompatibilityResult compatibility;
-        std::string capabilityFailure;
-        try {
-            compatibility =
-                checkFrameCompatibility(impl.source->capabilities(), impl.transport->frameCapabilities());
-        } catch (const std::exception &error) {
-            capabilityFailure =
-                std::string("capability query threw: ") + error.what();
-        } catch (...) {
-            capabilityFailure = "capability query threw an unknown exception";
+        // Pin the adapters before calling external capability methods without the state lock.
+        sourcePin = impl.source;
+        transportPin = impl.transport;
+        generation = impl.runGeneration;
+        impl.capabilityQueryActive = true;
+    }
+
+    CompatibilityResult compatibility;
+    bool capabilityFailed = false;
+    try {
+        compatibility = checkFrameCompatibility(sourcePin->capabilities(),
+                                                transportPin->frameCapabilities());
+    } catch (...) {
+        capabilityFailed = true;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(impl.mutex);
+        impl.capabilityQueryActive = false;
+        // A concurrent stop or setter may have changed the configuration while querying.
+        if (impl.state != SessionState::Stopped || impl.runGeneration != generation
+            || impl.source != sourcePin || impl.transport != transportPin) {
+            Impl::markStartCancelledLocked(impl);
+            return false;
         }
 
-        if (!capabilityFailure.empty()) {
-            impl.lastError = SessionError{SessionErrorCode::ComponentFailure, capabilityFailure, false};
+        if (capabilityFailed) {
+            impl.lastError = SessionError{SessionErrorCode::ComponentFailure, {}, false};
+            try {
+                impl.lastError->message = "capability query threw";
+            } catch (...) {
+                // Reporting an allocation failure must not throw another exception.
+            }
             return false;
         }
         if (!compatibility.compatible) {
-            // A capability mismatch is a configuration error: it fails before `Running`.
             impl.lastError = SessionError{SessionErrorCode::IncompatibleFrameCapabilities,
-                                          compatibility.reason, false};
+                                          std::move(compatibility.reason), false};
             return false;
         }
 
@@ -965,13 +996,6 @@ bool Session::start()
         generation = ++impl.runGeneration;
         impl.gate = gate;
         impl.state = SessionState::Starting;
-
-        // Pin both components under the lock for the whole duration of this start(). A concurrent stop()
-        // can return the Session to Stopped and re-allow the public setters, so without a strong pin the
-        // object behind these raw pointers could be destroyed while this call is still using it. The pins
-        // are released when start() returns, including on every failure path (#159).
-        sourcePin = impl.source;
-        transportPin = impl.transport;
     }
     impl.cv.notify_all();
 
@@ -980,7 +1004,7 @@ bool Session::start()
 
     // ---- boundary 1: capture source start ------------------------------------------------
     bool sourceStarted = false;
-    std::string sourceMessage;
+    bool sourceThrew = false;
     try {
         sourceStarted =
             source->start([gate](RemoteFrame frame) {
@@ -1003,12 +1027,8 @@ bool Session::start()
                                       Impl::onCaptureEvent(*target, event);
                                   });
                           });
-    } catch (const std::exception &error) {
-        // A throwing start may have left partial state behind, so the component is stopped again
-        // before the run is torn down.
-        sourceMessage = std::string("capture source threw from start(): ") + error.what();
     } catch (...) {
-        sourceMessage = "capture source threw from start()";
+        sourceThrew = true;
     }
 
     bool cancelled = false;
@@ -1026,16 +1046,16 @@ bool Session::start()
         // The run was taken over while the source was starting. The teardown snapshot ran before
         // this component was committed, so cleaning it up here is what keeps the stop count at
         // exactly one.
-        if (sourceStarted || !sourceMessage.empty())
+        if (sourceStarted || sourceThrew)
             stopComponentQuietly(source);
         impl.cv.notify_all();
         return false;
     }
 
-    if (!sourceMessage.empty()) {
+    if (sourceThrew) {
         stopComponentQuietly(source);
         if (Impl::claimFailureTeardown(impl, generation)) {
-            Impl::teardownRun(impl, true, SessionErrorCode::CaptureStartFailed, sourceMessage);
+            Impl::teardownRun(impl, true, SessionErrorCode::CaptureStartFailed, sourceFailure);
         } else {
             {
                 std::lock_guard<std::mutex> lock(impl.mutex);
@@ -1067,7 +1087,7 @@ bool Session::start()
     //
     // Creating them and validating the run are one step under the mutex: a teardown sees either
     // "no workers" or "both threads assigned", never a half state it would join incorrectly.
-    std::string workerMessage;
+    bool workerThrew = false;
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
         if (!Impl::runStillValidLocked(impl, generation)) {
@@ -1086,10 +1106,8 @@ bool Session::start()
                 impl.dispatcherThread = std::thread([&impl] {
                     Impl::atWorkerBoundary(impl, Impl::runDispatcher, "core dispatch worker threw");
                 });
-            } catch (const std::exception &error) {
-                workerMessage = std::string("failed to create a Core worker thread: ") + error.what();
             } catch (...) {
-                workerMessage = "failed to create a Core worker thread";
+                workerThrew = true;
             }
         }
     }
@@ -1098,11 +1116,11 @@ bool Session::start()
         impl.cv.notify_all();
         return false;  // nothing was created, so nothing to clean up here
     }
-    if (!workerMessage.empty()) {
+    if (workerThrew) {
         // A half-started run must never be left behind: the failure teardown joins whichever worker
         // exists, stops the capture source and leaves the Session Faulted.
         if (Impl::claimFailureTeardown(impl, generation)) {
-            Impl::teardownRun(impl, true, SessionErrorCode::ComponentFailure, workerMessage);
+            Impl::teardownRun(impl, true, SessionErrorCode::ComponentFailure, workerFailure);
         } else {
             {
                 std::lock_guard<std::mutex> lock(impl.mutex);
@@ -1127,7 +1145,7 @@ bool Session::start()
     }
 
     bool transportStarted = false;
-    std::string transportMessage;
+    bool transportThrew = false;
     try {
         transportStarted =
             transport->start([gate](const InputEvent &event) {
@@ -1146,10 +1164,8 @@ bool Session::start()
                                          Impl::onTransportEvent(*target, event);
                                      });
                              });
-    } catch (const std::exception &error) {
-        transportMessage = std::string("transport threw from start(): ") + error.what();
     } catch (...) {
-        transportMessage = "transport threw from start()";
+        transportThrew = true;
     }
 
     // ---- boundary 3 commit and `Running` publication --------------------------------------
@@ -1168,7 +1184,7 @@ bool Session::start()
             cancelled = true;
         } else {
             impl.transportStarted = transportStarted;
-            if (transportMessage.empty() && transportStarted) {
+            if (!transportThrew && transportStarted) {
                 impl.state = SessionState::Running;
                 published = true;
             }
@@ -1177,16 +1193,16 @@ bool Session::start()
 
     if (cancelled) {
         // The transport finished starting after the cancellation, so it belongs to this start().
-        if (transportStarted || !transportMessage.empty())
+        if (transportStarted || transportThrew)
             stopComponentQuietly(transport);
         impl.cv.notify_all();
         return false;
     }
 
-    if (!transportMessage.empty()) {
+    if (transportThrew) {
         stopComponentQuietly(transport);
         if (Impl::claimFailureTeardown(impl, generation)) {
-            Impl::teardownRun(impl, true, SessionErrorCode::TransportStartFailed, transportMessage);
+            Impl::teardownRun(impl, true, SessionErrorCode::TransportStartFailed, transportFailure);
         } else {
             {
                 std::lock_guard<std::mutex> lock(impl.mutex);
@@ -1230,8 +1246,11 @@ void Session::stop() noexcept
     // Fast path: this run is already down.
     {
         std::lock_guard<std::mutex> lock(impl.mutex);
-        if (impl.state == SessionState::Stopped)
+        if (impl.state == SessionState::Stopped) {
+            if (impl.capabilityQueryActive)
+                ++impl.runGeneration;
             return;
+        }
     }
 
     // Take the teardown claim atomically. A concurrent stop() (or an in-progress start() that is

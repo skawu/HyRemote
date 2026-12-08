@@ -17,6 +17,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -63,7 +65,27 @@ constexpr qint64 kPostInitUsefulnessDeadlineMs = 10000;
 using OccupancyClock = std::chrono::steady_clock;
 // How long a failing handshake waits for its final SecurityResult to reach the client before the socket is aborted.
 constexpr int kHandshakeFlushMs = 1000;
+// #567: after a large ContinuousUpdates paint, hold immediately following large
+// damage for this bounded window so a page transition is delivered as a small
+// number of coalesced FBUs rather than one narrow band per captured frame.
+// Default 0 keeps existing interaction latency unchanged until field evidence
+// proves the window helps; the env override is clamped to keep the delay bounded.
+constexpr int kLargeDamageSettleDefaultMs = 0;
+constexpr int kLargeDamageSettleMaxMs = 200;
+constexpr std::uint64_t kLargeDamageSettlePercent = 25;
 constexpr qsizetype kMaxClientInputBytes = 256 * 1024;
+
+int largeDamageSettleMsFromEnv()
+{
+    const char *value = std::getenv("HYREMOTE_RFB_LARGE_DAMAGE_SETTLE_MS");
+    if (!value || !*value)
+        return kLargeDamageSettleDefaultMs;
+    char *end = nullptr;
+    const long parsed = std::strtol(value, &end, 10);
+    if (end == value || parsed < 0)
+        return kLargeDamageSettleDefaultMs;
+    return static_cast<int>(std::min<long>(parsed, kLargeDamageSettleMaxMs));
+}
 constexpr std::uint16_t kMaxEncodings = 1024;
 constexpr std::uint32_t kMaxCutTextBytes = 64 * 1024;
 constexpr std::size_t kMaxHeldKeys = 64;
@@ -172,6 +194,18 @@ bool nativeTrlePixelSpec(const PixelSpec &spec)
            && spec.redMax == native.redMax && spec.greenMax == native.greenMax
            && spec.blueMax == native.blueMax && spec.redShift == native.redShift
            && spec.greenShift == native.greenShift && spec.blueShift == native.blueShift;
+}
+
+// RealVNC commonly negotiates 32bpp LE BGRX (shifts 16/8/0). Since the source
+// is RGBA8888 and all channel maxima are 255, scaleChannel is the identity;
+// the Raw payload is exactly B,G,R,0. This is a byte-order property, not a
+// host-endian assumption. Straight-alpha still needs the black-matte blend.
+bool bgrxRawPixelSpec(const PixelSpec &spec)
+{
+    return spec.bitsPerPixel == 32 && spec.depth == 24 && !spec.bigEndian
+           && spec.trueColor && spec.redMax == 255 && spec.greenMax == 255
+           && spec.blueMax == 255 && spec.redShift == 16
+           && spec.greenShift == 8 && spec.blueShift == 0;
 }
 
 void appendPixelSpec(QByteArray &data, const PixelSpec &spec)
@@ -417,6 +451,20 @@ struct SharedFrameState
     bool notificationPending = false;
 };
 
+// Consume the one-shot notification and take the latest immutable snapshot in
+// the SAME critical section. A producer that enqueues afterwards owns a new
+// notification; one that enqueued before is already represented by `latest`.
+std::optional<hyremote::RemoteFrame> takeNotifiedFrame(
+    SharedFrameState &frames)
+{
+    std::lock_guard<std::mutex> lock(frames.mutex);
+    // Copy the immutable snapshot first: damage.regions is a vector, so a
+    // failed copy must leave the one-shot notification token untouched.
+    auto frame = frames.latest;
+    frames.notificationPending = false;
+    return frame;
+}
+
 // The producer has already set notificationPending=true. Returning false
 // from the Qt queued invoke without rolling it back leaves all subsequent
 // frames unnotified, because only frameAvailable() normally clears the flag.
@@ -499,6 +547,34 @@ struct ClientState
     QPointer<QTcpSocket> socket;
     std::uint64_t traceViewerId = 0; // local per-listener connection identity
     std::uint64_t traceUpdateSeq = 0; // local sequence, never transmitted
+    std::chrono::steady_clock::time_point traceLastUpdate{};
+    std::chrono::steady_clock::time_point traceWriteStarted{};
+    std::uint64_t tracePendingFrameId = 0;
+    std::uint64_t tracePendingSeq = 0;
+    qint64 tracePendingBytes = 0;
+    qint64 traceBytesWritten = 0;
+    bool tracePendingDrain = false;
+
+    // A synthetic ContinuousUpdates request may not bypass this Viewer's
+    // large-damage settle deadline through bytesWritten/Enable wakeups.
+    // Explicit full/incremental requests have continuousRequestArmed=false
+    // and stay immediate; the shared timer owns the deferred wakeup.
+    bool shouldHoldSettledContinuous() const noexcept
+    {
+        return settleDeferred
+            && settleDeadline.time_since_epoch().count() != 0
+            && std::chrono::steady_clock::now() < settleDeadline
+            && continuousRequestArmed
+            && delivery.hasOutstandingIncrementalRequest();
+    }
+
+    void noteFramebufferWrite(bool largeDamage,
+                              std::chrono::steady_clock::time_point writtenAt) noexcept
+    {
+        if (largeDamage)
+            lastLargeUpdateSentAt = writtenAt;
+    }
+
     ClientPhase phase = ClientPhase::AwaitVersion;
     QByteArray input;
     // The fresh random challenge this connection was given, kept only until its response is verified.
@@ -517,6 +593,9 @@ struct ClientState
     RfbRect continuousRegion;
     ClientEncoding preferredEncoding = ClientEncoding::Raw;
     RfbUpdateState delivery;
+    std::chrono::steady_clock::time_point lastLargeUpdateSentAt{};
+    std::chrono::steady_clock::time_point settleDeadline{};
+    bool settleDeferred = false;
     std::uint16_t framebufferWidth = 0;
     std::uint16_t framebufferHeight = 0;
     std::uint8_t buttonMask = 0;
@@ -564,12 +643,17 @@ public:
         , m_onInput(std::move(onInput))
         , m_onEvent(std::move(onEvent))
     {
+        m_largeDamageSettleMs = largeDamageSettleMsFromEnv();
     }
 
     bool startServer()
     {
         if (m_server)
             return false;
+        m_traceUpdates = std::getenv("HYREMOTE_RFB_TRACE_UPDATES") != nullptr;
+        m_settleTimer = new QTimer(this);
+        m_settleTimer->setSingleShot(true);
+        connect(m_settleTimer, &QTimer::timeout, this, [this] { flushSettledUpdates(); });
         m_server = new QTcpServer(this);
         m_server->setMaxPendingConnections(kMaxClients);
         connect(m_server, &QTcpServer::newConnection, this, [this] { acceptPendingClients(); });
@@ -592,6 +676,8 @@ public:
     void shutdown()
     {
         m_stopping = true;
+        if (m_settleTimer)
+            m_settleTimer->stop();
         if (m_occupancySweep)
             m_occupancySweep->stop();
         if (m_server)
@@ -664,6 +750,16 @@ public:
         m_lastComparedFrameUnchanged = false;
         std::lock_guard<std::mutex> lock(m_frames->mutex);
         m_frames->latest.reset();
+        // Keep the mailbox locked until the scheduler has its release
+        // acknowledgement. A concurrent enqueue then calls frameQueuedObserver
+        // only after this ticket exists, invalidating it before any later trim.
+        if (m_security.idleFrameBuffersReleased) {
+            try {
+                m_security.idleFrameBuffersReleased();
+            } catch (...) {
+                // A diagnostic/maintenance observer must never break RFB delivery.
+            }
+        }
     }
 
     void frameAvailable()
@@ -671,12 +767,7 @@ public:
         // A new served frame invalidates the shared encoded bytes. The cache
         // never outlives one frame, one disconnect or one stop.
         m_sharedUpdate.reset();
-        {
-            std::lock_guard<std::mutex> lock(m_frames->mutex);
-            m_frames->notificationPending = false;
-        }
-
-        const auto frame = latestFrame();
+        auto frame = takeNotifiedFrame(*m_frames);
         if (!frame)
             return;
         HYREMOTE_P1_TRACE_FRAME(RfbObserved, *frame, 0);
@@ -702,6 +793,10 @@ public:
         // normal fail-closed watermark validation applies before any pixels
         // reach RFB. Only the RFB worker thread owns m_clients.
         if (m_clients.empty() && m_security.releaseIdleFrameBuffers) {
+            // Drop this local snapshot before clearing the shared mailbox and
+            // acknowledging the release; otherwise malloc_trim could run while
+            // this last shared_ptr still owns the captured pixels.
+            frame.reset();
             releaseIdleFrameCaches();
             return;
         }
@@ -757,10 +852,12 @@ public:
         if (hasNormalClient)
             HYREMOTE_P1_TRACE_FRAME(RfbCompared, *served, 0);
 
-        // Exact served-pixel equality is already computed for damage; feed it back to the
-        // producer's bounded idle gate without introducing a second full-frame comparison.
-        if (hasNormalClient && m_security.frameChangeObserver)
-            m_security.frameChangeObserver(geometryChanged || !damage || !damage->empty());
+        // Exact served-pixel equality is already computed for damage. Keep the
+        // verdict until m_observedFrame is actually committed below: a
+        // producer must not observe "changed" before the served identity it
+        // refers to is the current mailbox baseline.
+        const bool servedChanged =
+            geometryChanged || !damage || !damage->empty();
 
         for (auto &entry : m_clients) {
             ClientState &client = *entry.second;
@@ -769,14 +866,22 @@ public:
             if (client.phase != ClientPhase::Normal)
                 continue;
 
-            if (geometryChanged)
+            if (geometryChanged) {
                 client.delivery.invalidateFull(served->geometry.size.width, served->geometry.size.height);
-            else if (damage)
+                client.settleDeferred = false;
+                client.settleDeadline = {};
+                client.lastLargeUpdateSentAt = {};
+            } else if (damage) {
                 client.delivery.accumulate(*damage);
+            }
+            // All automatic send paths share the actual selected-damage decision.
             // #567: encode the exact frame the damage was computed from.
             trySendUpdate(client, &*served);
         }
+        armSettledUpdateTimer();
         m_observedFrame = *served;
+        if (hasNormalClient && m_security.frameChangeObserver)
+            m_security.frameChangeObserver(servedChanged);
     }
 
     // #589: a frame that cannot be decorated must never be replaced by the undecorated capture. Publish a fatal
@@ -902,13 +1007,34 @@ private:
             m_clients.emplace(socket, std::move(client));
 
             connect(socket, &QTcpSocket::readyRead, this, [this, socket] { readClient(socket); });
-            connect(socket, &QTcpSocket::bytesWritten, this, [this, socket](qint64) {
+            connect(socket, &QTcpSocket::bytesWritten, this, [this, socket](qint64 written) {
                 const auto it = m_clients.find(socket);
                 if (it != m_clients.end()) {
+                    ClientState &client = *it->second;
+                    if (m_traceUpdates && client.tracePendingDrain) {
+                        client.traceBytesWritten += written;
+                        if (socket->bytesToWrite() == 0) {
+                            const auto drainUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - client.traceWriteStarted).count();
+                            std::fprintf(
+                                stderr,
+                                "HYREMOTE_RFB_DRAIN frame=%llu seq=%llu viewer=%llu bytes=%lld "
+                                "bytes_written=%lld drain_us=%lld pending=0\n",
+                                static_cast<unsigned long long>(client.tracePendingFrameId),
+                                static_cast<unsigned long long>(client.tracePendingSeq),
+                                static_cast<unsigned long long>(client.traceViewerId),
+                                static_cast<long long>(client.tracePendingBytes),
+                                static_cast<long long>(client.traceBytesWritten),
+                                static_cast<long long>(drainUs));
+                            client.tracePendingDrain = false;
+                            client.tracePendingBytes = 0;
+                            client.traceBytesWritten = 0;
+                        }
+                    }
                     // Notify the producer before a possible next FBU write:
                     // this drain is the chance to capture a fresher frame.
                     publishCaptureBackpressure();
-                    trySendUpdate(*it->second);
+                    trySendUpdate(client);
                     publishCaptureBackpressure();
                 }
             });
@@ -916,7 +1042,21 @@ private:
                 const auto it = m_clients.find(socket);
                 if (it == m_clients.end())
                     return;
-                const bool announced = it->second->connectedEventSent;
+                ClientState &client = *it->second;
+                if (m_traceUpdates && client.tracePendingDrain) {
+                    std::fprintf(
+                        stderr,
+                        "HYREMOTE_RFB_DRAIN frame=%llu seq=%llu viewer=%llu bytes=%lld "
+                        "bytes_written=%lld drain_us=-1 pending=%lld result=disconnected\n",
+                        static_cast<unsigned long long>(client.tracePendingFrameId),
+                        static_cast<unsigned long long>(client.tracePendingSeq),
+                        static_cast<unsigned long long>(client.traceViewerId),
+                        static_cast<long long>(client.tracePendingBytes),
+                        static_cast<long long>(client.traceBytesWritten),
+                        static_cast<long long>(socket->bytesToWrite()));
+                    client.tracePendingDrain = false;
+                }
+                const bool announced = client.connectedEventSent;
                 if (announced)
                     releaseHeldInput(*it->second);
                 m_clients.erase(it);
@@ -933,6 +1073,9 @@ private:
                 if (m_clients.empty() && m_security.releaseIdleFrameBuffers) {
                     // 2→1 always retains, 1→0 releases true raw bytes only for
                     // a producer-backed Runtime which wakes on ClientConnected.
+                    // The release callback latches the demand edge and trim ticket
+                    // without invoking user observers; keep it before publishEvent,
+                    // whose observers may synchronously stop this Runtime.
                     releaseIdleFrameCaches();
                 }
                 if (announced)
@@ -1366,6 +1509,10 @@ private:
                 }
                 client.continuousRequestArmed = false;
                 client.continuousEnabled = enable;
+                // Enable/disable replaces the old region and its settle window.
+                client.settleDeferred = false;
+                client.settleDeadline = {};
+                armSettledUpdateTimer();
                 if (enable) {
                     // The latest enable message replaces the active area.
                     client.continuousRegion = region;
@@ -1425,6 +1572,13 @@ private:
                 }
                 client.awaitingResizeRefresh = false;
                 client.continuousRequestArmed = false;
+                if (!incremental) {
+                    // An explicit full refresh is user-visible and never
+                    // inherits a stale continuous-damage deferral.
+                    client.settleDeferred = false;
+                    client.settleDeadline = {};
+                    armSettledUpdateTimer();
+                }
                 client.delivery.request(
                     incremental,
                     {static_cast<std::int32_t>(readU16(client.input, 2)),
@@ -1933,6 +2087,30 @@ private:
             return true;
         }
 
+        // RealVNC BGRX: source RGBA8888 bytes are exactly B,G,R,0 on the wire
+        // when channel maxima are 255. Opaque and premultiplied frames already
+        // carry the black-matte result; straight alpha keeps the generic path.
+        if (bgrxRawPixelSpec(pixels)
+            && frame.geometry.alphaMode != hyremote::AlphaMode::Straight) {
+            const qsizetype offset = message.size();
+            message.resize(offset + static_cast<qsizetype>(pixelBytes));
+            auto *destination = reinterpret_cast<std::uint8_t *>(message.data() + offset);
+            const std::size_t rowBytes = static_cast<std::size_t>(width) * 4U;
+            for (std::uint32_t row = 0; row < height; ++row) {
+                const std::uint8_t *source =
+                    base + (static_cast<std::size_t>(y) + row) * plane->stride
+                         + static_cast<std::size_t>(x) * 4U;
+                std::uint8_t *target = destination + static_cast<std::size_t>(row) * rowBytes;
+                for (std::uint32_t col = 0; col < width; ++col) {
+                    target[static_cast<std::size_t>(col) * 4U] = source[col * 4U + 2U];
+                    target[static_cast<std::size_t>(col) * 4U + 1U] = source[col * 4U + 1U];
+                    target[static_cast<std::size_t>(col) * 4U + 2U] = source[col * 4U];
+                    target[static_cast<std::size_t>(col) * 4U + 3U] = 0U;
+                }
+            }
+            return true;
+        }
+
         // Non-native 8/16/32bpp and straight-alpha Raw must not append one
         // QByteArray byte at a time. The pixel count and full payload size
         // were bounded above; allocate once and write the exact old channel
@@ -1968,14 +2146,26 @@ private:
                              std::uint16_t x,
                              std::uint16_t y,
                              std::uint16_t width,
-                             std::uint16_t height)
+                             std::uint16_t height,
+                             RfbCpixelOrder order)
     {
         appendU16(message, x);
         appendU16(message, y);
         appendU16(message, width);
         appendU16(message, height);
         appendS32(message, kRfbEncodingTrle);
-        return appendNativeTrlePayload(message, frame, x, y, width, height);
+        return appendNativeTrlePayload(message, frame, x, y, width, height,
+                                       order);
+    }
+
+    // One decision for the wire encoder and its trace. A viewer may advertise
+    // TRLE while its pixel format still forces the Raw fallback; diagnostics
+    // must report the bytes actually on the wire.
+    bool usesTrleEncoding(const ClientState &client) noexcept
+    {
+        return client.preferredEncoding == ClientEncoding::Trle
+            && (nativeTrlePixelSpec(client.pixels)
+                || bgrxRawPixelSpec(client.pixels));
     }
 
     bool appendFramebufferRectangle(QByteArray &message,
@@ -1993,9 +2183,79 @@ private:
         const auto y = static_cast<std::uint16_t>(rect.y);
         const auto width = static_cast<std::uint16_t>(rect.width);
         const auto height = static_cast<std::uint16_t>(rect.height);
-        if (client.preferredEncoding == ClientEncoding::Trle && nativeTrlePixelSpec(client.pixels))
-            return appendTrleRectangle(message, frame, x, y, width, height);
+        if (usesTrleEncoding(client)) {
+            const auto order = bgrxRawPixelSpec(client.pixels)
+                ? RfbCpixelOrder::Bgr
+                : RfbCpixelOrder::Rgb;
+            return appendTrleRectangle(message, frame, x, y, width, height,
+                                       order);
+        }
         return appendRawRectangle(message, frame, client.pixels, x, y, width, height);
+    }
+
+    bool shouldDeferSettledUpdate(ClientState &client, bool largeDamage, bool resized)
+    {
+        if (!largeDamage || resized || client.awaitingResizeRefresh
+            || !client.continuousEnabled || !client.continuousRequestArmed
+            || !client.delivery.hasOutstandingIncrementalRequest()
+            || client.lastLargeUpdateSentAt.time_since_epoch().count() == 0)
+            return false;
+
+        const auto deadline = client.lastLargeUpdateSentAt
+            + std::chrono::milliseconds(m_largeDamageSettleMs);
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+
+        // The shared timer only schedules the earliest per-Viewer deadline.
+        client.settleDeadline = deadline;
+        client.settleDeferred = true;
+        if (!client.shouldHoldSettledContinuous())
+            return false;
+        armSettledUpdateTimer();
+        return true;
+    }
+
+    void armSettledUpdateTimer()
+    {
+        if (!m_settleTimer)
+            return;
+
+        auto earliest = std::chrono::steady_clock::time_point::max();
+        for (const auto &entry : m_clients) {
+            const ClientState &client = *entry.second;
+            if (client.settleDeferred
+                && client.settleDeadline != std::chrono::steady_clock::time_point{})
+                earliest = std::min(earliest, client.settleDeadline);
+        }
+        if (earliest == std::chrono::steady_clock::time_point::max()) {
+            m_settleTimer->stop();
+            return;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const auto remaining = earliest > now
+            ? earliest - now
+            : std::chrono::steady_clock::duration::zero();
+        const auto delay = std::chrono::ceil<std::chrono::milliseconds>(remaining);
+        const auto boundedMs = std::clamp<qint64>(
+            static_cast<qint64>(delay.count()), 0, kLargeDamageSettleMaxMs);
+        m_settleTimer->start(static_cast<int>(boundedMs));
+    }
+
+    void flushSettledUpdates()
+    {
+        if (m_stopping)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        for (auto &entry : m_clients) {
+            ClientState &client = *entry.second;
+            if (!client.settleDeferred || client.settleDeadline > now)
+                continue;
+            client.settleDeferred = false;
+            client.settleDeadline = {};
+            trySendUpdate(client);
+        }
+        armSettledUpdateTimer();
     }
 
     void trySendUpdate(ClientState &client,
@@ -2061,6 +2321,15 @@ private:
             return;
         }
 
+        const bool largeDamage = m_largeDamageSettleMs > 0 && !resized
+            && rfbDamageCoversPercent(selected, static_cast<std::uint64_t>(width) * height,
+                                      kLargeDamageSettlePercent);
+
+        // Recheck the actual selected large update for every send path,
+        // including a replacement Enable and a socket-drain wakeup.
+        if (shouldDeferSettledUpdate(client, largeDamage, resized))
+            return;
+
         // A viewer can request the same Core FrameId multiple times. Trace
         // each FBU separately; do not mispair one encode with another write.
         const std::uint64_t traceUpdateId = client.traceUpdateSeq + 1;
@@ -2079,6 +2348,9 @@ private:
                 resized, width, height, frame->geometry.pixelFormat,
                 frame->geometry.alphaMode, selected.rects());
 
+        const auto encodeStarted = m_traceUpdates
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
         QByteArray update;
         if (reused) {
             update = m_sharedUpdate->bytes; // Qt implicit sharing: no re-encode
@@ -2122,19 +2394,110 @@ private:
         HYREMOTE_P1_TRACE_VIEWER_UPDATE(
             RfbEncoded, *frame, client.traceViewerId, traceUpdateId);
 
-        qint64 queued = 0;
+        const auto writeStarted = m_traceUpdates
+            ? std::chrono::steady_clock::now()
+            : std::chrono::steady_clock::time_point{};
+        if (m_traceUpdates) {
+            client.tracePendingDrain = true;
+            client.traceWriteStarted = writeStarted;
+            client.tracePendingFrameId = frame->id;
+            client.tracePendingSeq = traceUpdateId;
+            client.tracePendingBytes = update.size();
+            client.traceBytesWritten = 0;
+        }
+        qint64 writeAccepted = 0;
+        qint64 pendingAfterWrite = -1;
         {
             HYREMOTE_P1_SCOPE(RfbWrite);
-            queued = client.socket->write(update);
+            writeAccepted = client.socket->write(update);
+            if (m_traceUpdates)
+                pendingAfterWrite = client.socket->bytesToWrite();
         }
         HYREMOTE_P1_BYTES(RfbWrite, update.size());
         // From this point any remaining pressure belongs to Qt's outbound
         // queue, not to CPU encoding. Release the producer once both clear.
         m_encodingSocket = nullptr;
         publishCaptureBackpressure();
-        if (queued != update.size()) {
+        if (writeAccepted != update.size()) {
+            client.tracePendingDrain = false;
             protocolFailure(client, "RFB socket write failed");
             return;
+        }
+        const auto writeComplete = std::chrono::steady_clock::now();
+        if (resized)
+            client.lastLargeUpdateSentAt = {};
+        else
+            client.noteFramebufferWrite(largeDamage, writeComplete);
+        if (m_security.frameUpdateWrittenObserver) {
+            try {
+                m_security.frameUpdateWrittenObserver(
+                    client.traceViewerId, frame->id, traceUpdateId, writeComplete);
+            } catch (...) {
+                // Diagnostic-only observer must never alter wire delivery.
+            }
+        }
+        const bool cancelledSettledUpdate = client.settleDeferred;
+        client.settleDeferred = false;
+        client.settleDeadline = {};
+        if (cancelledSettledUpdate)
+            armSettledUpdateTimer();
+        // #567 field diagnostic: distinguish accepted payload bytes from the
+        // actual local Qt write backlog and its later drain. None of these
+        // values is a TCP ACK or a Viewer presentation timestamp.
+        if (m_traceUpdates) {
+            const auto sinceLastUs = client.traceLastUpdate.time_since_epoch().count() == 0
+                ? -1
+                : std::chrono::duration_cast<std::chrono::microseconds>(
+                      writeStarted - client.traceLastUpdate).count();
+            client.traceLastUpdate = writeStarted;
+            std::uint64_t area = 0;
+            for (const RfbRect &rect : selected.rects()) {
+                area += static_cast<std::uint64_t>(rect.width)
+                    * static_cast<std::uint64_t>(rect.height);
+            }
+            const std::size_t tracedRects = resized ? 1U : selected.size();
+            const std::uint64_t tracedArea = resized ? 0U : area;
+            const char *tracedEncoding = resized
+                ? "desktop_size"
+                : (usesTrleEncoding(client) ? "trle" : "raw");
+            const char *preferred = client.preferredEncoding == ClientEncoding::Trle
+                ? "trle" : "raw";
+            const PixelSpec &pixel = client.pixels;
+            std::fprintf(
+                stderr,
+                "HYREMOTE_RFB_UPDATE frame=%llu seq=%llu viewer=%llu rects=%zu "
+                "area=%llu bytes=%lld encoding=%s preferred=%s native_trle=%d "
+                "pixel=%u/%u/%d/%u/%u/%u/%u/%u/%u since_last_us=%lld "
+                "write_accepted=%lld pending_after_write=%lld encode_us=%lld reused=%d\n",
+                static_cast<unsigned long long>(frame->id),
+                static_cast<unsigned long long>(traceUpdateId),
+                static_cast<unsigned long long>(client.traceViewerId),
+                tracedRects,
+                static_cast<unsigned long long>(tracedArea),
+                static_cast<long long>(update.size()),
+                tracedEncoding,
+                preferred,
+                nativeTrlePixelSpec(pixel) ? 1 : 0,
+                static_cast<unsigned>(pixel.bitsPerPixel),
+                static_cast<unsigned>(pixel.depth),
+                pixel.bigEndian ? 1 : 0,
+                static_cast<unsigned>(pixel.redMax),
+                static_cast<unsigned>(pixel.greenMax),
+                static_cast<unsigned>(pixel.blueMax),
+                static_cast<unsigned>(pixel.redShift),
+                static_cast<unsigned>(pixel.greenShift),
+                static_cast<unsigned>(pixel.blueShift),
+                static_cast<long long>(sinceLastUs),
+                static_cast<long long>(writeAccepted),
+                static_cast<long long>(pendingAfterWrite),
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                    writeStarted - encodeStarted).count()),
+                reused ? 1 : 0);
+            if (pendingAfterWrite == 0) {
+                client.tracePendingDrain = false;
+                client.tracePendingBytes = 0;
+                client.traceBytesWritten = 0;
+            }
         }
         // socket->write only queues local Qt bytes. This is not a network
         // receipt, viewer decode or physical present timestamp.
@@ -2166,6 +2529,8 @@ private:
     hyremote::TransportEventHandler m_onEvent;
     QTcpServer *m_server = nullptr;
     QTimer *m_occupancySweep = nullptr;
+    QTimer *m_settleTimer = nullptr;
+    int m_largeDamageSettleMs = kLargeDamageSettleDefaultMs;
     std::unordered_map<QTcpSocket *, std::unique_ptr<ClientState>> m_clients;
     std::uint64_t m_nextTraceViewerId = 0;
     std::optional<hyremote::RemoteFrame> m_observedFrame;
@@ -2181,6 +2546,7 @@ private:
     bool m_stopping = false;
     bool m_backpressureReported = false;
     bool m_noDemandReported = false;
+    bool m_traceUpdates = false;
     QTcpSocket *m_encodingSocket = nullptr; // RFB worker-thread only, never retained
 };
 
@@ -2291,6 +2657,11 @@ public:
         // discarded after stop(). Core assigned FrameId before this call.
         HYREMOTE_P1_TRACE_FRAME(CoreFrameQueued, frame, 0);
 
+        const auto geometry = frame.geometry.size;
+        const bool usableForServerInit =
+            geometry.width > 0 && geometry.height > 0
+            && geometry.width <= std::numeric_limits<std::uint16_t>::max()
+            && geometry.height <= std::numeric_limits<std::uint16_t>::max();
         bool notify = false;
         {
             std::lock_guard<std::mutex> frameLock(m_frames->mutex);
@@ -2298,6 +2669,17 @@ public:
             if (!m_frames->notificationPending) {
                 m_frames->notificationPending = true;
                 notify = true;
+            }
+            // Publish demand only after the latest frame/geometry is visible
+            // to ServerInit, but while the mailbox is still locked. An older
+            // frameAvailable notification may already be queued; it must not
+            // observe this frame or acknowledge its release before this edge.
+            if (m_security.frameQueuedObserver) {
+                try {
+                    m_security.frameQueuedObserver(usableForServerInit);
+                } catch (...) {
+                    // Demand observation is advisory; it must not lose a valid frame.
+                }
             }
         }
         if (notify) {
@@ -2365,8 +2747,75 @@ bool runRfbNotificationPostFailureRegression()
             &live, [&] { invoked = true; }, Qt::QueuedConnection);
     }) && frames.notificationPending && !invoked;
     QCoreApplication::processEvents();
+
+    // A consumed A notification must not observe a later B notification's
+    // identity, and a write that happened before consumption merges into B.
+    SharedFrameState ordered;
+    hyremote::RemoteFrame first;
+    first.id = 11;
+    hyremote::RemoteFrame second;
+    second.id = 22;
+    ordered.latest = first;
+    ordered.notificationPending = true;
+    auto seenFirst = takeNotifiedFrame(ordered);
+    const bool firstConsumedOnce = seenFirst && seenFirst->id == 11
+        && !ordered.notificationPending;
+    ordered.latest = second;
+    ordered.notificationPending = true;
+    auto seenSecond = takeNotifiedFrame(ordered);
+    const bool secondConsumedOnce = seenFirst && seenSecond
+        && seenSecond->id == 22 && !ordered.notificationPending
+        && seenFirst->id != seenSecond->id;
+
+    SharedFrameState merged;
+    merged.latest = first;
+    merged.notificationPending = true;
+    merged.latest = second; // producer overwrote before A consumed its token
+    auto seenMerged = takeNotifiedFrame(merged);
+    const bool mergedOnce = seenMerged && seenMerged->id == 22
+        && !merged.notificationPending;
+    const bool atomicMailbox = firstConsumedOnce && secondConsumedOnce && mergedOnce;
+
     return rejectsFalse && rejectsThrow && postsOnce
-        && actualQtRejectsDeadTarget && realQtQueuedSuccess && invoked;
+        && actualQtRejectsDeadTarget && realQtQueuedSuccess && invoked
+        && atomicMailbox;
+}
+
+bool runRfbSettleBoundaryRegression()
+{
+    ClientState client;
+    client.continuousEnabled = true;
+    client.continuousRequestArmed = true;
+    client.settleDeferred = true;
+    client.settleDeadline = std::chrono::steady_clock::now()
+        + std::chrono::milliseconds(200);
+    client.delivery.request(true, RfbRect{0, 0, 64, 64});
+
+    const bool syntheticHeld = client.shouldHoldSettledContinuous();
+    client.continuousRequestArmed = false; // explicit request
+    const bool explicitImmediate = !client.shouldHoldSettledContinuous();
+    client.continuousRequestArmed = true;
+    client.settleDeadline = std::chrono::steady_clock::now()
+        - std::chrono::milliseconds(1);
+    const bool expiredImmediate = !client.shouldHoldSettledContinuous();
+    RfbDamageRegion small;
+    small.add({0, 0, 16, 16});
+    RfbDamageRegion large;
+    large.add({0, 0, 64, 64});
+    constexpr std::uint64_t frameArea = 128U * 128U;
+    const auto first = std::chrono::steady_clock::now();
+    client.noteFramebufferWrite(rfbDamageCoversPercent(small, frameArea, kLargeDamageSettlePercent), first);
+    const bool smallDoesNotStart = client.lastLargeUpdateSentAt.time_since_epoch().count() == 0;
+    client.noteFramebufferWrite(rfbDamageCoversPercent(large, frameArea, kLargeDamageSettlePercent),
+                                first + std::chrono::milliseconds(1));
+    const auto largeWrittenAt = client.lastLargeUpdateSentAt;
+    client.noteFramebufferWrite(rfbDamageCoversPercent(small, frameArea, kLargeDamageSettlePercent),
+                                first + std::chrono::milliseconds(2));
+    const bool largeStartsAndSmallDoesNotExtend =
+        largeWrittenAt == first + std::chrono::milliseconds(1)
+        && client.lastLargeUpdateSentAt == largeWrittenAt;
+    return syntheticHeld && explicitImmediate && expiredImmediate
+        && smallDoesNotStart && largeStartsAndSmallDoesNotExtend;
 }
 
 std::unique_ptr<hyremote::Transport> createRfbTransport(const QHostAddress &listenAddress,

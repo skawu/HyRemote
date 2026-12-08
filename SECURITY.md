@@ -2,7 +2,7 @@
 
 HyRemote is remote-access infrastructure and should be treated as security-sensitive software.
 
-The latest published release is **V0.3.4.0** ([release notes](docs/releases/v0.3.4.0.md)); its qualification covers only the explicitly listed Windows x86_64 Qt 5.15.2 and Qt 6.8.3 cells. The previously published **V0.3.3.0** has a [post-release correction](docs/releases/v0.3.3.0-errata.md) of its immutable tag's notes and SHA ledger; historical retraction/remediation concerns remain documented in [release remediation](docs/internal/v0.3.3.0-release-remediation-2026-10-23.md), but V0.3.3.0 must not be described as presently retracted. Current published versions remain trusted-network/development-focused products, **not** Internet-facing encrypted remote access or V1 GA security-qualified services. Implemented V0.3.5.0 features on `develop` are **not** yet a published release.
+The latest published release is **V0.3.5.1** ([release notes](docs/releases/v0.3.5.1.md)); its qualification covers only the explicitly listed Windows x86_64 Qt 5.15.2 and Qt 6.8.3 cells. The previously published **V0.3.3.0** has a [post-release correction](docs/releases/v0.3.3.0-errata.md) of its immutable tag's notes and SHA ledger; historical retraction/remediation concerns remain documented in [release remediation](docs/internal/v0.3.3.0-release-remediation-2026-10-23.md), but V0.3.3.0 must not be described as presently retracted. Current published versions remain trusted-network/development-focused products, **not** Internet-facing encrypted remote access or V1 GA security-qualified services. The V0.3.5.2 customer-maintenance train is active but unreleased.
 
 ## Supported product versions
 

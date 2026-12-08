@@ -77,9 +77,22 @@ bool decorate(const WatermarkPolicy &policy, const hyremote::RemoteFrame &source
         return false;
     }
 
+    const auto width = static_cast<std::size_t>(source.geometry.size.width);
+    const auto height = static_cast<std::size_t>(source.geometry.size.height);
+    // Validate the mapped plane before handing a raw pointer to the painter.
+    // External FrameStorage can expose a CPU mapping without Core validating it.
+    constexpr auto maxDimension = static_cast<std::size_t>(std::numeric_limits<int>::max());
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    // Qt 5 QByteArray::resize takes int; Qt 6 takes qsizetype.
+    constexpr auto maxBuffer = maxDimension;
+#else
+    constexpr auto maxBuffer = static_cast<std::size_t>(std::numeric_limits<qsizetype>::max());
+#endif
     const auto plane = source.storage->mapRead(0);
-    if (!plane || !plane->data
-        || plane->stride < static_cast<std::size_t>(source.geometry.size.width) * 4U) {
+    if (width == 0 || height == 0 || width > maxDimension || height > maxDimension
+        || width > maxBuffer / 4U || !plane || !plane->data
+        || plane->stride < width * 4U || plane->stride > maxBuffer / height
+        || plane->bytes < plane->stride * height) {
         error = QStringLiteral("the watermark could not read the captured frame plane");
         return false;
     }

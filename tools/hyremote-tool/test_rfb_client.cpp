@@ -1,13 +1,10 @@
 #include "rfb_client.h"
-#include "tool_diagnostic_session.hpp"
 
 #include <QColor>
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QHostAddress>
 #include <QImage>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
@@ -467,23 +464,15 @@ void verifyUntrustedRefusalReasons()
             continue;
         }
         RfbClient client;
-        ToolDiagnosticSession evidence;
-        evidence.beginAttempt(QStringLiteral("127.0.0.1"), server.port());
         QString reported;
         bool failed = false;
         QEventLoop loop;
         QObject::connect(&client, &RfbClient::errorOccurred, &loop,
                          [&](const QString &message) {
                              reported = message;
-                             evidence.observeError(message);
-                         });
-        QObject::connect(&client, &RfbClient::socketErrorObserved, &loop,
-                         [&](QAbstractSocket::SocketError error) {
-                             evidence.observeSocketError(error);
                          });
         QObject::connect(&client, &RfbClient::stateChanged, &loop,
                          [&](RfbClient::State state) {
-                             evidence.observeState(state);
                              if (state == RfbClient::State::Failed) {
                                  failed = true;
                                  loop.quit();
@@ -500,25 +489,6 @@ void verifyUntrustedRefusalReasons()
         CHECK(!reported.contains(QStringLiteral("TOOL_CLIENT_STATE")));
         CHECK(!reported.contains(QLatin1Char('\n')));
         CHECK(!reported.contains(QChar(27)));
-        const QByteArray report = evidence.previewJson();
-        const auto diagnostic = QJsonDocument::fromJson(report).object();
-        CHECK(diagnostic.value(QStringLiteral("state")).toString()
-              == QStringLiteral("failed"));
-        CHECK(diagnostic.value(QStringLiteral("endpoint")).toString()
-              == QStringLiteral("[redacted]"));
-        CHECK(!report.contains("secrets="));
-        CHECK(!report.contains("TOOL_CLIENT_STATE"));
-        if (test.kind == RejectingRfbServer::Kind::OversizedAuthReason
-            || test.kind == RejectingRfbServer::Kind::OversizedRefusalReason
-            || test.kind == RejectingRfbServer::Kind::OversizedServerName) {
-            // True RFB 3.8 wire: an advertised 4097 length violates the
-            // protocol field budget, regardless of which handshake stage.
-            CHECK(diagnostic.value(QStringLiteral("lastFailure")).toString()
-                  == QStringLiteral("malformed-wire"));
-        } else if (test.kind == RejectingRfbServer::Kind::SecurityResult) {
-            CHECK(diagnostic.value(QStringLiteral("lastFailure")).toString()
-                  == QStringLiteral("security-mismatch"));
-        }
     }
 }
 

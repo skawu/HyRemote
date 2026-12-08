@@ -955,6 +955,8 @@ HYR_TEST(r3b1_concurrent_start_and_stop_complete_without_deadlock)
     for (int iteration = 0; iteration < kIterations; ++iteration) {
         auto running = std::make_unique<RunningSession>();
         running->prepare();
+        bool sourceEntered = false;
+        running->source->onStart = [&] { sourceEntered = true; };
 
         TestBarrier barrier(2);
         std::atomic<bool> startReturned{false};
@@ -994,8 +996,21 @@ HYR_TEST(r3b1_concurrent_start_and_stop_complete_without_deadlock)
         }
 
         HYR_CHECK_EQ(running->session->state(), SessionState::Stopped);
-        // Exactly one ordered teardown per run, whichever side won.
-        HYR_CHECK_EQ(running->session->stats().teardownsPerformed, std::uint64_t{1});
+        const auto stats = running->session->stats();
+        if (stats.teardownsPerformed == 0) {
+            // Stop may cancel the lock-free capability preflight before a run
+            // is claimed. In that case no component or worker may have started.
+            HYR_CHECK(!sourceEntered);
+            HYR_CHECK_EQ(stats.workersStarted, std::uint64_t{0});
+            HYR_CHECK_EQ(running->source->stopCalls(), 0);
+            HYR_CHECK(running->transport->events().empty());
+            const auto error = running->session->lastError();
+            HYR_CHECK(error.has_value());
+            HYR_CHECK(error && error->code == SessionErrorCode::StartCancelled);
+        } else {
+            // Every claimed run still requires exactly one ordered teardown.
+            HYR_CHECK_EQ(stats.teardownsPerformed, std::uint64_t{1});
+        }
     }
 
     // Both outcomes are legal; the assertion that matters is that every iteration completed.
@@ -1192,6 +1207,48 @@ HYR_TEST(b4_a_throwing_transport_start_stops_the_capture_source)
 
     running.session->stop();
     HYR_CHECK_EQ(running.session->state(), SessionState::Stopped);
+}
+
+class ReentrantCapabilitiesCapture final : public FakeCaptureSource
+{
+public:
+    explicit ReentrantCapabilitiesCapture(Session &session) : m_session(session) {}
+
+    CaptureCapabilities capabilities() const override
+    {
+        observedState = m_session.state();
+        if (cancel)
+            m_session.stop();
+        return FakeCaptureSource::capabilities();
+    }
+
+    mutable SessionState observedState = SessionState::Faulted;
+    bool cancel = true;
+
+private:
+    Session &m_session;
+};
+
+HYR_TEST(capability_query_can_reenter_state_and_cancel_preflight)
+{
+    Session session;
+    auto source = std::make_unique<ReentrantCapabilitiesCapture>(session);
+    auto *capture = source.get();
+    HYR_CHECK(session.setCaptureSource(std::move(source)));
+    HYR_CHECK(session.setTransport(std::make_unique<FakeTransport>()));
+    HYR_CHECK(!session.start());
+    HYR_CHECK_EQ(capture->observedState, SessionState::Stopped);
+    HYR_CHECK_EQ(session.state(), SessionState::Stopped);
+    HYR_CHECK(session.lastError().has_value());
+    HYR_CHECK_EQ(session.lastError()->code, SessionErrorCode::StartCancelled);
+    HYR_CHECK_EQ(capture->stopCalls(), 0);
+    HYR_CHECK_EQ(session.stats().teardownsPerformed, std::uint64_t{0});
+    HYR_CHECK_EQ(session.stats().workersStarted, std::uint64_t{0});
+    capture->cancel = false;
+    HYR_CHECK(session.start());
+    HYR_CHECK_EQ(session.state(), SessionState::Running);
+    session.stop();
+    HYR_CHECK_EQ(capture->stopCalls(), 1);
 }
 
 HYR_TEST(b4_a_throwing_capability_query_fails_before_starting)

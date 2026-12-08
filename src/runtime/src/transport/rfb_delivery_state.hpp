@@ -259,6 +259,7 @@ class RfbUpdateState
 public:
     void accumulate(const RfbDamageRegion &damage) { m_pending.add(damage); }
     bool hasPendingDamage() const noexcept { return !m_pending.empty(); }
+    const RfbDamageRegion &pendingDamage() const noexcept { return m_pending; }
     bool hasOutstandingRequest() const noexcept { return m_request.has_value(); }
     bool hasOutstandingIncrementalRequest() const noexcept
     {
@@ -350,8 +351,8 @@ inline RfbDamageRegion fullRfbDamage(std::uint32_t width, std::uint32_t height)
 // frame to its bounding rectangle (one paint for a page transition).
 // Pending damage can contain partially overlapping rectangles when a viewer
 // waits across several updates. Their summed area is not the actual area.
-// This bounded x-sweep is used only when such overlaps may falsely trigger the
-// 25%-coverage policy; the normal non-overlapping path stays on its fast sum.
+// This bounded x-sweep is used only when overlaps can change a 25%-coverage
+// decision; the normal non-overlapping path stays on its fast sum.
 inline std::uint64_t exactRfbUnionArea(const std::vector<RfbRect> &rects)
 {
     std::vector<std::int32_t> xs;
@@ -395,27 +396,26 @@ inline std::uint64_t exactRfbUnionArea(const std::vector<RfbRect> &rects)
     return area;
 }
 
-inline RfbDamageRegion coalesceRfbDamageForPaint(RfbDamageRegion damage,
-                                                 std::uint32_t width,
-                                                 std::uint32_t height)
+// Test whether damage covers a percentage of the frame. Summed area is a
+// safe upper bound: below the threshold we can return without the sweep.
+// Only overlapping rectangles whose sum reaches the threshold need the
+// exact bounded union calculation.
+inline bool rfbDamageCoversPercent(const RfbDamageRegion &damage,
+                                   std::uint64_t frameArea,
+                                   std::uint64_t percent)
 {
-    if (damage.size() <= 1U || width == 0U || height == 0U)
-        return damage;
+    if (frameArea == 0U || percent == 0U)
+        return false;
 
-    std::uint64_t covered = 0;
-    RfbRect all;
-    for (const RfbRect &rect : damage.rects()) {
-        covered += static_cast<std::uint64_t>(rect.width) * static_cast<std::uint64_t>(rect.height);
-        all = boundRfbRects(all, rect);
-    }
-    constexpr std::uint64_t kCoalescePercent = 25U;
-    const std::uint64_t frameArea = static_cast<std::uint64_t>(width) * height;
-    if (covered * 100U < frameArea * kCoalescePercent)
-        return damage;
-
-    // Only a possible overlap pays for the exact bounded sweep. Disjoint
-    // 25%+ page transitions still coalesce to one paint rectangle as before.
     const auto &rects = damage.rects();
+    std::uint64_t summedArea = 0;
+    for (const RfbRect &rect : rects) {
+        summedArea += static_cast<std::uint64_t>(rect.width)
+            * static_cast<std::uint64_t>(rect.height);
+    }
+    if (summedArea * 100U < frameArea * percent)
+        return false;
+
     bool overlaps = false;
     for (std::size_t i = 0; i < rects.size() && !overlaps; ++i) {
         for (std::size_t j = 0; j < i; ++j) {
@@ -425,7 +425,23 @@ inline RfbDamageRegion coalesceRfbDamageForPaint(RfbDamageRegion damage,
             }
         }
     }
-    if (overlaps && exactRfbUnionArea(rects) * 100U < frameArea * kCoalescePercent)
+    return !overlaps || exactRfbUnionArea(rects) * 100U >= frameArea * percent;
+}
+
+inline RfbDamageRegion coalesceRfbDamageForPaint(RfbDamageRegion damage,
+                                                 std::uint32_t width,
+                                                 std::uint32_t height)
+{
+    if (damage.size() <= 1U || width == 0U || height == 0U)
+        return damage;
+
+    RfbRect all;
+    for (const RfbRect &rect : damage.rects())
+        all = boundRfbRects(all, rect);
+
+    constexpr std::uint64_t kCoalescePercent = 25U;
+    const std::uint64_t frameArea = static_cast<std::uint64_t>(width) * height;
+    if (!rfbDamageCoversPercent(damage, frameArea, kCoalescePercent))
         return damage;
 
     RfbDamageRegion result;

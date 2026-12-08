@@ -88,6 +88,10 @@ if(PROJECT_IS_TOP_LEVEL
             endif()
         endif()
     endif()
+    if(TARGET Qt6::Core AND NOT DEFINED HYREMOTE_QT_MAJOR)
+        set(HYREMOTE_QT_MAJOR "${Qt6_VERSION_MAJOR}")
+        set(HYREMOTE_QT_VERSION "${Qt6_VERSION}")
+    endif()
     if(NOT TARGET Qt6::Core)
         message(FATAL_ERROR
             "This top-level configure expects Qt and did not find it.\n"

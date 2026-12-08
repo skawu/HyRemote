@@ -3,6 +3,8 @@
 #include <QByteArray>
 #include <QHostAddress>
 
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -45,6 +47,12 @@ using RfbCursorProvider =
 using RfbFrameDecorator =
     std::function<bool(const hyremote::RemoteFrame &source, hyremote::RemoteFrame &decorated, QString &error)>;
 
+// Private test observer for the actual server-side FBU write identity/time.
+// It is not a presentation timestamp and not installed as public API.
+using RfbUpdateWrittenObserver = std::function<void(
+    std::uint64_t viewerId, std::uint64_t frameId, std::uint64_t seq,
+    std::chrono::steady_clock::time_point)>;
+
 struct RfbSecurityConfig
 {
     bool vncAuthenticationRequired = false;
@@ -59,6 +67,15 @@ struct RfbSecurityConfig
     // after ClientConnected may release the raw bootstrap pixels at zero clients.
     // Standalone RFB transports retain the old instant-reconnect semantics by default.
     bool releaseIdleFrameBuffers = false;
+    // Shared Runtime demand edge, called after the raw frame is installed in
+    // the shared mailbox while its mutex is still held. An already-queued worker
+    // notification cannot observe the new frame before this edge invalidates
+    // any older idle-trim ticket; ServerInit geometry is already available.
+    std::function<void(bool usableForServerInit)> frameQueuedObserver;
+    // Called after the RFB worker has dropped its local and shared raw-frame
+    // references at zero viewers. The callback is issued under the frame-mailbox
+    // mutex so a concurrent enqueue cannot overtake the release acknowledgement.
+    std::function<void()> idleFrameBuffersReleased;
     QByteArray password;
     // Optional product hook for the current target cursor. Tests and custom
     // compositions may leave it empty and receive the portable arrow fallback.
@@ -79,6 +96,7 @@ struct RfbSecurityConfig
     // fresh source capture even if its previous network output is still queued.
     // This remains Runtime-private; standalone transports need no callback.
     std::function<void()> frameFullRefreshObserver;
+    RfbUpdateWrittenObserver frameUpdateWrittenObserver;
 };
 
 // Creates the product's bounded, dependency-light RFB correctness transport. The concrete type is
@@ -88,6 +106,7 @@ struct RfbSecurityConfig
 // Private repository test: queued-notification rejection and exception must
 // release the single-flight token; not installed as product API.
 HYREMOTE_REMOTEACCESS_EXPORT bool runRfbNotificationPostFailureRegression();
+HYREMOTE_REMOTEACCESS_EXPORT bool runRfbSettleBoundaryRegression();
 
 HYREMOTE_REMOTEACCESS_EXPORT std::unique_ptr<hyremote::Transport> createRfbTransport(
     const QHostAddress &listenAddress,
