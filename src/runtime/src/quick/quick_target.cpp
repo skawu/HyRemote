@@ -1,5 +1,5 @@
 #include "quick/quick_target.hpp"
-#include "detail/hy_capture_callback.hpp"
+#include "detail/hycapturecallback_p.h"
 
 #include <QByteArray>
 #include <QCoreApplication>

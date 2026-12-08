@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYOPTIONPARSING_P_H
+#define HYOPTIONPARSING_P_H
 
 #include <QString>
 
@@ -51,3 +52,5 @@ inline bool parseSecurityProfile(const QString &text, Runtime::SecurityProfile &
 }
 
 } // namespace HyRemote::detail
+
+#endif // HYOPTIONPARSING_P_H

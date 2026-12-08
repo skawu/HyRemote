@@ -1,6 +1,6 @@
 #include "qpa_config.hpp"
 
-#include "detail/hy_option_parsing.hpp"
+#include "detail/hyoptionparsing_p.h"
 #include "detail/watermark_policy.hpp"
 
 #include <utility>

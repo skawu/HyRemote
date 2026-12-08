@@ -1,4 +1,5 @@
-#pragma once
+#ifndef HYCAPTURECALLBACK_P_H
+#define HYCAPTURECALLBACK_P_H
 
 #include <mutex>
 #include <utility>
@@ -53,3 +54,5 @@ inline void publishCaptureCallback(State &state,
 }
 
 } // namespace HyRemote::detail
+
+#endif // HYCAPTURECALLBACK_P_H
