@@ -110,7 +110,7 @@ def load(path: Path):
             samples.append(row)
     if len(samples) < 2:
         raise ValueError(f"{path}: at least two snapshots required")
-    for stage in OPTIONAL_SCHEMA2_STAGES:
+    for stage in sorted(OPTIONAL_SCHEMA2_STAGES):
         present = stage in samples[0]["stages"]
         if any((stage in row["stages"]) != present for row in samples[1:]):
             raise ValueError(f"{path}: inconsistent optional {stage} stage presence")
@@ -224,6 +224,22 @@ def normalized_cpu_delta(b1, b2, stage, nominal_seconds):
     return (rate(b2) - rate(b1)) * nominal_seconds
 
 
+def comparable_cpu_delta(b1, b2, stage, nominal_seconds):
+    """Contribution to the residual, counting each nested scope at most once."""
+    delta = normalized_cpu_delta(b1, b2, stage, nominal_seconds)
+    outer = "quick_gl_gpu_map_copy"
+    if (stage not in NESTED_CPU_STAGES or
+            outer not in b1["stages"] or outer not in b2["stages"]):
+        return delta
+    # The outer scope is comparable and contributes separately. Remove the
+    # inner interval on each side where the outer scope actually ran.
+    def exclusive_rate(result):
+        if result["stages"][outer]["calls"]:
+            return 0.0
+        return result["stages"][stage]["cpu_ns"] / NANOS_PER_SECOND / result["seconds"]
+    return (exclusive_rate(b2) - exclusive_rate(b1)) * nominal_seconds
+
+
 def compare(b1, b2, nominal_seconds):
     print(f"\nB2 − B1 CPU deltas NORMALIZED to {nominal_seconds}s "
           "(matched build/workload; actual durations may differ):")
@@ -238,12 +254,14 @@ def compare(b1, b2, nominal_seconds):
             print(f"  {stage:24} NOT_COMPARABLE: older schema")
             continue
         delta = normalized_cpu_delta(b1, b2, stage, nominal_seconds)
-        stage_sum += delta
+        stage_sum += comparable_cpu_delta(b1, b2, stage, nominal_seconds)
         a = b1["stages"][stage]
         b = b2["stages"][stage]
         calls_per_sec = b["calls"]/b2["seconds"] - a["calls"]/b1["seconds"]
         print(f"  {stage:24} {delta:+.4f} "
               f"calls_per_second_delta={calls_per_sec:+.3f}")
+    print("  Nested GL repack deltas are displayed, but excluded from the residual "
+          "on sides where comparable map/copy includes them.")
     residual = process_delta - stage_sum
     print(f"  {'UNKNOWN_RESIDUAL':24} {residual:+.4f} "
           "(normalized process difference minus measured stage difference)")
@@ -321,12 +339,32 @@ def self_test():
     assert "heap_trim" not in old_v2["stages"]
     with TemporaryDirectory() as directory:
         path = Path(directory) / "mixed-optional-stage.jsonl"
-        path.write_text("\n".join(json.dumps(row) for row in (old_v2_a, b)) + "\n", encoding="utf-8")
-        try:
-            load(path)
-            raise AssertionError("inconsistent optional heap_trim presence accepted")
-        except ValueError as error:
-            assert "inconsistent optional heap_trim" in str(error)
+        # Independently omit exactly one optional stage, so the expected error
+        # is specific and does not depend on hash seed or other stage additions.
+        for stage in sorted(OPTIONAL_SCHEMA2_STAGES):
+            partial = {**a, "stages": {k: v for k, v in a["stages"].items() if k != stage}}
+            path.write_text("\n".join(json.dumps(row) for row in (partial, b)) + "\n",
+                            encoding="utf-8")
+            try:
+                load(path)
+                raise AssertionError(f"inconsistent optional {stage} presence accepted")
+            except ValueError as error:
+                assert f"inconsistent optional {stage} stage presence" in str(error)
+
+    # CPU residual must not subtract a nested repack interval twice.
+    outer, inner = "quick_gl_gpu_map_copy", "quick_gl_cpu_repack"
+    left = {"seconds": 10.0, "stages": {outer: {"calls": 2, "cpu_ns": 400_000_000},
+                                         inner: {"calls": 2, "cpu_ns": 200_000_000}}}
+    right = {"seconds": 10.0, "stages": {outer: {"calls": 3, "cpu_ns": 800_000_000},
+                                          inner: {"calls": 3, "cpu_ns": 500_000_000}}}
+    assert abs(normalized_cpu_delta(left, right, inner, 10) - 0.3) < 1e-9
+    assert abs(comparable_cpu_delta(left, right, inner, 10)) < 1e-9
+    assert abs(comparable_cpu_delta(left, right, outer, 10) - 0.4) < 1e-9
+    legacy_left = {"seconds": 10.0, "stages": {inner: left["stages"][inner]}}
+    assert abs(comparable_cpu_delta(legacy_left, right, inner, 10) - 0.3) < 1e-9
+    no_outer_left = {"seconds": 10.0, "stages": {
+        outer: {"calls": 0, "cpu_ns": 0}, inner: left["stages"][inner]}}
+    assert abs(comparable_cpu_delta(no_outer_left, right, inner, 10) + 0.2) < 1e-9
 
     legacy_a = {**a, "schema": 1, "stages": {
         key: value for key, value in a["stages"].items() if key not in NEW_STAGES}}
