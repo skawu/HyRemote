@@ -29,6 +29,10 @@
 #include <string>
 #include <thread>
 
+#if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO) && HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
+#include "quick/quick_gl_pbo_capture_source.hpp"
+#endif
+
 namespace HyRemote::detail::p1perf {
 
 enum class Stage : std::size_t {
@@ -307,13 +311,22 @@ public:
         if (!m_enabled)
             return;
         std::lock_guard<std::mutex> lock(m_writeMutex);
+        if (!m_enabled)
+            return;
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             Clock::now() - m_start).count();
+        // Temporary V0.3.6.0 field diagnostic: one process-wide bounded window.
+        if (elapsed >= 900000 || m_reportCount >= 900) {
+            m_traceEnabled = false;
+            m_enabled = false;
+            return;
+        }
         // Several AccessInstance instances may coexist. Allow only one sample
         // per ~second even when multiple object-owned reporters tick together.
         if (elapsed - m_lastReportMs < 750)
             return;
         m_lastReportMs = elapsed;
+        ++m_reportCount;
         writeSnapshotLocked(elapsed);
         flushFrameTraceLocked();
     }
@@ -371,6 +384,20 @@ private:
             std::fprintf(file, "%s\"%s\":%llu", i ? "," : "", kBackendNames[i],
                          static_cast<unsigned long long>(
                              m_quickBackends[i].load(std::memory_order_relaxed)));
+        std::fputs("},\"quick_gl_pbo_resources\":{", file);
+#if defined(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO) && HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
+        // Cumulative object lifecycle counters, not GPU memory or a coherent
+        // simultaneous snapshot. Compare only settled windows in one process.
+        const auto resources = quickGlPboResourceCounts();
+        std::fprintf(file,
+                     "\"available\":true,\"observed\":%s,\"buffers_created\":%u,"
+                     "\"buffers_deleted\":%u,\"workers_created\":%u,\"workers_retired\":%u",
+                     (resources.workersCreated || resources.buffersCreated) ? "true" : "false",
+                     resources.buffersCreated, resources.buffersDeleted,
+                     resources.workersCreated, resources.workersRetired);
+#else
+        std::fputs("\"available\":false,\"observed\":false", file);
+#endif
         std::fputs("}}\n", file);
         std::fclose(file);
     }
@@ -428,13 +455,14 @@ private:
 
     static constexpr std::size_t kTraceCapacity = 2048;
     using Clock = std::chrono::steady_clock;
-    bool m_enabled = false;
-    bool m_traceEnabled = false;
+    std::atomic<bool> m_enabled{false};
+    std::atomic<bool> m_traceEnabled{false};
     std::string m_path;
     std::string m_tracePath;
     Clock::time_point m_start{};
     std::uint64_t m_startCpuNs = 0;
     std::int64_t m_lastReportMs = -1000;
+    unsigned m_reportCount = 0;
     std::array<Counters, static_cast<std::size_t>(Stage::Count)> m_counters{};
     std::array<std::atomic<std::uint64_t>,
                static_cast<std::size_t>(QuickGraphicsBackend::Count)> m_quickBackends{};
@@ -457,7 +485,7 @@ public:
             return;
         m_thread = std::thread([this] {
             std::unique_lock<std::mutex> lock(m_mutex);
-            for (int second = 0; second < 300 && !m_stop; ++second) {
+            for (int second = 0; second < 900 && !m_stop; ++second) {
                 if (m_changed.wait_for(lock, std::chrono::seconds(1),
                                        [this] { return m_stop; }))
                     break;

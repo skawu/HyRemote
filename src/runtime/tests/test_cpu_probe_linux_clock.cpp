@@ -98,6 +98,9 @@ int main(int argc, char **argv)
         return 6;
     if (!check(json.find("\"schema\":2") != std::string::npos,
                "diagnostic schema 2 marker missing")
+        || !check(json.find("\"quick_gl_pbo_resources\":{\"available\":false,\"observed\":false}")
+                      != std::string::npos,
+                  "standalone probe must not invent GL resource evidence")
         || !check(json.find("\"process_cpu_valid\":true") != std::string::npos,
                "process CPU timestamp invalid")
         || !check(json.find("\"rfb_compare\":{\"calls\":1") != std::string::npos,
