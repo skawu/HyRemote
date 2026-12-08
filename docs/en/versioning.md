@@ -150,7 +150,7 @@ The latest published release is V0.3.5.2 (December 7, 2026), distributed as sour
 - **V0.3.5.2: latest published release** (December 7, 2026), source distribution; unqualified field outcomes #790/#567 remain open.
 - **V0.3.6.0: native capture productization #609 and the Qt5.15/qmake and Qt6/CMake build routes with Kit inheritance (#605, approved December 8, 2026)**, unreleased.
 - **V0.3.7.0: SDK development and diagnostics workbench**, existing results retained; final candidate qualification pending.
-- **V0.3.8.0: conditional Docker plan**.
+- **V0.3.8.0: build/test standardization and simplification (#1217), conditional Docker (#592)**.
 - **V0.4.0.0: NOT ACTIVE RC**, strictly qualification of already implemented functionality. It cannot absorb missing V0.3 Qt LTS/SDK/Tool feature implementation.
 
 This roadmap correction does not reopen retired V0.3.1/V0.3.2 slots, imply Qt6.5/6.12 pre-GA support, or authorize a release/tag before all mandatory acceptance and #95 release gates pass.
@@ -168,8 +168,8 @@ This roadmap correction does not reopen retired V0.3.1/V0.3.2 slots, imply Qt6.5
 | V0.3.5.0 | Host config/state paths and server-side static text watermark #591/#589 | **Released** (November 24, 2026) |
 | V0.3.6.0 | High-performance native capture productization and mainstream build-system completion #609/#605 | Development; trial HOLD |
 | V0.3.7.0 | HyRemoteTool SDK development and diagnostics workbench S1: static SDK/Qt Kit inspection, four-route guidance, read-only protocol/frame diagnostics, redacted report and local language #581–#586/#590 | Existing results retained; final candidate qualification pending |
-| V0.3.8.0 | Real user Qt app + HyRemote Docker deployment #592 | Conditional plan; actual container required |
-| Independent V0.3.x Feature (version pending) | Optional protocol-neutral SDK extension interface; standalone SDK and standard RFB preserved | Pre-RC ordering approved; exact version, implementation and release authorization pending |
+| V0.3.8.0 | Build/test standardization and simplification #1217; real user Qt app + HyRemote Docker deployment #592 | Planned; Docker conditional, actual container required |
+| V0.3.9.0 (planning candidate, not activated) | Optional protocol-neutral SDK extension interface; standalone SDK and standard RFB preserved | Pre-RC ordering approved; exact version, implementation and release authorization pending |
 | V0.4.0.0 | Qualification-only RC, **not development of missing features** | Inactive conditional RC |
 | V1.0.0.0 | Windows first GA qualified Qt5.15/Qt6.8 support contract | Not released |
 | V1.0.1.0 / V1.0.2.0 | Independently qualify Qt6.5 / Qt6.12 post-GA #605 | Planned, not activated |
