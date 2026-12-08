@@ -19,6 +19,12 @@ from pathlib import Path
 
 SNAKE_CASE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
 PUBLIC_HEADER = re.compile(r"^[A-Z][A-Za-z0-9]*\.h$")
+HEADER_GUARD = re.compile(
+    r"^\s*#\s*ifndef[ \t]+([A-Za-z_]\w*)[ \t]*\r?\n"
+    r"\s*#\s*define[ \t]+\1[ \t]*$",
+    re.MULTILINE,
+)
+HEADER_GUARD_END = re.compile(r"^\s*#\s*endif\b[^\n]*\s*\Z", re.MULTILINE)
 
 # Existing V1 files that predate the snake_case rule. Do not use this list to
 # approve new PascalCase files.
@@ -84,8 +90,11 @@ def check_repo(root: Path, added_files: set[str] | None = None) -> list[str]:
 
         if suffix in {".hpp", ".h"}:
             text = path.read_text(encoding="utf-8", errors="replace")
-            if "#pragma once" not in text:
-                findings.append(f"{relative}: header must use #pragma once")
+            guard = HEADER_GUARD.search(text) if path.name.endswith("_p.h") else None
+            if "#pragma once" not in text and not (
+                guard and HEADER_GUARD_END.search(text, guard.end())
+            ):
+                findings.append(f"{relative}: header must use #pragma once or a private-header include guard")
     return findings
 
 
@@ -100,6 +109,8 @@ def self_test() -> int:
             "src/integrations/qml/QmlRemoteAccess.cpp": "",
             "src/integrations/cpp/include/HyRemote/RemoteAccess.h": "#pragma once\n",
             "src/integrations/cpp/include/HyRemote/remote_access.h": "#pragma once\n",
+            "src/runtime/src/transport/hygood_p.h": "#ifndef HYGOOD_P_H\n#define HYGOOD_P_H\n#endif // HYGOOD_P_H\n",
+            "src/runtime/src/transport/hybad_p.h": "#ifndef HYBAD_P_H\n#define OTHER\n#endif\n",
             "tests/good_test.cpp": "",
             "tests/BadTest.cpp": "",
             "src/runtime/src/transport/new_file.cpp": "",
@@ -126,6 +137,7 @@ def self_test() -> int:
             "src/runtime/src/transport/missing_guard.hpp",
             "src/integrations/cpp/include/HyRemote/remote_access.h",
             "tests/BadTest.cpp",
+            "src/runtime/src/transport/hybad_p.h",
             "src/runtime/src/transport/new_file.cpp",
             "tools/hyremote-tool/new_tool_file.cpp",
             "src/runtime/src/transport/new_private.h",
