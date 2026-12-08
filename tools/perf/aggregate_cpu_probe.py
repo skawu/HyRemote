@@ -7,6 +7,8 @@ The per-stage CPU clocks are thread-local; asynchronous Quick GPU work and
 uncategorized Qt/driver threads stay in the explicitly reported remainder.
 """
 import argparse
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -110,7 +112,9 @@ def load(path: Path):
             samples.append(row)
     if len(samples) < 2:
         raise ValueError(f"{path}: at least two snapshots required")
-    for stage in OPTIONAL_SCHEMA2_STAGES:
+    for stage in STAGES:
+        if stage not in OPTIONAL_SCHEMA2_STAGES:
+            continue
         present = stage in samples[0]["stages"]
         if any((stage in row["stages"]) != present for row in samples[1:]):
             raise ValueError(f"{path}: inconsistent optional {stage} stage presence")
@@ -174,6 +178,16 @@ def measure(samples, warmup_ms: int, seconds: int):
             "backends": backend_counts}
 
 
+def accounted_stage_cpu(result, stage):
+    """CPU seconds to sum once; nested repack is included by the outer scope."""
+    if stage in WALL_ONLY or stage in COUNT_ONLY or stage not in result["stages"]:
+        return 0.0
+    if (stage in NESTED_CPU_STAGES and
+            result["stages"].get("quick_gl_gpu_map_copy", {}).get("calls")):
+        return 0.0
+    return result["stages"][stage]["cpu_ns"] / NANOS_PER_SECOND
+
+
 def print_result(label, result):
     print(f"{label}: {result['seconds']:.1f} s, process CPU "
           f"{result['process_cpu_seconds']:.4f} s "
@@ -193,10 +207,7 @@ def print_result(label, result):
                   "  (NOT CPU)")
             continue
         cpu = s["cpu_ns"] / NANOS_PER_SECOND
-        # The older probe did not instrument the outer map/copy scope.
-        if (stage not in NESTED_CPU_STAGES or
-                not result["stages"].get("quick_gl_gpu_map_copy", {}).get("calls")):
-            measured += cpu
+        measured += accounted_stage_cpu(result, stage)
         print(f"  {stage:24} calls={s['calls']:5} cpu_s={cpu:8.4f} "
               f"wall_s={s['wall_ns']/NANOS_PER_SECOND:8.4f} "
               f"bytes={s['bytes']:10} cpu_clock_misses={s['cpu_samples_missing']}")
@@ -238,17 +249,22 @@ def compare(b1, b2, nominal_seconds):
             print(f"  {stage:24} NOT_COMPARABLE: older schema")
             continue
         delta = normalized_cpu_delta(b1, b2, stage, nominal_seconds)
-        stage_sum += delta
+        # Account for the outer scope separately in each window. The nested
+        # delta is still printed for diagnosis, but never counted twice.
+        stage_sum += (accounted_stage_cpu(b2, stage) / b2["seconds"]
+                      - accounted_stage_cpu(b1, stage) / b1["seconds"]) * nominal_seconds
         a = b1["stages"][stage]
         b = b2["stages"][stage]
         calls_per_sec = b["calls"]/b2["seconds"] - a["calls"]/b1["seconds"]
         print(f"  {stage:24} {delta:+.4f} "
               f"calls_per_second_delta={calls_per_sec:+.3f}")
     residual = process_delta - stage_sum
+    print("  Nested repack is reported separately; residual counts it only once.")
     print(f"  {'UNKNOWN_RESIDUAL':24} {residual:+.4f} "
           "(normalized process difference minus measured stage difference)")
     print("  These are instrumented CPU-clock intervals, not sampling call-stack "
-          "attribution or causal proof. Report each actual window and repeat.")
+          "attribution or causal proof. Report each actual window.")
+    return residual
 
 
 def self_test():
@@ -336,8 +352,24 @@ def self_test():
     assert legacy["schema"] == 1
     assert "watermark_compose" not in legacy["stages"]
     assert legacy["backends"] is None
+    # Same-duration windows: 12s map/copy includes 8s repack, plus 6s encode.
+    # The old comparison wrongly subtracted 26s from the 18s process delta.
+    native_a = {"seconds": 60, "process_cpu_seconds": 12,
+                "stages": {key: dict(value) for key, value in base.items()}}
+    native_b = {"seconds": 60, "process_cpu_seconds": 30,
+                "stages": {key: dict(value) for key, value in base.items()}}
+    for stage, cpu in (("quick_gl_gpu_map_copy", 12),
+                       ("quick_gl_cpu_repack", 8), ("rfb_encode", 6)):
+        native_b["stages"][stage].update(calls=1, cpu_ns=cpu * NANOS_PER_SECOND)
+    assert accounted_stage_cpu(native_b, "quick_gl_gpu_map_copy") == 12
+    assert accounted_stage_cpu(native_b, "quick_gl_cpu_repack") == 0
+    with redirect_stdout(StringIO()):
+        assert abs(compare(native_a, native_b, 60)) < 1e-9
+    # Historical GL samples without an instrumented outer scope still count repack.
+    native_b["stages"]["quick_gl_gpu_map_copy"].update(calls=0, cpu_ns=0)
+    assert accounted_stage_cpu(native_b, "quick_gl_cpu_repack") == 8
     print("PASS: #609 schema v1/v2 compatibility, optional #790 heap_trim stage, "
-          "async-wall isolation")
+          "async-wall isolation, native nested CPU accounting")
 
 
 def main():
