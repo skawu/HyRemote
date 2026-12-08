@@ -197,6 +197,8 @@ void addRouteChecks(HySdkInspector::Report &report, const QString &sdkRoot,
     const QVector<Route> routes{
         { "cpp", "CPP",
           { QStringLiteral("include/HyRemote/RemoteAccess.h"),
+            QStringLiteral("include/HyRemote/RemoteAccessExport.h"),
+            QStringLiteral("lib/HyRemoteRemoteAccess.lib"),
             QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"),
             QStringLiteral("lib/cmake/HyRemote/HyRemoteTargets.cmake"),
             QStringLiteral("bin/HyRemoteRemoteAccess.dll") },
