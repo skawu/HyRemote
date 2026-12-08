@@ -1,12 +1,12 @@
-#include "framebuffer_view.h"
-#include "rfb_client.h"
-#include "language_preference.hpp"
-#include "connection_profile_store.hpp"
-#include "tool_diagnostic_session.hpp"
-#include "tool_diagnostics_dialog.hpp"
+#include "hyframebufferview.h"
+#include "hyrfbclient.h"
+#include "hylanguagepreference.h"
+#include "hyconnectionprofilestore.h"
+#include "hytooldiagnosticsession.h"
+#include "hytooldiagnosticsdialog.h"
 
 #ifdef HYREMOTE_TOOL_WORKBENCH
-#include "hy_tool_workbench.hpp"
+#include "hytoolworkbench.h"
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlError>

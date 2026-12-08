@@ -61,10 +61,10 @@ forbid_doc_token("docs/internal/async-capture-spike.md" "cmake -S research/async
                  "reproducer command for a removed async-capture harness")
 
 require_doc_token("docs/internal/qpa-capture-classification-qt-6.8.3.md"
-                  "`src/runtime/src/widgets/widget_target.cpp`"
+                  "`src/runtime/src/widgets/hywidgettarget.cpp`"
                   "canonical Widgets target source citation")
 require_doc_token("docs/internal/qpa-capture-classification-qt-6.8.3.md"
-                  "`src/runtime/src/quick/quick_target.cpp`"
+                  "`src/runtime/src/quick/hyquicktarget.cpp`"
                   "canonical Quick target source citation")
 forbid_doc_token("docs/internal/qpa-capture-classification-qt-6.8.3.md"
                  "`src/cpp/src/"

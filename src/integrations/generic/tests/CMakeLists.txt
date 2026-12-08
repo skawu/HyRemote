@@ -1,6 +1,6 @@
 if(TARGET Qt6::Widgets)
     add_executable(hyremote-generic-plugin-smoke
-        generic_plugin_smoke.cpp
+        hygenericpluginsmoke.cpp
     )
     target_compile_features(hyremote-generic-plugin-smoke PRIVATE cxx_std_17)
     target_link_libraries(hyremote-generic-plugin-smoke
@@ -25,10 +25,10 @@ endif()
 # #174: the Generic Plugin launch-syntax mapping, on its own so it neither needs Qt's plugin loader nor a real
 # adapter. It compiles the parser directly, the way the QPA frontend's config test does.
 add_executable(hyremote-generic-config-test
-    generic_config_test.cpp
+    hygenericconfigtest.cpp
     ../hygenericconfig.cpp
     # #589: position tokens are validated by the one shared watermark policy helper.
-    ${PROJECT_SOURCE_DIR}/src/runtime/src/detail/watermark_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/runtime/src/detail/hywatermarkpolicy.cpp
 )
 target_compile_features(hyremote-generic-config-test PRIVATE cxx_std_17)
 target_include_directories(hyremote-generic-config-test PRIVATE ${CMAKE_SOURCE_DIR}/src/runtime/src)

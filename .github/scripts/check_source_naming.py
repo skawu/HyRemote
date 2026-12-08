@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-SNAKE_CASE = re.compile(r"^[a-z0-9]+(?:_[a-z0-9]+)*$")
+LOWERCASE_SOURCE = re.compile(r"^hy[a-z0-9]+(?:_[a-z0-9]+)*$")
 PUBLIC_HEADER = re.compile(r"^[A-Z][A-Za-z0-9]*\.h$")
 HEADER_GUARD = re.compile(
     r"^\s*#\s*ifndef[ \t]+([A-Za-z_]\w*)[ \t]*\r?\n"
@@ -26,16 +26,29 @@ HEADER_GUARD = re.compile(
 )
 HEADER_GUARD_END = re.compile(r"^\s*#\s*endif\b[^\n]*\s*\Z", re.MULTILINE)
 
-# Existing V1 files that predate the snake_case rule. Do not use this list to
-# approve new PascalCase files.
+# Existing QML registration paths and Core interface paths are compatibility exceptions.
+# They are exact paths, not permission to add new exceptions.
 GRANDFATHERED = {
     "src/integrations/qml/QmlRemoteAccess.cpp",
     "src/integrations/qml/QmlRemoteAccess.h",
     "src/integrations/qml/QmlRemoteAccessDiagnostics.cpp",
 }
 
+CORE_INTERFACE_HEADERS = {
+    "src/core/include/hyremote/core/" + name + ".hpp"
+    for name in ("capabilities", "capture_source", "frame", "hyremote_core",
+                 "input", "session", "storage", "transport", "types")
+}
 PUBLIC_HEADER_ROOT = "src/integrations/cpp/include/HyRemote/"
-FIXED_SOURCE_STEMS = {"main"}
+FIXED_SOURCE_NAMES = {"main.cpp"}
+PRIVATE_LIBRARY_ROOTS = (
+    "src/core/src/", "src/runtime/src/", "src/integrations/cpp/src/",
+    "src/integrations/generic/", "src/integrations/qpa/",
+)
+
+
+def is_private_library_header(relative: str) -> bool:
+    return relative.startswith(PRIVATE_LIBRARY_ROOTS) and "/tests/" not in relative
 
 
 def is_public_header(relative: str) -> bool:
@@ -65,36 +78,35 @@ def check_repo(root: Path, added_files: set[str] | None = None) -> list[str]:
         if suffix not in {".cpp", ".hpp", ".h"}:
             continue
 
+        compatibility_path = relative in GRANDFATHERED or relative in CORE_INTERFACE_HEADERS
+        # Keep the added-files input for the existing CI entry; migrated files
+        # must also be audited because Git reports renames separately from additions.
+        if added_files is not None and relative in added_files:
+            compatibility_path = False
+        private_header = suffix in {".hpp", ".h"} and is_private_library_header(relative)
         if is_public_header(relative):
             if not PUBLIC_HEADER.match(path.name):
                 findings.append(
                     f"{relative}: public header must be PascalCase .h "
                     f"(for example RemoteAccess.h)"
                 )
-        elif should_check_source(relative):
-            if relative not in GRANDFATHERED and not SNAKE_CASE.match(path.stem):
-                findings.append(
-                    f"{relative}: new internal source/test file must be snake_case"
-                )
-            if (
-                added_files is not None
-                and relative in added_files
-                and relative not in GRANDFATHERED
-                and suffix in {".cpp", ".hpp", ".h"}
-                and path.stem not in FIXED_SOURCE_STEMS
-                and not path.stem.startswith("hy")
+        elif should_check_source(relative) and not compatibility_path:
+            if path.name not in FIXED_SOURCE_NAMES and (
+                not LOWERCASE_SOURCE.match(path.stem)
             ):
-                findings.append(
-                    f"{relative}: new project-owned source/test file must use the hy prefix"
-                )
+                findings.append(f"{relative}: project-owned source/test file must use lowercase hy naming")
+            if private_header and not path.name.endswith("_p.h"):
+                findings.append(f"{relative}: private library header must use _p.h")
 
         if suffix in {".hpp", ".h"}:
             text = path.read_text(encoding="utf-8", errors="replace")
-            guard = HEADER_GUARD.search(text) if path.name.endswith("_p.h") else None
-            if "#pragma once" not in text and not (
-                guard and HEADER_GUARD_END.search(text, guard.end())
-            ):
-                findings.append(f"{relative}: header must use #pragma once or a private-header include guard")
+            guard = HEADER_GUARD.search(text)
+            has_guard = bool(guard and HEADER_GUARD_END.search(text, guard.end()))
+            if private_header and not compatibility_path:
+                if not has_guard:
+                    findings.append(f"{relative}: private library header must use an include guard")
+            elif "#pragma once" not in text and not has_guard:
+                findings.append(f"{relative}: header must use #pragma once or an include guard")
     return findings
 
 
@@ -102,45 +114,45 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         files = {
-            "src/runtime/src/transport/good_file.cpp": "",
+            "src/runtime/src/transport/hygood.cpp": "",
+            "src/runtime/src/transport/hygood_win.cpp": "",
+            "src/runtime/src/transport/legacy_file.cpp": "",
+            "src/runtime/src/transport/hy_bad.cpp": "",
             "src/runtime/src/transport/BadFile.cpp": "",
-            "src/runtime/src/transport/good_header.hpp": "#pragma once\n",
-            "src/runtime/src/transport/missing_guard.hpp": "#ifndef X\n",
+            "src/runtime/src/transport/hyold.hpp": "#pragma once\n",
+            "src/runtime/src/transport/hymissingguard_p.h": "#ifndef X\n",
             "src/integrations/qml/QmlRemoteAccess.cpp": "",
+            "src/core/include/hyremote/core/frame.hpp": "#pragma once\n",
+            "src/core/include/hyremote/core/new_interface.hpp": "#pragma once\n",
             "src/integrations/cpp/include/HyRemote/RemoteAccess.h": "#pragma once\n",
             "src/integrations/cpp/include/HyRemote/remote_access.h": "#pragma once\n",
             "src/runtime/src/transport/hygood_p.h": "#ifndef HYGOOD_P_H\n#define HYGOOD_P_H\n#endif // HYGOOD_P_H\n",
             "src/runtime/src/transport/hybad_p.h": "#ifndef HYBAD_P_H\n#define OTHER\n#endif\n",
-            "tests/good_test.cpp": "",
+            "tests/hygoodtest.cpp": "",
             "tests/BadTest.cpp": "",
-            "src/runtime/src/transport/new_file.cpp": "",
-            "src/runtime/src/transport/hy_new_file.cpp": "",
+            "tests/hytestsupport.h": "#pragma once\n",
+            "examples/main.cpp": "",
             "tools/hyremote-tool/new_tool_file.cpp": "",
-            "src/runtime/src/transport/new_private.h": "#pragma once\n",
-            "src/runtime/src/transport/hy_new_private.h": "#pragma once\n",
+            "tools/hyremote-tool/hytool.h": "#pragma once\n",
         }
         for relative, text in files.items():
             target = root / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
 
-        added_files = {
-            "src/runtime/src/transport/new_file.cpp",
-            "src/runtime/src/transport/hy_new_file.cpp",
-            "tools/hyremote-tool/new_tool_file.cpp",
-            "src/runtime/src/transport/new_private.h",
-            "src/runtime/src/transport/hy_new_private.h",
-        }
+        added_files = {"tools/hyremote-tool/new_tool_file.cpp"}
         findings = check_repo(root, added_files)
         expected = {
+            "src/runtime/src/transport/legacy_file.cpp",
+            "src/runtime/src/transport/hy_bad.cpp",
             "src/runtime/src/transport/BadFile.cpp",
-            "src/runtime/src/transport/missing_guard.hpp",
+            "src/runtime/src/transport/hyold.hpp",
+            "src/runtime/src/transport/hymissingguard_p.h",
+            "src/core/include/hyremote/core/new_interface.hpp",
             "src/integrations/cpp/include/HyRemote/remote_access.h",
-            "tests/BadTest.cpp",
             "src/runtime/src/transport/hybad_p.h",
-            "src/runtime/src/transport/new_file.cpp",
+            "tests/BadTest.cpp",
             "tools/hyremote-tool/new_tool_file.cpp",
-            "src/runtime/src/transport/new_private.h",
         }
         actual = {finding.split(":", 1)[0] for finding in findings}
         if actual != expected:

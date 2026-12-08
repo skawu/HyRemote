@@ -1,5 +1,5 @@
 add_executable(hyremote-qpa-proxy-smoke
-    qpa_proxy_smoke.cpp
+    hyqpaproxysmoke.cpp
 )
 
 set_target_properties(hyremote-qpa-proxy-smoke PROPERTIES AUTOMOC ON)
@@ -10,7 +10,7 @@ add_dependencies(hyremote-qpa-proxy-smoke hyremote-qpa-platform)
 
 # Native-semantics qualification remains mandatory for the exact Qt private-ABI QPA payload.
 add_executable(hyremote-qpa-native-semantics
-    qpa_native_semantics.cpp
+    hyqpanativesemantics.cpp
 )
 set_target_properties(hyremote-qpa-native-semantics PROPERTIES AUTOMOC ON)
 target_compile_features(hyremote-qpa-native-semantics PRIVATE cxx_std_17)
@@ -21,10 +21,10 @@ add_dependencies(hyremote-qpa-native-semantics hyremote-qpa-platform)
 # QPA owns only launch/configuration vocabulary. Application-surface composition is tested by
 # src/runtime/tests and must not be rebuilt through QPA-owned predecessor sources.
 add_executable(hyremote-qpa-remote-config-test
-    qpa_remote_config_test.cpp
+    hyqparemoteconfigtest.cpp
     ../hyqpaconfig.cpp
     # #589: position tokens are validated by the one shared watermark policy helper.
-    ${PROJECT_SOURCE_DIR}/src/runtime/src/detail/watermark_policy.cpp
+    ${PROJECT_SOURCE_DIR}/src/runtime/src/detail/hywatermarkpolicy.cpp
 )
 target_compile_features(hyremote-qpa-remote-config-test PRIVATE cxx_std_17)
 # #589: the launch vocabulary parser validates watermark position tokens with the one shared policy helper, so the
@@ -46,7 +46,7 @@ if(TARGET Qt6::Widgets)
     target_link_libraries(hyremote-qpa-existing-app-build-check PRIVATE Qt6::Widgets)
 
     add_executable(hyremote-qpa-auto-remoteaccess-smoke
-        qpa_auto_remoteaccess_smoke.cpp
+        hyqpaautoremoteaccesssmoke.cpp
     )
     target_compile_features(hyremote-qpa-auto-remoteaccess-smoke PRIVATE cxx_std_17)
     target_link_libraries(hyremote-qpa-auto-remoteaccess-smoke
@@ -56,7 +56,7 @@ if(TARGET Qt6::Widgets)
 
 
     add_executable(hyremote-qpa-remote-failure-native-survival-smoke
-        qpa_remote_failure_native_survival_smoke.cpp
+        hyqparemotefailurenativesurvivalsmoke.cpp
     )
     target_compile_features(hyremote-qpa-remote-failure-native-survival-smoke PRIVATE cxx_std_17)
     target_link_libraries(hyremote-qpa-remote-failure-native-survival-smoke
@@ -69,7 +69,7 @@ if(TARGET Qt6::Widgets)
 
 
     add_executable(hyremote-qpa-multi-surface-connection-smoke
-        qpa_multi_surface_connection_smoke.cpp
+        hyqpamultisurfaceconnectionsmoke.cpp
     )
     target_compile_features(hyremote-qpa-multi-surface-connection-smoke PRIVATE cxx_std_17)
     target_link_libraries(hyremote-qpa-multi-surface-connection-smoke
@@ -79,7 +79,7 @@ if(TARGET Qt6::Widgets)
 
 
     add_executable(hyremote-qpa-widget-popup-connection-smoke
-        qpa_widget_popup_connection_smoke.cpp
+        hyqpawidgetpopupconnectionsmoke.cpp
     )
     target_compile_features(hyremote-qpa-widget-popup-connection-smoke PRIVATE cxx_std_17)
     target_link_libraries(hyremote-qpa-widget-popup-connection-smoke
@@ -92,7 +92,7 @@ if(TARGET Qt6::Widgets)
     find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS OpenGLWidgets)
     if(TARGET Qt6::OpenGLWidgets)
         add_executable(hyremote-qpa-widget-opengl-capture-smoke
-            qpa_widget_opengl_capture_smoke.cpp
+            hyqpawidgetopenglcapturesmoke.cpp
         )
         target_compile_features(hyremote-qpa-widget-opengl-capture-smoke PRIVATE cxx_std_17)
         target_link_libraries(hyremote-qpa-widget-opengl-capture-smoke
@@ -105,7 +105,7 @@ endif()
 
 if(TARGET Qt6::Quick)
     add_executable(hyremote-qpa-quick-multi-window-connection-smoke
-        qpa_quick_multi_window_connection_smoke.cpp
+        hyqpaquickmultiwindowconnectionsmoke.cpp
     )
     target_compile_features(hyremote-qpa-quick-multi-window-connection-smoke PRIVATE cxx_std_17)
     target_link_libraries(hyremote-qpa-quick-multi-window-connection-smoke

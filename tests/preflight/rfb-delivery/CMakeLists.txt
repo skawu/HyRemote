@@ -6,13 +6,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_executable(hyremote-rfb-delivery-preflight trle_preflight.cpp)
-add_executable(hyremote-rfb-incremental-preflight incremental_preflight.cpp)
+add_executable(hyremote-rfb-delivery-preflight hytrlepreflight.cpp)
+add_executable(hyremote-rfb-incremental-preflight hyincrementalpreflight.cpp)
 
 option(HYREMOTE_PREFLIGHT_WITH_ZRLE "Build the zlib-backed ZRLE comparison candidate" OFF)
 if(HYREMOTE_PREFLIGHT_WITH_ZRLE)
     find_package(ZLIB REQUIRED)
-    add_executable(hyremote-rfb-zrle-preflight zrle_preflight.cpp)
+    add_executable(hyremote-rfb-zrle-preflight hyzrlepreflight.cpp)
     target_link_libraries(hyremote-rfb-zrle-preflight PRIVATE ZLIB::ZLIB)
 endif()
 

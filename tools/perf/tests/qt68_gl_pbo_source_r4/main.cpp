@@ -3,9 +3,9 @@
 // It checks the real Core request→frame callback contract, immutable CPU storage,
 // four-quadrant pixel truth, request time/ID, and stop/restart on a visible window.
 #if defined(HYREMOTE_R4_D3D11)
-#include "quick/quick_d3d11_staging_capture_source.hpp"
+#include "quick/hyquickd3d11stagingcapturesource_p.h"
 #else
-#include "quick/quick_gl_pbo_capture_source.hpp"
+#include "quick/hyquickglpbocapturesource_p.h"
 #endif
 #include "hyremote/core/frame.hpp"
 #include "hyremote/core/storage.hpp"

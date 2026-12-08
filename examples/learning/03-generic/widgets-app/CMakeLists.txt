@@ -19,7 +19,7 @@ endif()
 
 add_executable(hyremote-learning-03-widgets main.cpp)
 # Canonical project-owned mark and application icon; no HyRemote Runtime API is linked for Generic examples.
-target_sources(hyremote-learning-03-widgets PRIVATE ../../../hyremote_branding.cpp ../../../../logo/hyremote-branding.qrc)
+target_sources(hyremote-learning-03-widgets PRIVATE ../../../hyremotebranding.cpp ../../../../logo/hyremote-branding.qrc)
 # #241: the native Windows file icon is separate acceptance from the Qt window icon.
 if(WIN32 AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../../logo/hyremote-app-icon.rc")
     target_sources(hyremote-learning-03-widgets PRIVATE

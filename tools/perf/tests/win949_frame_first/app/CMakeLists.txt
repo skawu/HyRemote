@@ -22,7 +22,7 @@ option(WIN949_WITH_CPP_API "Also build the C++-API fixture variant (Qt5.15 route
 find_package(QT NAMES Qt6 Qt5 REQUIRED COMPONENTS Quick)
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Quick)
 
-add_executable(win949-frame-fixture frame_fixture.cpp)
+add_executable(win949-frame-fixture hyframefixture.cpp)
 target_link_libraries(win949-frame-fixture PRIVATE Qt${QT_VERSION_MAJOR}::Quick)
 
 if(MSVC)
@@ -31,7 +31,7 @@ endif()
 
 if(WIN949_WITH_CPP_API)
     find_package(HyRemote CONFIG REQUIRED)
-    add_executable(win949-frame-fixture-cpp frame_fixture_cpp.cpp)
+    add_executable(win949-frame-fixture-cpp hyframefixturecpp.cpp)
     target_link_libraries(win949-frame-fixture-cpp PRIVATE
         Qt${QT_VERSION_MAJOR}::Quick
         HyRemote::RemoteAccess)

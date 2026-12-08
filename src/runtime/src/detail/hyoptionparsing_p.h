@@ -3,7 +3,7 @@
 
 #include <QString>
 
-#include "../access_types.hpp"
+#include "../hyaccesstypes_p.h"
 
 namespace HyRemote::detail {
 

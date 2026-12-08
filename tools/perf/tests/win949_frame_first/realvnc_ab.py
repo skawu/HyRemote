@@ -65,7 +65,7 @@ from PIL import Image
 
 SPAWNED_PROCESSES = []
 
-# Must match kMarkerPalette in app/fixture_scene.hpp.
+# Must match kMarkerPalette in app/hyfixturescene.h.
 MARK_PALETTE = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0),
                 (0, 0, 255), (255, 255, 0), (0, 255, 255), (255, 0, 255)]
 

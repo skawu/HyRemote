@@ -26,7 +26,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Network)
 find_package(OpenSSL REQUIRED)
 
-add_executable(hyremote-tls-transition-preflight test_qt_tls_transition_spike.cpp)
+add_executable(hyremote-tls-transition-preflight hytestqttlstransitionspike.cpp)
 
 target_link_libraries(hyremote-tls-transition-preflight
     PRIVATE

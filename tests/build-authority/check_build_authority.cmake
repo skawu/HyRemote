@@ -155,7 +155,7 @@ endfunction()
 
 set(project_options "${HYREMOTE_SOURCE_DIR}/cmake/HyRemoteProjectOptions.cmake")
 set(runtime_cmake "${HYREMOTE_SOURCE_DIR}/src/runtime/CMakeLists.txt")
-set(vnc_auth_source "${HYREMOTE_SOURCE_DIR}/src/runtime/src/transport/vnc_auth.cpp")
+set(vnc_auth_source "${HYREMOTE_SOURCE_DIR}/src/runtime/src/transport/hyvncauth.cpp")
 set(cpp_tests_cmake "${HYREMOTE_SOURCE_DIR}/src/integrations/cpp/tests/CMakeLists.txt")
 foreach(required_file "${project_options}" "${runtime_cmake}" "${vnc_auth_source}" "${cpp_tests_cmake}")
     if(NOT EXISTS "${required_file}")

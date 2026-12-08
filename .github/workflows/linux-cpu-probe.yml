@@ -6,9 +6,9 @@ on:
       - develop
     paths:
       - .github/workflows/linux-cpu-probe.yml
-      - src/runtime/src/detail/perf_probe.hpp
+      - src/runtime/src/detail/hyperfprobe_p.h
       - src/runtime/CMakeLists.txt
-      - src/runtime/tests/test_cpu_probe_linux_clock.cpp
+      - src/runtime/tests/hytestcpuprobelinuxclock.cpp
       - tools/perf/aggregate_cpu_probe.py
       - tools/perf/analyze_frame_trace.py
   workflow_dispatch:
@@ -29,7 +29,7 @@ jobs:
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread \
             -DHYREMOTE_ENABLE_CPU_PROBE=1 \
             -Isrc/runtime/src \
-            src/runtime/tests/test_cpu_probe_linux_clock.cpp \
+            src/runtime/tests/hytestcpuprobelinuxclock.cpp \
             -o /tmp/hyremote-linux-cpu-probe-test
       - name: Verify real process/thread CPU, stage scopes and JSON
         shell: bash

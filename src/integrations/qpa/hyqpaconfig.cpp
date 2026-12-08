@@ -1,7 +1,7 @@
 #include "hyqpaconfig_p.h"
 
 #include "detail/hyoptionparsing_p.h"
-#include "detail/watermark_policy.hpp"
+#include "detail/hywatermarkpolicy_p.h"
 
 #include <utility>
 

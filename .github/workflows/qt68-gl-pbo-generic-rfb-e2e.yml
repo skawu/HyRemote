@@ -7,11 +7,11 @@ on:
       - .github/workflows/qt68-gl-pbo-generic-rfb-e2e.yml
       - tools/perf/tests/qt68_gl_pbo_source_r4/generic_rfb_e2e.py
       - tools/perf/tests/qt68_gl_pbo_source_r4/prepare_generic_dynamic_fixture.py
-      - src/runtime/src/quick/quick_gl_pbo_capture_source.cpp
-      - src/runtime/src/quick/quick_target.cpp
-      - src/runtime/src/access_instance.cpp
-      - src/runtime/src/detail/viewer_capture_demand.hpp
-      - src/runtime/src/detail/perf_probe.hpp
+      - src/runtime/src/quick/hyquickglpbocapturesource.cpp
+      - src/runtime/src/quick/hyquicktarget.cpp
+      - src/runtime/src/hyaccessinstance.cpp
+      - src/runtime/src/detail/hyviewercapturedemand_p.h
+      - src/runtime/src/detail/hyperfprobe_p.h
       - tools/perf/analyze_frame_trace.py
       - src/runtime/CMakeLists.txt
   workflow_dispatch:

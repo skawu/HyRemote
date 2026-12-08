@@ -532,7 +532,7 @@ H.264/H.265/AV1 不是普通 RFB 优化的自动延续。
 
 已知历史信号：Windows 11/Qt6.8.3 的 **480×240 静态 Widgets** 真实 Viewer 测试中，未做采集节奏控制曾在 5 秒内消耗约 **6.75 CPU 秒（约单核 135%）**；限制采集节奏到 60 FPS 后观测约 **单核 1.3%–3.4%**。该结果仅是特定历史 SHA、短窗口、静态画面，并非当前安装包持续负载或普适 CPU 目标。来源：[`windows-real-viewer-performance-2026-10-22.md`](internal/windows-real-viewer-performance-2026-10-22.md)。
 
-**证据必须先可信：** `test_rfb_wire_robustness.cpp` 原始 `cpu_ms` 采用 `std::clock()`；在 MSVC 上它表示墙钟时间，不等于进程 CPU。#609 修复为 Windows `GetProcessTimes` 的用户态+内核态时间，额外记录 `wall_ms`、`cpu_one_core_percent`（100 表示一个逻辑核心满载，多线程可超过 100）；原 `cpu_ms` 键保持不变。该 synthetic RFB profile 的计量范围是**测试进程整体，包含测试 fixture、loopback peer 和 transport**，绝不可标成 Qt Host 专属 CPU、Viewer CPU 或纯编码时间。修复前的 Windows `cpu_ms` 历史数据不可与修复后的真实 CPU 数据直接比较。
+**证据必须先可信：** `hytestrfbwirerobustness.cpp` 原始 `cpu_ms` 采用 `std::clock()`；在 MSVC 上它表示墙钟时间，不等于进程 CPU。#609 修复为 Windows `GetProcessTimes` 的用户态+内核态时间，额外记录 `wall_ms`、`cpu_one_core_percent`（100 表示一个逻辑核心满载，多线程可超过 100）；原 `cpu_ms` 键保持不变。该 synthetic RFB profile 的计量范围是**测试进程整体，包含测试 fixture、loopback peer 和 transport**，绝不可标成 Qt Host 专属 CPU、Viewer CPU 或纯编码时间。修复前的 Windows `cpu_ms` 历史数据不可与修复后的真实 CPU 数据直接比较。
 
 后续 #609/#374 优先建立可比较的 Windows x86_64 真实安装路径：**本地应用不远程访问 → 0 viewer → 连接但静态 → W2 局部变化 → W3 输入 → W4 高动态 → 长时间稳定运行**；独立记录 Host/Viewer CPU 时间与墙钟窗口、每核等效利用率、RSS、分辨率、更新字节、FPS/Frame Age、P50/P95 交互响应和本地 Qt UI 健康。单个 5 秒读数不等于持续 CPU 保证；噪声和多核定义必须如实说明。
 

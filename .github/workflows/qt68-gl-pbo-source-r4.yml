@@ -5,11 +5,11 @@ on:
     paths:
       - .github/workflows/qt68-gl-pbo-source-r4.yml
       - src/runtime/CMakeLists.txt
-      - src/runtime/src/quick/quick_target.cpp
-      - src/runtime/src/quick/quick_gl_pbo_capture_source.*
-      - src/runtime/src/quick/quick_d3d11_staging_capture_source.*
-      - src/runtime/src/quick/quick_capture_backend.hpp
-      - src/runtime/src/detail/readback_frame_storage.hpp
+      - src/runtime/src/quick/hyquicktarget.cpp
+      - src/runtime/src/quick/hyquickglpbocapturesource*
+      - src/runtime/src/quick/hyquickd3d11stagingcapturesource*
+      - src/runtime/src/quick/hyquickcapturebackend_p.h
+      - src/runtime/src/detail/hyreadbackframestorage_p.h
       - tools/perf/tests/qt68_gl_pbo_source_r4/**
   workflow_dispatch:
 permissions:

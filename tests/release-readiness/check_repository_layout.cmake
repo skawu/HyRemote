@@ -160,7 +160,7 @@ foreach(forbidden_frontend_edge IN ITEMS
                  "the C++ frontend must not enter the shared runtime or another frontend")
 endforeach()
 read_repo_file("src/hyremote-shared-sources.pri" shared_sources)
-require_token("${shared_sources}" "HYREMOTE_CPP_SOURCES += src/integrations/cpp/src/remote_access.cpp"
+require_token("${shared_sources}" "HYREMOTE_CPP_SOURCES += src/integrations/cpp/src/hyremoteaccess.cpp"
               "the shared inventory lost its RemoteAccess facade")
 require_token("${cpp_cmake}" "hyremote_shared_sources(CPP _hyremote_cpp_sources)"
               "the C++ frontend lost its shared facade inventory")
@@ -172,7 +172,7 @@ require_token("${runtime_cmake}" "add_library(hyremote-remoteaccess SHARED"
               "common runtime no longer owns the shared RemoteAccess target")
 require_link_target("${runtime_cmake}" "HyRemote::Core"
                     "common runtime stopped composing the shared Core implementation")
-forbid_token("${runtime_cmake}" "remote_access.cpp"
+forbid_token("${runtime_cmake}" "hyremoteaccess.cpp"
              "common runtime must not own the Embedded C++ facade")
 
 require_token("${root_cmake}" "NAME hyremote-release-readiness-product-claims"
@@ -190,7 +190,7 @@ require_link_target("${qml_cmake}" "HyRemote::RemoteAccess"
                     "QML integration stopped linking the shared runtime payload")
 forbid_link_target("${qml_cmake}" "HyRemote::Core"
                    "QML integration must not link Core directly")
-forbid_token("${qml_cmake}" "remote_access.cpp"
+forbid_token("${qml_cmake}" "hyremoteaccess.cpp"
              "QML integration must not compile a second RemoteAccess facade")
 
 read_repo_file("src/integrations/generic/CMakeLists.txt" generic_cmake)
@@ -200,7 +200,7 @@ forbid_link_target("${generic_cmake}" "HyRemote::Core"
                    "Generic Plugin must not link Core directly")
 forbid_token("${generic_cmake}" "GuiPrivate"
              "Generic Plugin must not depend on Qt private/QPA APIs")
-forbid_token("${generic_cmake}" "remote_access.cpp"
+forbid_token("${generic_cmake}" "hyremoteaccess.cpp"
              "Generic Plugin must not compile the Embedded C++ facade")
 
 read_repo_file("src/integrations/qpa/CMakeLists.txt" qpa_cmake)
@@ -208,7 +208,7 @@ require_link_target("${qpa_cmake}" "HyRemote::RemoteAccess"
                     "QPA integration stopped linking the shared runtime payload")
 forbid_link_target("${qpa_cmake}" "HyRemote::Core"
                    "QPA platform payload must not link Core directly")
-forbid_token("${qpa_cmake}" "remote_access.cpp"
+forbid_token("${qpa_cmake}" "hyremoteaccess.cpp"
              "QPA platform payload must not compile a second RemoteAccess facade")
 
 foreach(module_cmake IN ITEMS
