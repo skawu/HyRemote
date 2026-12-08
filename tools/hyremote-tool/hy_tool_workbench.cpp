@@ -217,10 +217,13 @@ QVariantMap HyToolWorkbench::inspectionSummary() const
             continue;
         switch (check.result) {
         case HySdkInspector::Result::FailObserved:
-            if (check.id == QStringLiteral("version-match"))
-                mismatch = &check;
-            else if (!missing)
+            if (check.id == QStringLiteral("version-match")
+                || check.id == QStringLiteral("arch-match")) {
+                if (!mismatch)
+                    mismatch = &check;
+            } else if (!missing) {
                 missing = &check;
+            }
             break;
         case HySdkInspector::Result::UnknownSource:
             if (!unknown)
@@ -263,7 +266,8 @@ QString HyToolWorkbench::mismatchWarningText() const
 {
     const bool mismatch = [this]() {
         for (const HySdkInspector::Check &check : m_report.checks) {
-            if (check.id == QStringLiteral("version-match")
+            if ((check.id == QStringLiteral("version-match")
+                 || check.id == QStringLiteral("arch-match"))
                 && check.result != HySdkInspector::Result::PassObserved)
                 return true;
         }
@@ -821,6 +825,19 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     const HySdkInspector::Report belowMinimum = HySdkInspector::inspect(
         sdkRoot, QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-below-minimum"));
     ok = ok && checkResult(belowMinimum, QStringLiteral("version-match"), HySdkInspector::Result::FailObserved);
+
+    setSdkRoot(sdkRoot);
+    setKitRoot(QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-arch-mismatch"));
+    inspectSelectedPaths();
+    const QVariantMap archMismatch = inspectionSummary();
+    ok = ok && checkResult(m_report, QStringLiteral("version-match"), HySdkInspector::Result::PassObserved)
+             && checkResult(m_report, QStringLiteral("kit-binaries"), HySdkInspector::Result::PassObserved)
+             && checkResult(m_report, QStringLiteral("arch-match"), HySdkInspector::Result::FailObserved)
+             && archMismatch.value(QStringLiteral("status")).toString() == QStringLiteral("MISMATCH")
+             && archMismatch.value(QStringLiteral("reason")).toString() == HySdkInspector::localizedText(
+                    QStringLiteral("Declared architectures differ."), m_language == ToolLanguage::Chinese)
+             && !mismatchWarningText().isEmpty()
+             && guidance(QStringLiteral("cpp")).startsWith(mismatchWarningText());
 
     const HySdkInspector::Report noArch = HySdkInspector::inspect(
         sdkRoot, QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-no-arch"));

@@ -1491,6 +1491,9 @@ bool writeWorkbenchFixture(const QString &root)
                     QStringLiteral("5.15.2"), QStringLiteral("Qt5Core.lib"))
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-below-minimum")),
                     QStringLiteral("6.5.3"), QStringLiteral("Qt6Core.lib"))
+        && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-arch-mismatch")),
+                    QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"),
+                    QStringLiteral("arm64"))
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-no-arch")),
                     QStringLiteral("6.8.3"), QStringLiteral("Qt6Core.lib"), {})
         && writeKit(QDir(root).absoluteFilePath(QStringLiteral("kit-qt6-qmake-only")),
