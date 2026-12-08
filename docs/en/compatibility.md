@@ -4,7 +4,7 @@
 
 > Language / 语言: **English** | [中文](../compatibility.md)
 
-> **Current release status (2026-11-28):** The latest published release is `V0.3.5.1` (source distribution). This maintenance release declares no new Qt/platform/integration qualification cells; the qualified cells below remain the evidence-backed baseline. `V0.3.6.0` native capture and `V0.3.7.0` workbench are in-development trains, not published releases or new platform-support claims. See the [V0.3.5.1 release notes](../releases/v0.3.5.1.md) for current maintenance evidence.
+> **Current release status (2026-12-07):** The latest published release is `V0.3.5.2` (source distribution). This maintenance release declares no new Qt/platform/integration qualification cells; the qualified cells below remain the evidence-backed baseline. `V0.3.6.0` native capture and `V0.3.7.0` workbench are in-development trains, not published releases or new platform-support claims. See the [V0.3.5.2 release notes](../releases/v0.3.5.2.md) for current maintenance evidence.
 
 HyRemote states compatibility only for environments with an explicit product status. Similar Qt APIs, a nearby patch version, another operating system, or a comparable graphics backend do not create a support claim.
 

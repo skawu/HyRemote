@@ -164,6 +164,7 @@ public:
                 m_view->setInputEnabled(false);
                 m_client->setRemoteControlEnabled(false);
             }
+            retranslateUi();
         });
         connect(m_client, &RfbClient::stateChanged, this, [this](RfbClient::State state) {
             applyState(state);
@@ -184,15 +185,10 @@ public:
                           << " hotspot=" << hotspot.x() << ',' << hotspot.y() << std::endl;
             }
         });
-        connect(m_client, &RfbClient::serverNameChanged, this, [this](const QString &name) {
-            std::cout << "TOOL_CLIENT_SERVER name=" << name.toStdString() << std::endl;
-            m_serverInputAvailable = !name.contains(QStringLiteral("view-only"), Qt::CaseInsensitive);
-            if (!m_serverInputAvailable) {
-                m_control->setChecked(false);
-                m_view->setInputEnabled(false);
-                m_client->setRemoteControlEnabled(false);
-            }
-            retranslateUi();
+        connect(m_client, &RfbClient::serverNameChanged, this, [](const QString &name) {
+            Q_UNUSED(name)
+            // ServerInit name is untrusted metadata, not an input grant.
+            std::cout << "TOOL_CLIENT_SERVER name=[redacted]" << std::endl;
         });
         connect(m_client, &RfbClient::statsUpdated, this, [this](const RfbClient::Stats &stats) {
             m_lastStats = stats;
@@ -319,16 +315,13 @@ private:
                                ? text("断开", "Disconnect")
                                : text("连接", "Connect"));
         QString status = stateText(m_state, m_language);
-        if (m_state == RfbClient::State::Connected && !m_serverInputAvailable)
+        if (m_state == RfbClient::State::Connected && !m_client->remoteControlEnabled())
             status += text(" · 只读", " · view-only");
         m_status->setText(status);
         m_control->setText(text("允许远程控制", "Remote control"));
-        m_control->setToolTip(m_serverInputAvailable
-                                  ? text("未勾选时会话为只读，不发送鼠标或键盘事件。",
-                                         "When unchecked the session is view-only and no pointer or keyboard events are sent.")
-                                  : text("远程应用未开启远程输入。",
-                                         "The remote application has remote input disabled."));
-        m_control->setEnabled(m_state == RfbClient::State::Connected && m_serverInputAvailable);
+        m_control->setToolTip(text("勾选仅表示本地请求控制；远端应用仍决定是否接受输入。",
+                                   "Checking requests control locally; the remote application still decides whether to accept input."));
+        m_control->setEnabled(m_state == RfbClient::State::Connected);
         m_languageBox->setToolTip(text("界面语言", "Interface language"));
         m_fps->setText(QStringLiteral("FPS %1").arg(m_lastStats.fps, 0, 'f', 1));
         m_mbps->setText(QStringLiteral("%1 Mbit/s").arg(m_lastStats.mbitPerSecond, 0, 'f', 2));
@@ -395,7 +388,6 @@ private:
     RfbClient::Stats m_lastStats;
     QSize m_frameSize;
     QString m_lastErrorRaw;
-    bool m_serverInputAvailable = true;
 
     QLabel *m_brand = nullptr;
     QLabel *m_remoteLabel = nullptr;
