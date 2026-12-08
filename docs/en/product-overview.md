@@ -154,7 +154,7 @@ Applications must not manually copy internal HyRemote libraries or plugins, and 
 
 ## 6. Current product line: V0.3.5.1 maintenance release
 
-The latest published release is V0.3.5.1 (source distribution). V0.3.5.2 is an activated but unreleased customer-maintenance train; V0.3.6.0 is native capture productization and V0.3.7.0 is the SDK development and diagnostics workbench; neither is released. The current product line continues the V0.3.0.0 productization baseline and includes later maintenance releases; it declares no additional Qt/platform qualification. It includes:
+The latest published release is V0.3.5.2 (December 7, 2026; source distribution). The V0.3.6.0 native capture release candidate is under product qualification; the V0.3.7.0 SDK development and diagnostics workbench remains unreleased. The current product line continues the V0.3.0.0 productization baseline and includes later maintenance releases; it declares no additional Qt/platform qualification. It includes:
 
 - Windows x86_64 and Linux x86_64;
 - the Qt 6.8.3 reference SDK;

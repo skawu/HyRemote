@@ -54,7 +54,7 @@
 ### 冲突处理协议
 
 1. 本地 Owner 每次开始工作都从 `develop` 的当前 HEAD 读取本文件和 `.github/release/release-trains.json`，再读取本次责任 Issue；不得从旧分支或记忆中的路线图取版本。
-2. `PLANNED` 不等于 machine 登记或开发/发行资格。V0.3.4.0、V0.3.5.0、V0.3.5.1 已发布；V0.3.5.2 客户维护已发布；V0.3.6.0 原生及 V0.3.7.0 工作台范围须经受审路线图与 machine 记录同步；V0.3.8.0 及其他计划维持原条件；V0.4.0.0 仍为 `active:false`，V1.0.0.0 未完成 GA 资格。
+2. `PLANNED` 不等于 machine 登记或开发/发行资格。V0.3.4.0、V0.3.5.0、V0.3.5.1 已发布；V0.3.5.2 客户维护已发布；V0.3.6.0 原生及 V0.3.7.0 工作台范围已完成受审路线图与 machine 记录同步，仍须分别取得发行资格；V0.3.8.0 及其他计划维持原条件；V0.4.0.0 仍为 `active:false`，V1.0.0.0 未完成 GA 资格。
 3. 若 Issue #594/#605 的新决定与本文件不同，或本文件与 machine manifest 冲突，本地 Owner 不自行选一边、不开始依赖该冲突的 Feature，也不创建 release/tag/Supported 声明。将状态标为 `PLANNING_RECONCILIATION_REQUIRED`，由 Owner 在 #594 记录日期、旧→新版本、原因、依赖/用户/CI/支持范围影响，并提交路线图同步 PR；涉及 machine activation/mandatory 的再单独提交 machine PR。**只有相应审查 PR 合并后，新规划/机器状态才成为当前事实。**
 4. 新功能的 Issue 应链接到本路线图并记录其用户成果、验收、依赖和真实证据；Issue 不另行维护全局版本表。路线图每次改动须同步中英文版本摘要与本文件的回归检查。
 5. 任何证据缺失都保留 `NOT_RUN` / `UNQUALIFIED`；不能从“有计划”“有 train”“CI 通过其他单元”推断产品支持。
