@@ -155,6 +155,10 @@ def measure(samples, warmup_ms: int, seconds: int):
     window_sec = (last["elapsed_ms"] - first["elapsed_ms"]) / 1000.0
     if window_sec < seconds - 2 or window_sec > seconds + 2:
         raise ValueError(f"wanted {seconds}s, got {window_sec:.1f}s; extend the run")
+    return measure_span(first, last, window_sec)
+
+
+def measure_span(first, last, window_sec):
     process_seconds = (last["process_cpu_ns"] - first["process_cpu_ns"]) / NANOS_PER_SECOND
     stages = {}
     for stage in STAGES:
@@ -267,6 +271,125 @@ def compare(b1, b2, nominal_seconds):
     return residual
 
 
+FIELD_PHASES = ("R1", "R2", "R3", "R4", "R5a", "R5b", "R5c", "R5d")
+GL_FIELDS = ("buffers_created", "buffers_deleted", "workers_created",
+             "workers_retired", "invalidations")
+
+
+def validate_field(samples):
+    """Strict contract for the fixed field candidate, not legacy schema-2 logs."""
+    previous = None
+    previous_gl = None
+    for line, row in enumerate(samples, 1):
+        if (row.get("schema") != 2 or row.get("process_cpu_valid") is not True or
+                type(row.get("monotonic_ns")) is not int or row["monotonic_ns"] < 0):
+            raise ValueError(f"field sample {line}: missing/invalid schema, CPU or monotonic_ns")
+        missing = [stage for stage in STAGES if stage not in row["stages"]]
+        if missing:
+            raise ValueError(f"field sample {line}: missing stages {', '.join(missing)}")
+        if previous is not None and row["monotonic_ns"] <= previous:
+            raise ValueError(f"field sample {line}: nonmonotone monotonic_ns")
+        previous = row["monotonic_ns"]
+        gl = row.get("gl_pbo_resources")
+        if not isinstance(gl, dict) or type(gl.get("available")) is not bool:
+            raise ValueError(f"field sample {line}: missing/invalid gl_pbo_resources")
+        if gl["available"]:
+            if any(type(gl.get(key)) is not int or gl[key] < 0 for key in GL_FIELDS):
+                raise ValueError(f"field sample {line}: invalid GL resource counters")
+            if previous_gl is not None and any(gl[key] < previous_gl[key] for key in GL_FIELDS):
+                raise ValueError(f"field sample {line}: nonmonotone GL resource counters")
+            previous_gl = gl
+
+
+def field_windows(samples, windows):
+    """Cloud maps existing E02 boundaries into the probe's monotonic clock domain.
+
+    Select only snapshots inside each stable window, never nearest snapshots
+    outside it. Coverage flags describe evidence, not product qualification.
+    Missing phases and unavailable GL data remain explicit, never zero-filled.
+    R0 is intentionally external-only and is not in this probe file.
+    """
+    validate_field(samples)
+    if not isinstance(windows, dict) or set(windows) - set(FIELD_PHASES):
+        raise ValueError("field windows must be an object with R1 through R5d keys")
+    result = {}
+    previous_end = None
+    for phase in FIELD_PHASES:
+        if phase not in windows:
+            result[phase] = {"coverage": "MISSING_WINDOW"}
+            continue
+        bounds = windows[phase]
+        if (not isinstance(bounds, list) or len(bounds) != 2 or
+                any(type(t) is not int or t < 0 for t in bounds) or bounds[0] >= bounds[1] or
+                (previous_end is not None and bounds[0] < previous_end)):
+            raise ValueError(f"{phase}: invalid or overlapping monotonic window")
+        start, end = bounds
+        previous_end = end
+        selected = [row for row in samples if start <= row["monotonic_ns"] < end]
+        entry = {"bounds_ns": bounds, "sample_count": len(selected), "coverage": "PARTIAL"}
+        result[phase] = entry
+        if len(selected) < 2:
+            continue
+        first, last = selected[0], selected[-1]
+        a, b = first["monotonic_ns"], last["monotonic_ns"]
+        gaps = [y["monotonic_ns"] - x["monotonic_ns"] for x, y in zip(selected, selected[1:])]
+        start_gap, end_gap = a - start, end - b
+        max_gap = max(start_gap, end_gap, *gaps)
+        entry.update(first_ns=a, last_ns=b, start_gap_ns=start_gap, end_gap_ns=end_gap,
+                     max_gap_ns=max_gap, coverage=("COMPLETE" if end - start >= 60 * NANOS_PER_SECOND
+                                                     and max_gap <= 2 * NANOS_PER_SECOND else "PARTIAL"))
+        span = measure_span(first, last, (b - a) / NANOS_PER_SECOND)
+        measured = sum(accounted_stage_cpu(span, stage) for stage in STAGES)
+        entry.update(span, cpu_one_core_percent=100 * span["process_cpu_seconds"] / span["seconds"],
+                     unaccounted_cpu_seconds=span["process_cpu_seconds"] - measured)
+        gl_start, gl_end = first["gl_pbo_resources"], last["gl_pbo_resources"]
+        entry["gl_resources"] = ({"start": gl_start, "end": gl_end,
+                                  "delta": {k: gl_end[k] - gl_start[k] for k in GL_FIELDS}}
+                                 if all(row["gl_pbo_resources"]["available"] for row in selected) else None)
+    return result
+
+
+def field_self_test(base):
+    # Synthetic parser/oracle cases only: not field measurements.
+    def row(second, cpu, available=True):
+        return {"schema": 2, "pid": 1, "elapsed_ms": second * 1000,
+                "monotonic_ns": second * NANOS_PER_SECOND, "process_cpu_ns": cpu,
+                "process_cpu_valid": True, "stages": {k: dict(v) for k, v in base.items()},
+                "quick_grab_backend_counts": dict.fromkeys(BACKENDS, 0),
+                "gl_pbo_resources": {"available": available, **dict.fromkeys(GL_FIELDS, 0)}}
+    samples = [row(i, i * NANOS_PER_SECOND // 10) for i in range(61)]
+    # An out-of-window transition must not contribute to R1 CPU.
+    samples.append(row(61, 99 * NANOS_PER_SECOND))
+    windows = {"R1": [0, 60 * NANOS_PER_SECOND],
+               "R2": [61 * NANOS_PER_SECOND, 121 * NANOS_PER_SECOND]}
+    result = field_windows(samples, windows)
+    assert result["R1"]["coverage"] == "COMPLETE"
+    assert result["R1"]["sample_count"] == 60 and result["R1"]["seconds"] == 59
+    assert abs(result["R1"]["cpu_one_core_percent"] - 10) < 1e-9
+    assert result["R2"]["coverage"] == "PARTIAL" and result["R3"]["coverage"] == "MISSING_WINDOW"
+    samples[1]["gl_pbo_resources"] = {"available": False}
+    assert field_windows(samples, windows)["R1"]["gl_resources"] is None
+    # Remove a mandatory field stage, then independently corrupt the clock and GL counters.
+    for field, bad, expected in (("stages", {}, "missing stages"),
+                                 ("monotonic_ns", 0, "nonmonotone monotonic_ns"),
+                                 ("gl_pbo_resources", {"available": True}, "invalid GL resource")):
+        old = samples[1][field]
+        samples[1][field] = bad
+        try:
+            field_windows(samples, windows)
+            raise AssertionError(f"invalid field {field} accepted")
+        except ValueError as error:
+            assert expected in str(error)
+        finally:
+            samples[1][field] = old
+    assert field_windows(samples[:20] + samples[25:], windows)["R1"]["coverage"] == "PARTIAL"
+    try:
+        field_windows(samples, {"R1": [0, 60], "R2": [59, 120]})
+        raise AssertionError("overlapping field windows accepted")
+    except ValueError as error:
+        assert "overlapping" in str(error)
+
+
 def self_test():
     base = {stage: {"calls": 0, "cpu_ns": 0, "wall_ns": 0,
                     "bytes": 0, "cpu_samples_missing": 0} for stage in STAGES}
@@ -368,8 +491,9 @@ def self_test():
     # Historical GL samples without an instrumented outer scope still count repack.
     native_b["stages"]["quick_gl_gpu_map_copy"].update(calls=0, cpu_ns=0)
     assert accounted_stage_cpu(native_b, "quick_gl_cpu_repack") == 8
+    field_self_test(base)
     print("PASS: #609 schema v1/v2 compatibility, optional #790 heap_trim stage, "
-          "async-wall isolation, native nested CPU accounting")
+          "async-wall isolation, native nested CPU accounting, strict field windows")
 
 
 def main():
@@ -378,10 +502,19 @@ def main():
     parser.add_argument("--b2", type=Path, help="1-static-Viewer trace JSONL")
     parser.add_argument("--warmup-seconds", type=int, default=10)
     parser.add_argument("--seconds", type=int, default=40)
+    parser.add_argument("--field-log", type=Path, help="fixed candidate complete field JSONL")
+    parser.add_argument("--field-windows", type=Path, help="Cloud-mapped E02 phase bounds (monotonic ns)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         self_test()
+        return
+    if args.field_log is not None or args.field_windows is not None:
+        if not args.field_log or not args.field_windows or args.b1 or args.b2:
+            parser.error("field mode requires both --field-log and --field-windows, without --b1/--b2")
+        print(json.dumps(field_windows(load(args.field_log),
+                                       json.loads(args.field_windows.read_text(encoding="utf-8-sig"))),
+                         indent=2))
         return
     if not args.b1 or not args.b2:
         parser.error("both --b1 and --b2 are required")
