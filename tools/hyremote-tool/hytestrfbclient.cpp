@@ -116,6 +116,7 @@ public:
     }
 
     std::function<void()> onInputComplete;
+    bool cursorWithRaw = false;
 
     bool listen()
     {
@@ -175,8 +176,14 @@ private:
                     });
                 } else {
                     QTimer::singleShot(10, this, [this] {
-                        if (m_socket)
-                            m_socket->write(cursorMessage());
+                        if (m_socket) {
+                            QByteArray update = cursorMessage();
+                            if (cursorWithRaw) {
+                                update[3] = char(2);
+                                update += framebufferMessage(4, 2).mid(4);
+                            }
+                            m_socket->write(update);
+                        }
                     });
                     QTimer::singleShot(20, this, [this] {
                         if (m_socket)
@@ -452,6 +459,74 @@ void verifyServerNameIsNotControlGrant()
     recycled.disconnectFromHost();
 }
 
+void verifyServerNameCancellation()
+{
+    FakeRfbServer server;
+    if (!server.listen()) {
+        CHECK(false && "cancellation fake server could not listen");
+        return;
+    }
+
+    RfbClient client;
+    QEventLoop loop;
+    bool nameSeen = false;
+    bool connected = false;
+    bool frameSeen = false;
+    QObject::connect(&client, &RfbClient::stateChanged, &loop,
+                     [&](RfbClient::State state) {
+                         if (state == RfbClient::State::Connected)
+                             connected = true;
+                     });
+    QObject::connect(&client, &RfbClient::frameUpdated, &loop,
+                     [&](const QImage &) { frameSeen = true; });
+    QObject::connect(&client, &RfbClient::serverNameChanged, &loop,
+                     [&](const QString &) {
+                         nameSeen = true;
+                         client.disconnectFromHost();
+                         loop.quit();
+                     });
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    client.connectToHost(QStringLiteral("127.0.0.1"), server.port());
+    loop.exec();
+    CHECK(nameSeen);
+    CHECK(!connected);
+    CHECK(!frameSeen);
+    CHECK(client.state() == RfbClient::State::Disconnected);
+    CHECK(!client.remoteControlEnabled());
+}
+
+void verifyCursorCancellation()
+{
+    FakeRfbServer server;
+    server.cursorWithRaw = true;
+    if (!server.listen()) {
+        CHECK(false && "cursor cancellation fake server could not listen");
+        return;
+    }
+
+    RfbClient client;
+    QEventLoop loop;
+    bool cursorSeen = false;
+    bool frameSeen = false;
+    QObject::connect(&client, &RfbClient::frameUpdated, &loop,
+                     [&](const QImage &) { frameSeen = true; });
+    QObject::connect(&client, &RfbClient::cursorUpdated, &loop,
+                     [&](const QImage &cursor, const QPoint &) {
+                         if (cursor.isNull())
+                             return;
+                         cursorSeen = true;
+                         client.disconnectFromHost();
+                         loop.quit();
+                     });
+    QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+    client.connectToHost(QStringLiteral("127.0.0.1"), server.port());
+    loop.exec();
+    CHECK(cursorSeen);
+    CHECK(!frameSeen);
+    CHECK(client.state() == RfbClient::State::Disconnected);
+    CHECK(!client.remoteControlEnabled());
+}
+
 void verifyUntrustedRefusalReasons()
 {
     struct Case {
@@ -542,6 +617,8 @@ int main(int argc, char **argv)
     CHECK(rfbWheelMaskForDelta(-120) == 0x10);
 
     verifyServerNameIsNotControlGrant();
+    verifyServerNameCancellation();
+    verifyCursorCancellation();
     verifyUntrustedRefusalReasons();
 
     {
