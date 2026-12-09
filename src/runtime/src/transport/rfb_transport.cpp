@@ -2824,18 +2824,18 @@ bool runRfbSettleBoundaryRegression()
     client.settleDeadline = std::chrono::steady_clock::now()
         - std::chrono::milliseconds(1);
     const bool expiredImmediate = !client.shouldHoldSettledContinuous();
-    RfbDamageRegion small;
-    small.add({0, 0, 16, 16});
-    RfbDamageRegion large;
-    large.add({0, 0, 64, 64});
+    RfbDamageRegion smallDamage;
+    smallDamage.add({0, 0, 16, 16});
+    RfbDamageRegion largeDamage;
+    largeDamage.add({0, 0, 64, 64});
     constexpr std::uint64_t frameArea = 128U * 128U;
     const auto first = std::chrono::steady_clock::now();
-    client.noteFramebufferWrite(rfbDamageCoversPercent(small, frameArea, kLargeDamageSettlePercent), first);
+    client.noteFramebufferWrite(rfbDamageCoversPercent(smallDamage, frameArea, kLargeDamageSettlePercent), first);
     const bool smallDoesNotStart = client.lastLargeUpdateSentAt.time_since_epoch().count() == 0;
-    client.noteFramebufferWrite(rfbDamageCoversPercent(large, frameArea, kLargeDamageSettlePercent),
+    client.noteFramebufferWrite(rfbDamageCoversPercent(largeDamage, frameArea, kLargeDamageSettlePercent),
                                 first + std::chrono::milliseconds(1));
     const auto largeWrittenAt = client.lastLargeUpdateSentAt;
-    client.noteFramebufferWrite(rfbDamageCoversPercent(small, frameArea, kLargeDamageSettlePercent),
+    client.noteFramebufferWrite(rfbDamageCoversPercent(smallDamage, frameArea, kLargeDamageSettlePercent),
                                 first + std::chrono::milliseconds(2));
     const bool largeStartsAndSmallDoesNotExtend =
         largeWrittenAt == first + std::chrono::milliseconds(1)
