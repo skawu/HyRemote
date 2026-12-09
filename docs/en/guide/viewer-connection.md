@@ -162,7 +162,7 @@ Headless/offscreen execution alone cannot qualify every physical display/keyboar
 
 Current release:
 
-- default bind is loopback;
+- default bind is `0.0.0.0:5921` (all host IPv4 interfaces);
 - remote input is disabled by default;
 - `Insecure` is unauthenticated and unencrypted: the listener is for a **trusted LAN only** and is **not Internet-safe**;
 - `Authenticated` is available only when HyRemote was built with the transport-security capability and a valid security descriptor is configured; it currently provides VNC authentication without stream encryption;

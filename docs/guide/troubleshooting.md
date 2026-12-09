@@ -220,7 +220,7 @@ V0.1 不提供加密 RFB stream。
 
 如果你遇到：
 
-- 非回环启动被拒绝；
+- 指定的本机地址或网卡无法监听；
 - `AuthenticatedEncrypted` 无法启动；
 - viewer password 与预期不一致；
 

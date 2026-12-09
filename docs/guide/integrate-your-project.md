@@ -1,8 +1,9 @@
 # 将 HyRemote 集成到你的 Qt 项目
 
-这是 HyRemote 的**唯一默认入口**。按顺序读完并执行，你就能把一个普通的 Qt 应用变成可被 VNC viewer 远程查看、并在需要时远程控制的应用——不需要先读架构、输入模型或仓库布局文档。
+这是 HyRemote 的默认用户接入指南。沿用应用现有 Qt Kit，先确定构建路线，再完成接入与连接。
 
-**本文所有命令都在真实安装树上实际执行过**（Windows x86_64 / Qt 6.8.3 / MinGW / CMake 3.21+ / C++17；POSIX 给出对应写法）。文档里出现的每个路径与文件名都取自真实产物，不是示意。
+- **Qt 5.15 / qmake**：Windows x64 MSVC C++/Widgets 应用直接按 [qmake 源码构建与应用接入](install.md#qt-515qmake-源码构建与应用接入) 执行；使用同一个 Kit，不需要 CMake package、manifest 或 `hyremote_deploy()`。C++ API 示例仍适用，但不要照搬本文 Qt6 的构建及部署命令。
+- **Qt 6 / CMake**：继续阅读本文。下文保留早期 Qt 6.8.3 MinGW 安装树的命令和文件名示例，实际构建应使用应用已有 Kit 的真实路径与产物；它们不构成当前版本 MinGW 或其他平台的资格声明。当前兼容边界见 [兼容性](../compatibility.md)。
 
 ---
 
@@ -591,7 +592,7 @@ hyremote_deploy(TARGET MyApp QPA)
 | `:5921` 没有监听 | 应用没起来、`start()` 失败、或状态是 `Unavailable` | 看应用日志与 `remote.lastError()`；`Unavailable` 表示配置的接口当前没有可用 IPv4，接口恢复后监听会自动回来 |
 | `:5921` 被占用 | 别的进程已在监听 | 换端口：`remote.setPort(...)`（仅在 `Stopped` 时可改），或先停掉占用者 |
 | viewer 连不上，但本机能连 | 选了 loopback，或连错 IP | 用 `<HOST_LAN_IP>`；确认 `0.0.0.0:5921` 在监听 |
-| 另一台机器彻底连不上 | Windows Firewall 拦截，或不在同一 LAN | 在 Host 上允许该应用的入站连接（或放行 TCP 5921）；确认两台机器在同一子网 |
+| 另一台机器彻底连不上 | Windows Firewall 拦截，或不在同一 LAN | 仅在可信网络和授权来源范围内允许该应用的入站连接（或 TCP 5921）；确认两台机器在同一子网，不向公网开放 |
 | 能看画面，但鼠标键盘无效 | 远程输入默认是关的 | `remote.setRemoteInputEnabled(true)`（QML 下 `enabled: true` + `remoteInputEnabled: true`） |
 | 本机切到别的应用后再回来，远程端对焦行为异常 | application-scoped focus 限制 | 这是已知限制：焦点语义按应用作用域工作，不承诺跨应用的 OS 级焦点跟随 |
 

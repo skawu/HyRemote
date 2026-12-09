@@ -137,12 +137,12 @@ hyremote_deploy(TARGET MyQmlApp QML QPA)
 
 ## 安全边界
 
-V0.1 的 Shared Runtime 采用回环优先策略：
+Shared Runtime 的当前安全边界：
 
 - 默认绑定 `0.0.0.0`（本机全部 IPv4 接口），也可指定一个精确的本机 IPv4，或指定网卡；
 - 远程输入默认关闭；
-- 未认证非回环监听被拒绝；
-- `Authenticated` 可使用 RFB VNC authentication，但数据流不加密；
+- `Insecure` 未认证、未加密，在绑定范围内可达，仅用于可信局域网；
+- `Authenticated` 仅在构建包含传输安全能力且配置有效安全描述文件时提供 RFB VNC 认证，数据流仍不加密；
 - `AuthenticatedEncrypted` 在加密后端不可用时失败关闭。
 
 不要把当前产品直接暴露到公网。详见 [`../security.md`](../security.md)。
