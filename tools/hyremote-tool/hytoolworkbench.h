@@ -133,10 +133,6 @@ private:
     RfbClient::Stats m_stats;
     QImage m_lastFrame;
     QString m_sampleImage;
-    QString m_connectionState;
-    QString m_stageText;
-    QString m_failureText;
-    QString m_nextStep;
     QString m_eventsText;
 
     QString m_sdkRoot;
