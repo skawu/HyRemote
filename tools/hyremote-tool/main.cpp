@@ -10,9 +10,7 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlError>
-#ifdef HYREMOTE_TOOL_WORKBENCH
 #include <QQuickStyle>
-#endif
 #endif
 
 #include <QApplication>
