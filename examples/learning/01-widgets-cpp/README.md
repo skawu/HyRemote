@@ -55,7 +55,7 @@ the same source builds as part of the tree and needs no `find_package` step of i
 | --- | --- |
 | `--port <n>` | listener port the viewer connects to (default `5921`) |
 | `--remote-input` | enable remote keyboard/pointer input; without it the session is view-only |
-| `--loopback` | listen only on 127.0.0.1 for local testing; does not enable authentication or encryption |
+| `--loopback` | 仅监听 `127.0.0.1`，用于本机测试；不会启用认证或加密 |
 | `--test-seconds <n>` | exit by itself after `n` seconds (used by the smoke test) |
 
 ## Connect a viewer
@@ -69,7 +69,7 @@ vncviewer <host-lan-ip>:5921
 You should see this example's window. With `--remote-input` you can also drive it; without it the window is
 view-only, which is the default.
 
-For local input validation, use `--loopback` and enable remote input only in an authorized test session. The sample text field logs key and mouse press/release events. Use non-sensitive test text; the logs describe Qt events received by this example, not transport-level delivery or a complete product qualification.
+本机输入验证请使用 `--loopback`，仅在已授权的测试会话中启用远程输入。示例文本框记录键盘和鼠标的按下及释放事件，请使用非敏感测试内容。日志仅反映本示例实际收到的 Qt 事件，不能作为传输层交付或完整产品验收的证明。
 
 ## Expected result
 
