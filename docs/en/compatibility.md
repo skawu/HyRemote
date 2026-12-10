@@ -42,7 +42,7 @@ The V0.3.0.0 publication historically named **Qt 6.8.3 on Windows and Linux x86_
 
 The table describes the current product line only. It does not imply that every graphics configuration inside a Widgets or Quick application is qualified. Its 5.15.2 row is the original V0.3.0.0-era legacy record; the current state of every Qt 5 route was decided by Owner D2 (2026-10-27) and is stated in the current development-line table below.
 
-## Currently declared support cells (V0.3.4.0 historical qualification baseline)
+## Current development line: declared support cells (V0.3.4.0 historical qualification baseline)
 
 The table below records the exact qualification evidence obtained on the V0.3.4.0 candidate `c57dae0`. V0.3.5.1 and V0.3.5.2 carry the existing support scope forward without declaring additional cells. The D05 physical evidence belongs to V0.3.4.0; it was not rerun on the later maintenance releases. See the [V0.3.5.1](../releases/v0.3.5.1.md) and [V0.3.5.2](../releases/v0.3.5.2.md) release notes for their respective changes and evidence. Each cell is the combination of exact Qt patch, compiler/ABI, OS/architecture, integration route and UI target; one passing cell never implies another combination.
 
