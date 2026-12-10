@@ -2,6 +2,8 @@
 
 > **December 8, 2026 product decision:** Starting with V0.3.7.0, HyRemote uses one four-part product version, coordinated product roadmap and joint acceptance. This public roadmap is the SDK/Runtime/Tool scope projection, not a separate product-version sequence. Repository source, licensing, Git Flow, standalone SDK consumption and component release gates remain independent. Component qualification does not imply complete product delivery. Urgent component maintenance can proceed under existing authority with an explicit limited delivery scope, without a separate product version sequence. Preserve historical releases and the frozen V0.3.6.0 trial; numbering does not activate a train or authorize release.
 
+> **December 10, 2026 coordinated roadmap decision (public scope):** Prepare the optional protocol-neutral SDK extension planned for V0.3.9.0 in parallel with V0.3.8.0 build/test improvements, without waiting for unrelated releases or component acceptance. Formal implementation remains subject to reviewed admission under #1041/#594. Standalone SDK build, installation, standard RFB interoperability and existing Windows GA qualification remain independent. Complete product delivery requires evidence for every applicable component; this repository's qualification alone is not complete product delivery. Historical releases, frozen candidates, Qt support scope, machine trains, security and release authority remain unchanged.
+
 # HyRemote Versioning and Product Milestones
 
 > Language / 语言: **English** | [中文](../versioning.md)
