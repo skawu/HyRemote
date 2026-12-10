@@ -4,7 +4,7 @@
 
 > Language / 语言: **English** | [中文](../compatibility.md)
 
-> **Current release status (2026-11-28):** The latest published release is `V0.3.5.1` (source distribution). This maintenance release declares no new Qt/platform/integration qualification cells; the qualified cells below remain the evidence-backed baseline. `V0.3.6.0` native capture and `V0.3.7.0` workbench are in-development trains, not published releases or new platform-support claims. See the [V0.3.5.1 release notes](../releases/v0.3.5.1.md) for current maintenance evidence.
+> **Current release status:** The latest published release is [V0.3.5.2](../releases/v0.3.5.2.md) (2026-12-07, source distribution). Neither V0.3.5.1 nor V0.3.5.2 declares additional Qt/platform/integration qualification cells; the exact evidence below remains the baseline. V0.3.6.0 native capture and V0.3.7.0 workbench are not yet published and do not expand support claims.
 
 HyRemote states compatibility only for environments with an explicit product status. Similar Qt APIs, a nearby patch version, another operating system, or a comparable graphics backend do not create a support claim.
 
@@ -42,9 +42,9 @@ The V0.3.0.0 publication historically named **Qt 6.8.3 on Windows and Linux x86_
 
 The table describes the current product line only. It does not imply that every graphics configuration inside a Widgets or Quick application is qualified. Its 5.15.2 row is the original V0.3.0.0-era legacy record; the current state of every Qt 5 route was decided by Owner D2 (2026-10-27) and is stated in the current development-line table below.
 
-## Current development line: V0.3.4.0 exact cells (historical qualification baseline; V0.3.5.1 declares no new cells)
+## Currently declared support cells (V0.3.4.0 historical qualification baseline)
 
-The table below records the exact Qt/platform/integration qualification evidence obtained on the V0.3.4.0 candidate `c57dae0`; it remains the historical baseline for the currently declared support cells. V0.3.5.1 carries these existing cells forward but its maintenance notes do not declare additional Qt/platform qualification. The V0.3.4.0 D05 physical evidence must not be described as rerun on V0.3.5.1. Current maintenance evidence is in the [V0.3.5.1 release notes](../releases/v0.3.5.1.md). A cell is the full combination of exact Qt patch, compiler/ABI, OS/architecture, integration route and UI target; one passing cell never implies another combination.
+The table below records the exact qualification evidence obtained on the V0.3.4.0 candidate `c57dae0`. V0.3.5.1 and V0.3.5.2 carry the existing support scope forward without declaring additional cells. The D05 physical evidence belongs to V0.3.4.0; it was not rerun on the later maintenance releases. See the [V0.3.5.1](../releases/v0.3.5.1.md) and [V0.3.5.2](../releases/v0.3.5.2.md) release notes for their respective changes and evidence. Each cell is the combination of exact Qt patch, compiler/ABI, OS/architecture, integration route and UI target; one passing cell never implies another combination.
 
 | Exact Qt | Compiler / ABI | Platform | Integration | UI target | Status | Evidence and boundary |
 | --- | --- | --- | --- | --- | --- | --- |
