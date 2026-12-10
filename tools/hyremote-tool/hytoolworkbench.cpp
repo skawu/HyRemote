@@ -800,6 +800,24 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                                                 QStringLiteral("HyRemoteRemoteAccess.lib"));
     ok = ok && missingExport && missingImport;
 
+    setSdkRoot(sdkRoot + QStringLiteral("/missing-shared-runtime"));
+    setKitRoot(kitRoot);
+    inspectSelectedPaths();
+    for (const char *route : routes) {
+        const QString id = QString::fromLatin1(route);
+        bool missingRuntime = false;
+        for (const HySdkInspector::Check &check : m_report.checks) {
+            if (check.id == id && check.result == HySdkInspector::Result::FailObserved
+                && check.reason.contains(QStringLiteral("HyRemoteRemoteAccess.dll"))) {
+                missingRuntime = true;
+                break;
+            }
+        }
+        ok = ok && missingRuntime;
+    }
+    ok = ok && inspectionSummary().value(QStringLiteral("status")).toString()
+                   == QStringLiteral("STATIC_MISSING");
+
     const HySdkInspector::Report missingPayload = HySdkInspector::inspect(
         sdkRoot + QStringLiteral("/missing-qml-payload"), kitRoot);
     ok = ok && checkResult(missingPayload, QStringLiteral("qml"), HySdkInspector::Result::FailObserved);
