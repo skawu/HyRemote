@@ -400,7 +400,10 @@ jobs:
             --env=QT_QUICK_BACKEND=software \
             ${security_args[@]+"${security_args[@]}"}
 
-      - name: Build and test through HyRemote build system — Windows
+      # One canonical invocation materializes the install before CTest, so applicable measured
+      # install-contract rows see the current payload. The runner excludes deployed copies from
+      # the test runtime search path; installed-consumer cells keep their separate clean prefixes.
+      - name: Build, install and test through HyRemote build system — Windows
         if: runner.os == 'Windows'
         shell: cmd
         env:
@@ -416,30 +419,8 @@ jobs:
           if "%SECURITY_EVIDENCE%"=="true" set "SECURITY_ARG=--security --cmake=OPENSSL_ROOT_DIR=%OPENSSL_ROOT_DIR%"
           set "EXAMPLES_ARG=--no-examples"
           if "%TOOL_PRODUCT_FIT_EVIDENCE%"=="true" set "EXAMPLES_ARG=--examples"
-           if "%TOOL_INSTALLED_EVIDENCE%"=="true" set "EXAMPLES_ARG=--examples"
-          call build.cmd build --integrations="%INTEGRATIONS%" --qt-prefix="%QT_PREFIX%" --build-type=Release --build-dir=build-ci --tests --run-tests %EXAMPLES_ARG% "--test-exclude=%TEST_EXCLUDE%" %SECURITY_ARG% -j4
-
-      # The lane proves the deployment path, not only the build path: the same canonical entry point runs one bounded
-      # install that reuses the build tree the step above produced, so nothing is recompiled and the run states the
-      # install phase's own progress and the root it deployed into. This is the command a developer runs, not a
-      # second install mechanism. Linux platform qualification is optional per Owner #563.
-      - name: Canonical install through HyRemote build system — Windows
-        if: runner.os == 'Windows'
-        shell: cmd
-        env:
-          INTEGRATIONS: ${{ needs.classify.outputs.integrations }}
-          SECURITY_EVIDENCE: ${{ needs.classify.outputs.security_evidence }}
-          TOOL_PRODUCT_FIT_EVIDENCE: ${{ needs.classify.outputs.tool_product_fit_evidence }}
-          TOOL_INSTALLED_EVIDENCE: ${{ needs.classify.outputs.tool_installed_evidence }}
-        run: |
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
-          set "SECURITY_ARG="
-          if "%SECURITY_EVIDENCE%"=="true" set "SECURITY_ARG=--security --cmake=OPENSSL_ROOT_DIR=%OPENSSL_ROOT_DIR%"
-          set "EXAMPLES_ARG=--no-examples"
-          if "%TOOL_PRODUCT_FIT_EVIDENCE%"=="true" set "EXAMPLES_ARG=--examples"
-           if "%TOOL_INSTALLED_EVIDENCE%"=="true" set "EXAMPLES_ARG=--examples"
-          call build.cmd install --integrations="%INTEGRATIONS%" --qt-prefix="%QT_PREFIX%" --build-type=Release --build-dir=build-ci --tests %EXAMPLES_ARG% %SECURITY_ARG% -j4
+          if "%TOOL_INSTALLED_EVIDENCE%"=="true" set "EXAMPLES_ARG=--examples"
+          call build.cmd install --integrations="%INTEGRATIONS%" --qt-prefix="%QT_PREFIX%" --build-type=Release --build-dir=build-ci --tests --run-tests %EXAMPLES_ARG% "--test-exclude=%TEST_EXCLUDE%" %SECURITY_ARG% -j4
 
       - name: Test evidence summary
         if: always()
@@ -479,25 +460,28 @@ jobs:
               sed -n '/The following tests FAILED/,$p' "$LOG" || true
               echo '```'
               echo
-              # A lane that claims to be integration has to show real tests. This reads the run's own result line
-              # rather than trusting the job status: "No tests were found!!!" with a zero count is exactly the false
-              # green that let the release-readiness gates stay unexecuted.
-              executed="$(grep -oE 'out of [0-9]+' "$LOG" | head -1 | grep -oE '[0-9]+' || true)"
-              executed="${executed:-0}"
-              failed="$(grep -oE '[0-9]+ tests failed out of [0-9]+' "$LOG" | head -1 | grep -oE '^[0-9]+' || true)"
-              failed="${failed:-0}"
-              echo "EXECUTED_TEST_COUNT=$executed"
-              echo "FAILED_TEST_COUNT=$failed"
-              if [[ "$executed" -eq 0 ]] || grep -q "No tests were found" "$LOG"; then
-                echo "::error::${{ matrix.name }} executed $executed test(s); the log shows no real test execution"
-                echo "TEST_EVIDENCE_RESULT=ZERO_TESTS"
-                status=1
-              elif [[ "$failed" -ne 0 ]] || grep -q "The following tests FAILED" "$LOG"; then
-                echo "::error::${{ matrix.name }} has $failed failed test(s) in its own CTest log"
-                echo "TEST_EVIDENCE_RESULT=FAILED_TESTS"
-                status=1
+              # CTest's report is the same evidence consumed by the canonical runner.
+              if counts="$(python -c 'import sys, xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); assert r.tag == "testsuite"; print(*(int(r.attrib[k]) for k in ("tests", "failures", "disabled", "skipped")))' build-ci/test-results.xml)"; then
+                read -r total failed disabled skipped <<< "$counts"
+                passed=$((total - failed - disabled - skipped))
+                executed=$((passed + failed))
+                echo "EXECUTED_TEST_COUNT=$executed"
+                echo "FAILED_TEST_COUNT=$failed"
+                echo "PASSED_TEST_COUNT=$passed"
+                echo "SKIPPED_TEST_COUNT=$skipped"
+                echo "DISABLED_TEST_COUNT=$disabled"
+                if [[ "$failed" -ne 0 ]]; then
+                  echo "TEST_EVIDENCE_RESULT=FAILED_TESTS"
+                  status=1
+                elif [[ "$passed" -le 0 ]]; then
+                  echo "TEST_EVIDENCE_RESULT=ZERO_TESTS"
+                  status=1
+                else
+                  echo "TEST_EVIDENCE_RESULT=PASSED"
+                fi
               else
-                echo "TEST_EVIDENCE_RESULT=PASSED"
+                echo "TEST_EVIDENCE_RESULT=MISSING_OR_INVALID_REPORT"
+                status=1
               fi
             fi
             # An exclusion that matches every test name would empty the suite silently, so it is refused here as
@@ -532,6 +516,7 @@ jobs:
           if-no-files-found: warn
           path: |
             build-ci/test.log
+            build-ci/test-results.xml
             build-ci/evidence/*/summary.txt
             build-ci/evidence/*/*/evidence.txt
             build-ci/evidence/**/*.log
