@@ -122,7 +122,6 @@ private:
     void clearFrame();
 
     QSettings &m_settings;
-    std::optional<ToolLanguage> m_cliLanguage;
     bool m_cliOverride = false;
     ToolLanguagePreference m_preference = ToolLanguagePreference::Auto;
     ToolLanguage m_language = ToolLanguage::English;

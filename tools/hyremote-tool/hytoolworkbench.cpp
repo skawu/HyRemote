@@ -142,7 +142,6 @@ HyToolWorkbench::HyToolWorkbench(QSettings &settings,
                                  bool cliOverride, QObject *parent)
     : QObject(parent)
     , m_settings(settings)
-    , m_cliLanguage(cliLanguage)
     , m_cliOverride(cliOverride)
     , m_preference(loadToolLanguagePreference(settings))
     , m_language(resolveToolLanguage(m_preference, QLocale::system(), cliLanguage))
@@ -388,7 +387,6 @@ void HyToolWorkbench::setLanguagePreference(const QString &token)
     m_languageNotice.clear();
     m_preference = preference;
     m_cliOverride = false;
-    m_cliLanguage.reset();
     m_language = resolveToolLanguage(m_preference, QLocale::system(), std::nullopt);
     emit languageChanged();
     emit inspectionChanged();
