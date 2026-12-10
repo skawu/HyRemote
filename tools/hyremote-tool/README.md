@@ -1,92 +1,105 @@
 # HyRemoteTool
 
-HyRemoteTool 是 HyRemote 的**进程外配套客户端**。它运行在业务应用之外，通过显式 IP 和端口连接远程 HyRemote 应用，提供画面、输入和遥测。它不承载远程访问，不共享自己的窗口，也不链接 HyRemote Runtime。
+HyRemoteTool 是面向 Qt 开发者、SDK 集成人员和故障定位人员的 **SDK 开发与诊断工作台**。它独立于业务应用运行，不链接 HyRemote Runtime，不承载远程访问服务。Qt 6 工作台提供静态环境核对、四种接入路线指导、只读连接验证和本机诊断；既有 Widgets 联调入口保留兼容功能，不作为正式远程访问产品扩展。
 
-源码目录是 `tools/hyremote-tool`，安装后的可执行文件是 `hyremote-tool`。
+本文描述当前 V0.3.7.0 源码中的功能和使用方式，不代表该版本已经正式发行。实际支持范围以相应版本的发布说明为准。
 
-界面支持**简体中文和 English**。首次启动默认 **Auto（跟随运行 HyRemoteTool 的本机系统语言）**：本机系统区域为 `zh-*`（包括 `zh_TW`）时使用现有简体中文界面；其余语言回退至 English。可在窗口语言菜单选择 Auto、简体中文或 English；手动选择保存在**本机 HyRemoteTool 设置**中，重新启动后生效。`--language zh|en` 只覆盖**本次启动**，不会改写已保存的偏好。
+## 启动
 
-## V0.3.7.0 S1 开发中：本机连接档案
-
-本功能尚处于 V0.3.7.0 的开发与验收阶段，**不是已发布版本承诺**。新的“已保存”区域可以显式将当前主机/端口保存为本机书签，选择后回填连接地址（不会自动连接）；“连接档案”才会发起一次新会话，并始终从只读开始。支持本机编辑、删除确认、最近成功使用排序与重启后保留。只保存名称、主机、端口和最近使用时间；**不保存密码、凭据、权限或远端设备信任**。损坏档案默认不改写，恢复必须由用户确认，先隔离备份原文件。未知或过大的损坏档案可能需要人工恢复。
-
-## V0.3.7.0 S1 开发中：基础诊断（会话接线与本机预览）
-
-按 #585 加入**仅本机客户端来源**的报告模型候选，不是已发布诊断面板或 SDK 诊断。只记录本机观察到的连接阶段、错误类别、FPS/字节/帧/尺寸与最多 24 条状态事件；完整 JSON 限 8 KiB，绝不自动上传/复制。默认把设备端点遮盖为 `[redacted]`，操作者显式选择后也仅允许真正的 IPv4、IPv6（含合法作用域）或 DNS/本机主机名；包含路径、凭据、URL、无效地址的一律拒绝导出。远端 CPU、身份、Runtime 版本不可用；当前 Tool 已成功连接的 RFB None 明确标记未加密。现阶段已将真实 RFB 客户端状态、Qt 结构化 SocketError、连接统计和远程控制请求意图接到本机诊断会话，支持右上角“诊断”打开只读双语面板，用户主动刷新、预览、显式选择显示合法端点、复制本机报告或通过文件对话框保存。开启面板默认重新隐藏设备地址；不同连接尝试清除旧主机、指标和错误；报告不包括远端原始拒绝文本。复制不会操作远端 RFB 剪贴板，保存只在用户明确选择本机文件后执行。当前已有模型单测和离线窗口预览操作测试，仍需要真实假 RFB 拒绝/DNS/超时/畸形/断连、真实 Windows 窗口及完整 #586 现场验收；不能因这些 CTest 合并而称 S1 已发布。
-
-## 会话安全（S1 #582 增量）
-
-每次新连接、断开或故障都撤销本机控制请求；默认 **ViewOnly**，用户必须明确勾选“请求远程控制”才允许本机发送输入。该勾选只表达**本机请求意图**，不代表设备授权、接收或业务结果，最终仍由真实 HMI Host 的输入策略决定。RFB 3.8 ServerInit 名称是未经认证的显示元数据，不能凭 `view-only` / `control-enabled` 等名称判断设备能力；日志只保留固定 `TOOL_CLIENT_SERVER name=[redacted]`，不复制名称中的秘密、换行或 ANSI 控制序列。#582 完整状态机与 #586 真实 Windows 产品验收仍未完成。
-
-## V0.3.0.0 范围
-
-- 连接 `<remote-ip>:<port>`，端点由操作者输入，不做发现；
-- RFB 3.8 / `SecurityType None`；
-- 保持宽高比的 framebuffer 缩放显示；
-- 默认只读；只有勾选**允许远程控制**后才发送指针、滚轮和键盘；
-- FPS、吞吐（Mbit/s）、帧数、字节数和分辨率遥测；
-- 明确的连接中 / 已连接 / 未连接 / 连接失败状态和最后一次错误；
-- 断开和重连不需要重启工具。
-
-## V0.3.0.0 不支持
-
-- 管理面操作（远程启动/停止、策略或主机密码修改）；
-- VNC-auth 连接密码；
-- **远端剪贴板互通**、全屏、多显示器、TLS/VeNCrypt 和文件传输（本机诊断 JSON 的显式复制不属于远端剪贴板功能）。
-
-界面不会为这些功能放置无效占位按钮。它们属于后续 companion-tool 阶段，见 [`docs/internal/hyremote-tool-plan.md`](../../docs/internal/hyremote-tool-plan.md)。
-
-## 运行
-
-启用 examples 后构建，然后：
+使用仓库的[构建与集成说明](../../README.md)构建、安装适用 Qt Kit 的工具。源码目录为 `tools/hyremote-tool`，安装后的可执行文件位于 `bin/hyremote-tool.exe`（Windows）。
 
 ```text
 hyremote-tool
+hyremote-tool --language zh
+hyremote-tool --language en
 ```
 
-输入远程应用 IP 和端口，点击**连接**。可先用示例启动一个 HyRemote 主机：
+Qt 6 工作台构建默认打开“开发环境”。Qt 5.15 兼容构建保留 Widgets 界面，不提供新工作台；不要将 Qt5 的兼容构建当作新工作台的安装资格。
+
+## 完成一次 SDK 集成验证
+
+1. **开发环境**：输入实际 SDK 安装根和应用使用的 Qt Kit 根，点击“静态核对”。查看来源、结果、缺项原因与下一步。Qt6 安装包检查 manifest、CMake 包及可见载荷；Qt5/qmake 安装布局可静态识别，但无 CMake manifest 时其构建身份未知。工具不会扫描磁盘、执行构建命令或修改项目。
+2. **集成指导**：按应用选择以下一种接入路线，复制最小接入或完整指导，在自己的工程中完成构建、部署和实际运行。
+3. **连接验证**：在授权的测试环境中输入已知主机和端口，点击“连接（只读）”。观察真实连接阶段、失败分类、帧尺寸、帧数、字节和吞吐。收到帧后可主动“取样当前帧”，结束会话后清除预览。连接验证不是持续远程操作工作区。
+4. **诊断报告**：查看本机客户端观察 JSON 和 SDK 核对摘要。报告默认遮蔽端点，远端 CPU、设备身份和 Runtime 版本未知时保持未知；显式复制或保存本机报告，不自动上传。报告不包含单帧预览的业务像素。
+
+| 接入路线 | 适用说明与完整指南 |
+| --- | --- |
+| C++ | [C++ 接入](../../docs/getting-started/cpp.md)：Qt6/CMake；已验证的 Qt5.15.2 Windows x64 MSVC Widgets 路线使用 qmake，沿用应用 Kit。 |
+| QML | [QML 接入](../../docs/getting-started/qml.md)：使用已安装 HyRemote QML 模块。 |
+| Generic | [Generic 接入](../../docs/getting-started/generic.md)：原应用无需包含或链接 HyRemote，保留原生 Qt platform。 |
+| QPA | [QPA 代理接入](../../docs/getting-started/qpa-proxy.md)：必须核对精确 Qt 6.8.3 私有 ABI。 |
+
+静态结果只说明观察到的文件、声明及其匹配关系。即使显示静态核对通过，也必须通过真实消费者的构建、部署与运行确认兼容性；开发版本哨兵 `0.0.0` 不是正式发行版号。
+
+## 兼容联调入口
+
+Qt6 工作台右上角“兼容联调入口”经确认结束当前只读会话后打开既有 Widgets 界面，也可显式启动：
 
 ```text
-hyremote-learning-01-widgets --port 5931 --remote-input
+hyremote-tool --legacy-access
 ```
 
-可选参数：
+已有 `--connect host:port` 命令行连接方式保留，直接进入兼容界面；Qt5 兼容构建默认使用该界面，不需要 `--legacy-access`。
+
+兼容界面支持既有连接档案、画面、帧统计和默认只读的键鼠联调。档案只保存名称、主机、端口和最近使用时间，不保存密码、权限或设备信任；选择档案不等于自动连接。损坏档案的恢复须确认并先保留备份。新连接、断开及故障撤销本机控制请求；请求远程控制不等于设备授权，最终由宿主输入策略决定。
+
+## 语言与安全
+
+默认语言 Auto 跟随 Tool 所在本机系统（zh-* 使用简体中文，其他使用 English）；手动选择保存在本机，`--language zh|en` 仅覆盖本次启动。
+
+当前 Tool 的既有 RFB 连接支持 SecurityType None，不提供密码认证或加密。仅用于授权的本机联调或明确受保护的可信环境；不要暴露到互联网。研发工作台不发送远程输入，不提供设备管理、远端剪贴板、文件传输、TLS 或多会话管理。兼容联调的控制能力不得替代宿主授权。
+
+---
+
+# English
+
+HyRemoteTool is the **SDK developer and diagnostics workbench** for Qt developers and integrators. It runs outside the host application, does not embed the HyRemote Runtime or provide a remote-access service. The Qt6 workbench provides static SDK/Kit inspection, integration guidance, read-only connection verification and local diagnostics. The existing Widgets entry is retained for compatibility, not expanded into the official remote-access client.
+
+This guide describes the current V0.3.7.0 source implementation, not an already published release. Refer to the corresponding release notes for qualified support.
+
+## Start
+
+Build and install the tool with an applicable Qt Kit using the [repository instructions](../../README.md). The source directory is `tools/hyremote-tool`; the installed Windows executable is `bin/hyremote-tool.exe`.
 
 ```text
-hyremote-tool --connect 192.168.1.6:5921
+hyremote-tool
 hyremote-tool --language en
 hyremote-tool --language zh
-hyremote-tool --verify-ui
 ```
 
-`--verify-ui` 在 offscreen 下构造窗口，不连接、不监听。`--test-seconds N` 为自动化限制运行时间。
+The Qt6 workbench starts on Environment. The Qt5.15 compatibility build retains the Widgets interface and does not provide the new workbench or prove its installation qualification.
 
-## 安全边界
+## Verify an SDK integration
 
-V0.3.0.0 客户端只接受未认证的 `SecurityType None` 端点。仅在可信局域网或明确受保护的路径使用；它不是 Internet 安全方案，不能替代 TLS、认证或访问控制。
+1. **Environment:** enter the actual SDK install root and application Qt Kit root, then select Inspect. Review the source, result, reason and next step. Qt6 packages are inspected for manifest, CMake and visible payload files; Qt5/qmake-style layouts can be observed, but their build identity is unknown without a manifest. No disk scanning, command execution or project modification occurs.
+2. **Integration:** select the applicable route, copy the minimal code or full guidance, and build, deploy and run the actual consumer separately.
+3. **Connection:** enter the known endpoint in an authorized test environment and select Connect (read-only). Observe connection stage, failure category, actual frame size, counts, bytes and throughput. Sample current frame explicitly after receiving a frame. Ending the session clears the preview. This is not a continuous remote-operation workspace.
+4. **Diagnostics:** inspect local-client JSON and the SDK inspection summary. Endpoints are redacted by default; unavailable remote CPU, identity and Runtime version stay unknown. Copy or save the report explicitly on the local machine; no automatic upload or sample-frame pixels are included.
 
-## English
+| Route | Applicable guidance |
+| --- | --- |
+| C++ | [C++ integration](../../docs/en/getting-started/cpp.md): Qt6/CMake; the validated Qt5.15.2 Windows x64 MSVC Widgets route uses qmake and the application's own Kit. |
+| QML | [QML integration](../../docs/en/getting-started/qml.md): installed HyRemote QML module. |
+| Generic | [Generic integration](../../docs/en/getting-started/generic.md): unchanged application without HyRemote includes or linkage; retain the native Qt platform. |
+| QPA | [QPA proxy integration](../../docs/en/getting-started/qpa-proxy.md): verify the exact Qt 6.8.3 private ABI. |
 
-HyRemoteTool is HyRemote's **out-of-process companion client**. It connects to a remote HyRemote-enabled application by explicit IP and port and provides viewing, input and telemetry. It does not host remote access, share its own window, or link the HyRemote Runtime.
+Static observations are not ABI or runtime qualification. Verify a real built and deployed consumer even when the static checks pass. The development sentinel `0.0.0` is not a release version.
 
-The UI supports Simplified Chinese and English. The default is **Auto**, following the local OS language where HyRemoteTool runs (all `zh-*`, including `zh_TW`, use the available Simplified Chinese UI; other locales use English). The top-right selector offers Auto / Simplified Chinese / English. A manual selection persists locally across restarts; `--language zh|en` overrides **this launch only** and does not rewrite the saved preference. Invalid CLI language values fail instead of silently defaulting. No language is read from the remote RFB host.
+## Legacy access
 
-Scope:
-
-- connect to `<remote-ip>:<port>`; no discovery;
-- RFB 3.8 / `SecurityType None`;
-- aspect-preserving framebuffer scaling;
-- view-only by default; pointer, wheel and keyboard are sent only after **Remote control** is checked;
-- FPS, throughput, frame count, byte count and resolution telemetry;
-- explicit Connecting / Connected / Disconnected / Failed state and last error;
-- reconnect without restarting the tool.
-
-Not supported: management-plane actions, VNC-auth passwords, **remote clipboard synchronization**, fullscreen, multi-monitor, TLS/VeNCrypt and file transfer. The local Diagnostics view can preview a redacted client-only JSON report; copying it is an explicit local clipboard action, never an RFB clipboard transfer.
-
-Run:
+The Legacy access action in the Qt6 workbench ends the current read-only session after confirmation and opens the existing Widgets interface. Alternatively, use:
 
 ```text
-hyremote-tool --connect 192.168.1.6:5921 --language en
+hyremote-tool --legacy-access
 ```
 
-The client accepts only unauthenticated `SecurityType None` endpoints. Use it on a trusted LAN or another explicitly protected path; it is not Internet-safe.
+The existing `--connect host:port` command enters the compatibility interface directly. The Qt5 compatibility build uses that interface by default and does not require `--legacy-access`.
+
+The compatibility interface retains local connection profiles, framebuffer viewing, statistics and view-only-by-default input testing. Profiles store names, endpoints and recent-use times, not credentials, permission or device trust. Selecting a profile does not implicitly connect. Confirm recovery and preserve a backup for damaged profiles. Connection attempts, disconnects and failures revoke local control requests. A local request does not establish host authorization.
+
+## Language and security
+
+Auto follows the Tool machine's OS locale (Simplified Chinese for zh-*, English otherwise). Explicit language selection persists locally; `--language zh|en` overrides this launch only.
+
+The existing RFB connection supports SecurityType None, without authentication or encryption. Use only authorized local testing or explicitly protected trusted environments; do not expose it to the Internet. The workbench does not send remote input or provide device management, remote clipboard, file transfer, TLS or multi-session management. Legacy control does not override host authorization.

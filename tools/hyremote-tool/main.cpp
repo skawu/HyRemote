@@ -1557,7 +1557,11 @@ int main(int argc, char **argv)
 
     QCommandLineParser parser;
     parser.setApplicationDescription(
-        QStringLiteral("HyRemoteTool - 连接远程 HyRemote 应用 / connect to a remote HyRemote application."));
+#ifdef HYREMOTE_TOOL_WORKBENCH
+        QStringLiteral("HyRemoteTool - SDK 开发与诊断工作台 / SDK developer and diagnostics workbench."));
+#else
+        QStringLiteral("HyRemoteTool - 兼容联调工具 / compatibility integration tool."));
+#endif
     parser.addHelpOption();
 
     QCommandLineOption connectOption(
