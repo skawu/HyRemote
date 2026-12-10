@@ -1478,6 +1478,8 @@ bool writeWorkbenchFixture(const QString &root)
         && QFile::remove(QDir(root).absoluteFilePath(QStringLiteral("missing-cpp-export/include/HyRemote/RemoteAccessExport.h")))
         && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-cpp-import")), false)
         && QFile::remove(QDir(root).absoluteFilePath(QStringLiteral("missing-cpp-import/lib/HyRemoteRemoteAccess.lib")))
+        && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-shared-runtime")), false)
+        && QFile::remove(QDir(root).absoluteFilePath(QStringLiteral("missing-shared-runtime/bin/HyRemoteRemoteAccess.dll")))
         && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-qml-payload")), true)
         && writeSdk(QDir(root).absoluteFilePath(QStringLiteral("missing-qml-backing")),
                     false, true, false)
