@@ -17,13 +17,13 @@
 
 | 维度 | 当前产品状态 |
 | --- | --- |
-| 操作系统 | Windows x86_64、Linux x86_64 |
+| 操作系统 | Windows x86_64 为已认证参考平台；Linux x86_64 待用户验证 |
 | Qt | Qt 6.8.3 reference |
 | C++ API | 并列路线 |
 | Generic Plugin | 并列路线 |
 | QML API | peer route |
-| QPA | **Preview，Qt 6.8.3 exact private ABI** |
-| Embedded Linux / ARM64 | TODO - mandatory pre-GA V0.3-family compatibility baseline（#343）；不预分配 exact Feature 版本号 |
+| QPA | **Limited，仅已认证的 Qt 6.8.3 精确私有 ABI 组合** |
+| 嵌入式 Linux / ARM64 / EGLFS / Wayland | User-validation pending（待用户验证）；不构成已认证支持声明 |
 | Qt 5.15 LTS | Windows x86_64 MSVC C++/Widgets：Limited，使用 qmake；其他接入与平台以兼容性表为准 |
 
 精确状态见 [`../compatibility.md`](../compatibility.md)。
@@ -254,7 +254,7 @@ RemoteAccess {
 hyremote_deploy(TARGET MyQmlApp QML)
 ```
 
-> **Open work (current product line):** 完成正式产品化后再属于 QML 路线上的未完成工作。
+完整接入示例及部署要求见 [QML API 接入](../getting-started/qml.md)。
 
 ## 已安装 SDK：QPA
 

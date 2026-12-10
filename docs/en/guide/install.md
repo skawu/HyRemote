@@ -17,13 +17,13 @@ The current reference environment is:
 
 | Dimension | Current product status |
 | --- | --- |
-| Operating systems | Windows x86_64, Linux x86_64 |
+| Operating systems | Windows x86_64 is the qualified reference platform; Linux x86_64 is user-validation pending |
 | Qt | Qt 6.8.3 reference |
 | C++ API | peer route |
 | Generic Plugin | peer route |
 | QML API | peer route |
-| QPA | **Preview, Qt 6.8.3 exact private ABI** |
-| Embedded Linux / ARM64 | TODO - mandatory pre-GA V0.3-family compatibility baseline (#343); no exact Feature version pre-assigned |
+| QPA | **Limited to qualified exact Qt 6.8.3 private-ABI combinations** |
+| Embedded Linux / ARM64 / EGLFS / Wayland | User-validation pending; not a qualified support claim |
 | Qt 5.15 LTS | Windows x86_64 MSVC C++/Widgets: Limited, using qmake; see compatibility matrix for other routes and platforms |
 
 See [`../../compatibility.md`](../../compatibility.md) for the exact compatibility statement.
@@ -51,7 +51,7 @@ PowerShell:  .\build.cmd build --show-config
 POSIX:       sh ./build.cmd build --show-config
 ```
 
-Build the primary V0.1 paths:
+Build the C++ and Generic integrations:
 
 ```text
 PowerShell:  .\build.cmd build --integrations=cpp,generic --qt-prefix=<path>/Qt/6.8.3/<kit>
@@ -252,7 +252,7 @@ Deployment:
 hyremote_deploy(TARGET MyQmlApp QML)
 ```
 
-> **Open work (current product line):** complete formal productization on the QML route.
+See [QML API integration](../getting-started/qml.md) for the complete integration example and deployment requirements.
 
 ## Installed SDK: QPA 
 
