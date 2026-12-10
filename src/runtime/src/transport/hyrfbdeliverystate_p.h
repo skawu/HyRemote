@@ -583,10 +583,11 @@ inline RfbDamageRegion changedRfbTiles(const hyremote::RemoteFrame *previous,
     // so continuous animation does not pay for a redundant full comparison.
     // Padded images, alpha-only source changes, different formats, and
     // geometry changes retain the existing pixel-accurate fallback.
-    if (previousPresentedFrameUnchanged
+    const bool tightlyPacked = rowBytes != 0U
         && before->stride == rowBytes && after->stride == rowBytes
         && static_cast<std::size_t>(height)
-               <= std::numeric_limits<std::size_t>::max() / rowBytes
+               <= std::numeric_limits<std::size_t>::max() / rowBytes;
+    if (previousPresentedFrameUnchanged && tightlyPacked
         && std::memcmp(beforeBase, afterBase,
                        rowBytes * static_cast<std::size_t>(height)) == 0) {
         return result;
@@ -612,6 +613,11 @@ inline RfbDamageRegion changedRfbTiles(const hyremote::RemoteFrame *previous,
 
     for (std::uint32_t y0 = 0; y0 < height; y0 += kRfbDamageTile) {
         const std::uint32_t tileHeight = std::min(kRfbDamageTile, height - y0);
+        // A byte-identical tight band cannot contain any presented-pixel damage.
+        const auto bandOffset = static_cast<std::size_t>(y0) * rowBytes;
+        if (tightlyPacked && std::memcmp(beforeBase + bandOffset, afterBase + bandOffset,
+                                        rowBytes * tileHeight) == 0)
+            continue;
         bool runOpen = false;
         std::uint32_t runStartX = 0;
         for (std::uint32_t x0 = 0; x0 < width; x0 += kRfbDamageTile) {
