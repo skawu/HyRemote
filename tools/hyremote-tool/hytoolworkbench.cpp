@@ -620,6 +620,7 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     int tabFailed = 0;
     int keyButtonFailed = 0;
     int languageFailed = 0;
+    int dialogFailed = 0;
     const auto itemsWithPrefix = [root](const QString &prefix) {
         QList<QQuickItem *> found;
         if (!root)
@@ -732,6 +733,33 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         root->setProperty("currentRoute", 0);
         root->setProperty("currentPage", 0);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const char *dialogs[] = {"hyHelpDialog", "hyLegacyDialog"};
+        for (const char *name : dialogs) {
+            QObject *dialog = root->findChild<QObject *>(QString::fromLatin1(name));
+            if (!dialog || !QMetaObject::invokeMethod(dialog, "open")) {
+                layoutOk = false;
+                ++dialogFailed;
+                continue;
+            }
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            auto *scroll = dialog->property("contentItem").value<QQuickItem *>();
+            auto *footer = dialog->property("footer").value<QQuickItem *>();
+            auto *label = scroll ? findItem(scroll, QStringLiteral("hyDialogText")) : nullptr;
+            const qreal dialogHeight = dialog->property("height").toReal();
+            const bool accessible = dialog->property("visible").toBool()
+                && dialogHeight > 0 && dialogHeight <= height - 40 + 1
+                && scroll && scroll->height() > 0 && label && label->width() > 0
+                && label->height() + 1 >= label->implicitHeight()
+                && scroll->property("contentHeight").toReal() + 1 >= label->height()
+                && footer && footer->height() > 0
+                && footer->y() + footer->height() <= dialogHeight + 1;
+            QMetaObject::invokeMethod(dialog, "close"); // never accept the legacy switch
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (!accessible) {
+                layoutOk = false;
+                ++dialogFailed;
+            }
+        }
     };
 
     checkLayout(800, 600, QStringLiteral("en"));
@@ -1027,9 +1055,9 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         std::fprintf(stdout, "TOOL_DEVELOPER_WORKBENCH_PASS root=1 pages=4 layouts=5 sdk=positive,missing,mismatch,sentinel routes=4 offline=%d masked=%d cli=%s legacy=available detail=layout1,nav0,page0,switch0\n",
                      stateOk, previewOk, languageToken.toUtf8().constData());
     } else {
-        std::fprintf(stdout, "TOOL_DEVELOPER_WORKBENCH_FAIL layout=%d nav=%d page=%d switch=%d tab=%d key=%d lang=%d sdk=%d routes=%d fixtures=%d preview=%d state=%d\n",
+        std::fprintf(stdout, "TOOL_DEVELOPER_WORKBENCH_FAIL layout=%d nav=%d page=%d switch=%d tab=%d key=%d lang=%d dialog=%d sdk=%d routes=%d fixtures=%d preview=%d state=%d\n",
                      layoutOk ? 1 : 0, navClipped, pageUnreachable, switchFailed,
-                     tabFailed, keyButtonFailed, languageFailed,
+                     tabFailed, keyButtonFailed, languageFailed, dialogFailed,
                      sdkOk, routesOk, fixturesOk, previewOk, stateOk);
     }
     return ok;
