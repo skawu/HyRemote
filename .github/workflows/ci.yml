@@ -479,25 +479,28 @@ jobs:
               sed -n '/The following tests FAILED/,$p' "$LOG" || true
               echo '```'
               echo
-              # A lane that claims to be integration has to show real tests. This reads the run's own result line
-              # rather than trusting the job status: "No tests were found!!!" with a zero count is exactly the false
-              # green that let the release-readiness gates stay unexecuted.
-              executed="$(grep -oE 'out of [0-9]+' "$LOG" | head -1 | grep -oE '[0-9]+' || true)"
-              executed="${executed:-0}"
-              failed="$(grep -oE '[0-9]+ tests failed out of [0-9]+' "$LOG" | head -1 | grep -oE '^[0-9]+' || true)"
-              failed="${failed:-0}"
-              echo "EXECUTED_TEST_COUNT=$executed"
-              echo "FAILED_TEST_COUNT=$failed"
-              if [[ "$executed" -eq 0 ]] || grep -q "No tests were found" "$LOG"; then
-                echo "::error::${{ matrix.name }} executed $executed test(s); the log shows no real test execution"
-                echo "TEST_EVIDENCE_RESULT=ZERO_TESTS"
-                status=1
-              elif [[ "$failed" -ne 0 ]] || grep -q "The following tests FAILED" "$LOG"; then
-                echo "::error::${{ matrix.name }} has $failed failed test(s) in its own CTest log"
-                echo "TEST_EVIDENCE_RESULT=FAILED_TESTS"
-                status=1
+              # CTest's report is the same evidence consumed by the canonical runner.
+              if counts="$(python -c 'import sys, xml.etree.ElementTree as ET; r=ET.parse(sys.argv[1]).getroot(); assert r.tag == "testsuite"; print(*(int(r.attrib[k]) for k in ("tests", "failures", "disabled", "skipped")))' build-ci/test-results.xml)"; then
+                read -r total failed disabled skipped <<< "$counts"
+                passed=$((total - failed - disabled - skipped))
+                executed=$((passed + failed))
+                echo "EXECUTED_TEST_COUNT=$executed"
+                echo "FAILED_TEST_COUNT=$failed"
+                echo "PASSED_TEST_COUNT=$passed"
+                echo "SKIPPED_TEST_COUNT=$skipped"
+                echo "DISABLED_TEST_COUNT=$disabled"
+                if [[ "$failed" -ne 0 ]]; then
+                  echo "TEST_EVIDENCE_RESULT=FAILED_TESTS"
+                  status=1
+                elif [[ "$passed" -le 0 ]]; then
+                  echo "TEST_EVIDENCE_RESULT=ZERO_TESTS"
+                  status=1
+                else
+                  echo "TEST_EVIDENCE_RESULT=PASSED"
+                fi
               else
-                echo "TEST_EVIDENCE_RESULT=PASSED"
+                echo "TEST_EVIDENCE_RESULT=MISSING_OR_INVALID_REPORT"
+                status=1
               fi
             fi
             # An exclusion that matches every test name would empty the suite silently, so it is refused here as
@@ -532,6 +535,7 @@ jobs:
           if-no-files-found: warn
           path: |
             build-ci/test.log
+            build-ci/test-results.xml
             build-ci/evidence/*/summary.txt
             build-ci/evidence/*/*/evidence.txt
             build-ci/evidence/**/*.log
