@@ -632,6 +632,15 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         }
         return found;
     };
+    const auto textFits = [root](const QString &name) {
+        QQuickItem *area = findItem(root, name);
+        if (!area || !area->isVisible() || area->width() <= 0 || area->height() <= 0)
+            return false;
+        const qreal contentHeight = area->property("contentHeight").toReal();
+        const qreal padding = area->property("topPadding").toReal()
+                            + area->property("bottomPadding").toReal();
+        return contentHeight + padding <= area->height() + 1;
+    };
     const auto checkLayout = [&](int width, int height, const QString &lang) {
         setLanguagePreference(lang);
         auto *window = qobject_cast<QQuickWindow *>(root);
@@ -688,11 +697,22 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 ++keyButtonFailed;
             }
         }
+        root->setProperty("currentPage", 2);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        layoutOk = textFits(QStringLiteral("hyEventsText")) && layoutOk;
+        root->setProperty("currentPage", 3);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        layoutOk = textFits(QStringLiteral("hyDiagnosticsText"))
+                && textFits(QStringLiteral("hySdkSummaryText")) && layoutOk;
         root->setProperty("currentPage", 1);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const char *routeIds[] = {"cpp", "qml", "generic", "qpa"};
         for (int route = 0; route < 4; ++route) {
             root->setProperty("currentRoute", route);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            const QString routeId = QString::fromLatin1(routeIds[route]);
+            layoutOk = textFits(QStringLiteral("hyRouteCode_") + routeId)
+                    && textFits(QStringLiteral("hyRouteDeploy_") + routeId) && layoutOk;
             const QList<QQuickItem *> tabs = itemsWithPrefix(QStringLiteral("hyRouteTab_"));
             const QList<QQuickItem *> panels = itemsWithPrefix(QStringLiteral("hyRoutePanel_"));
             int checkedTabs = 0;
@@ -924,6 +944,11 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
              && clipboard->text().contains(QStringLiteral("消费应用不需要"));
     setLanguagePreference(languageToken);
     inspectSelectedPaths();
+
+    root->setProperty("currentPage", 3);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    ok = ok && textFits(QStringLiteral("hyDiagnosticsText"))
+            && textFits(QStringLiteral("hySdkSummaryText"));
 
     // 复用离线显示缓存夹具检查真实 QML 绑定，不将其视作协议取证。
     root->setProperty("currentPage", 2);

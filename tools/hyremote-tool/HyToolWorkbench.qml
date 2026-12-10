@@ -183,8 +183,9 @@ ApplicationWindow {
         color: "#f2f6f9"
         border.color: "#d7e3ea"
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(150, Math.max(72, codeText.split("\n").length * (root.codePx + 4) + 16))
+        Layout.preferredHeight: Math.max(72, codeArea.contentHeight + 16)
         Basic.TextArea {
+            id: codeArea
             objectName: block.blockName
             anchors.fill: parent
             anchors.margins: 8
@@ -432,7 +433,7 @@ ApplicationWindow {
                     Text { anchors.centerIn: parent; visible: hyWorkbench.sampleImage.length === 0; text: root.tr("preview"); color: "#8aa4b5"; font.pixelSize: root.bodyPx }
                 }
                 ActionButton { objectName: "hySampleButton"; text: root.tr("sample"); onClicked: hyWorkbench.sampleFrame() }
-                Basic.TextArea { objectName: "hyEventsText"; Layout.fillWidth: true; Layout.preferredHeight: 100; readOnly: true; font.pixelSize: root.bodyPx; text: hyWorkbench.eventsText; wrapMode: Text.WordWrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
+                Basic.TextArea { objectName: "hyEventsText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(100, contentHeight + topPadding + bottomPadding); readOnly: true; font.pixelSize: root.bodyPx; text: hyWorkbench.eventsText; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
             }
 
             ScrollPage {
@@ -440,12 +441,12 @@ ApplicationWindow {
                 objectName: "hyDiagnosticsPage"
                 SectionTitle { Layout.fillWidth: true; text: root.tr("diagnostics"); font.pixelSize: root.titlePx }
                 BodyText { Layout.fillWidth: true; text: root.tr("masked") }
-                Basic.TextArea { objectName: "hyDiagnosticsText"; Layout.fillWidth: true; Layout.preferredHeight: 220; readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.diagnosticsJson; wrapMode: Text.WordWrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
+                Basic.TextArea { objectName: "hyDiagnosticsText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.diagnosticsJson; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
                 RowLayout { spacing: 8
                     ActionButton { objectName: "hyCopyDiagnostics"; text: root.tr("copyReport"); onClicked: hyWorkbench.copyDiagnostics() }
                     ActionButton { objectName: "hySaveDiagnostics"; text: root.tr("save"); onClicked: hyWorkbench.saveDiagnostics() }
                 }
-                Basic.TextArea { objectName: "hySdkSummaryText"; Layout.fillWidth: true; Layout.preferredHeight: 130; readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.sdkSummary; wrapMode: Text.WordWrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
+                Basic.TextArea { objectName: "hySdkSummaryText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(130, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.sdkSummary; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
             }
         }
     }
