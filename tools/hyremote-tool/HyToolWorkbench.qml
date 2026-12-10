@@ -77,6 +77,7 @@ ApplicationWindow {
             failure: zh ? "失败分类" : "Failure",
             nextStep: zh ? "下一步建议" : "Next step",
             stats: zh ? "本机观察：帧 / 字节 / FPS / 吞吐" : "Local observations: frames / bytes / FPS / throughput",
+            frameSize: zh ? "接收帧尺寸" : "Received frame size",
             events: zh ? "有界事件" : "Bounded events",
             preview: zh ? "单帧预览（显式取样）" : "Frame preview (explicit sample)",
             diagnosticsPreview: zh ? "连接诊断预览（默认遮蔽端点）" : "Connection diagnostics preview (endpoint redacted)",
@@ -423,6 +424,7 @@ ApplicationWindow {
                     BodyText { text: root.tr("stage") + ": " + hyWorkbench.stageText; objectName: "hyStageText" }
                     BodyText { text: root.tr("failure") + ": " + hyWorkbench.failureText; objectName: "hyFailureText" }
                     BodyText { Layout.columnSpan: 2; text: root.tr("nextStep") + ": " + hyWorkbench.nextStep; objectName: "hyNextStepText" }
+                    BodyText { objectName: "hyFrameSizeText"; Layout.columnSpan: 2; Layout.fillWidth: true; text: root.tr("frameSize") + ": " + (hyWorkbench.frameWidth > 0 && hyWorkbench.frameHeight > 0 ? hyWorkbench.frameWidth + " × " + hyWorkbench.frameHeight : "—") }
                     BodyText { Layout.columnSpan: 2; text: hyWorkbench.connectionState + " | " + root.tr("stats") + ": " + hyWorkbench.frames + " / " + hyWorkbench.bytes + " / " + hyWorkbench.fps.toFixed(1) + " / " + hyWorkbench.mbps.toFixed(2); objectName: "hyStatsText" }
                 }
                 Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 180; color: "#0d1720"; radius: 6

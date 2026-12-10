@@ -925,13 +925,25 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     setLanguagePreference(languageToken);
     inspectSelectedPaths();
 
-    // Seed only the workbench's presentation cache, not protocol evidence.
-    // The real connection attempt and failed-state notification must revoke it.
-    m_lastFrame = QImage(2, 2, QImage::Format_RGB32);
+    // 复用离线显示缓存夹具检查真实 QML 绑定，不将其视作协议取证。
+    root->setProperty("currentPage", 2);
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    QQuickItem *frameSizeItem = findItem(root, QStringLiteral("hyFrameSizeText"));
+    const QString frameSizeLabel = languageToken == QStringLiteral("zh")
+        ? QStringLiteral("接收帧尺寸: ") : QStringLiteral("Received frame size: ");
+    ok = ok && frameSizeItem && frameSizeItem->isVisible()
+             && frameSizeItem->property("text").toString() == frameSizeLabel + QStringLiteral("—");
+
+    m_lastFrame = QImage(2, 3, QImage::Format_RGB32);
     m_sampleImage = QStringLiteral("previous-session-fixture");
     m_stats.frames = 7;
+    refreshConnectionText();
+    ok = ok && frameSizeItem
+             && frameSizeItem->property("text").toString() == frameSizeLabel + QStringLiteral("2 × 3");
     connectHost(QStringLiteral("does-not-exist.invalid"), 5921);
-    ok = ok && m_lastFrame.isNull() && m_sampleImage.isEmpty() && m_stats.frames == 0;
+    ok = ok && m_lastFrame.isNull() && m_sampleImage.isEmpty() && m_stats.frames == 0
+             && frameSizeItem
+             && frameSizeItem->property("text").toString() == frameSizeLabel + QStringLiteral("—");
     // Model-only cache fixture: test the terminal notification separately
     // from the new-attempt reset; no claim of an actual received frame.
     if (m_client.state() == RfbClient::State::Connecting) {
