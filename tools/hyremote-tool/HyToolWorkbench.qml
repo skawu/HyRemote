@@ -271,22 +271,54 @@ ApplicationWindow {
 
     Dialog {
         id: helpDialog
+        objectName: "hyHelpDialog"
         title: root.tr("help")
         anchors.centerIn: parent
         width: Math.min(560, root.width - 40)
-        height: 220
+        height: Math.min(root.height - 40, Math.max(220, implicitHeight))
         standardButtons: Dialog.Close
-        Label { anchors.fill: parent; anchors.margins: 12; text: root.tr("helpText"); wrapMode: Text.WordWrap }
+        contentItem: ScrollView {
+            id: helpDialogScroll
+            contentWidth: availableWidth
+            contentHeight: helpDialogText.implicitHeight
+            implicitHeight: contentHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Label {
+                id: helpDialogText
+                objectName: "hyDialogText"
+                width: helpDialogScroll.availableWidth
+                height: implicitHeight
+                font.pixelSize: root.bodyPx
+                text: root.tr("helpText")
+                wrapMode: Text.WordWrap
+            }
+        }
     }
 
     Dialog {
         id: legacyDialog
+        objectName: "hyLegacyDialog"
         title: root.tr("legacy")
         anchors.centerIn: parent
         width: Math.min(520, root.width - 40)
-        height: 180
+        height: Math.min(root.height - 40, Math.max(180, implicitHeight))
         standardButtons: Dialog.Yes | Dialog.No
-        Label { anchors.fill: parent; anchors.margins: 12; text: root.tr("legacyAsk"); wrapMode: Text.WordWrap }
+        contentItem: ScrollView {
+            id: legacyDialogScroll
+            contentWidth: availableWidth
+            contentHeight: legacyDialogText.implicitHeight
+            implicitHeight: contentHeight
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Label {
+                id: legacyDialogText
+                objectName: "hyDialogText"
+                width: legacyDialogScroll.availableWidth
+                height: implicitHeight
+                font.pixelSize: root.bodyPx
+                text: root.tr("legacyAsk")
+                wrapMode: Text.WordWrap
+            }
+        }
         onAccepted: hyWorkbench.requestLegacySwitch()
     }
 
