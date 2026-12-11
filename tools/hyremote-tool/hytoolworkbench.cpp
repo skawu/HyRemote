@@ -124,8 +124,20 @@ QQuickItem *findItem(QObject *root, const QString &objectName)
     return root->findChild<QQuickItem *>(objectName, Qt::FindChildrenRecursively);
 }
 
+// Qt Quick layouts may defer geometry updates until polish. In this
+// offscreen verifier, measure the actual settled ancestor layouts rather
+// than relying on processEvents alone or accepting stale geometry.
+void polishAncestors(QQuickItem *item)
+{
+    if (!item)
+        return;
+    polishAncestors(item->parentItem());
+    item->ensurePolished();
+}
+
 bool itemTextComplete(QQuickItem *item)
 {
+    polishAncestors(item);
     if (!item || !item->isVisible())
         return false;
     const QVariant width = item->property("implicitWidth");
@@ -672,13 +684,28 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 ++navClipped;
             }
         }
+        QQuickItem *desktopNavigation = findItem(root, QStringLiteral("hyDesktopNavigation"));
         for (int i = 0; i < 4; ++i) {
             root->setProperty("currentPage", i);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             QQuickItem *page = findItem(root, QString::fromLatin1(pages[i]));
-            if (!page || !page->isVisible() || page->width() < 100 || page->height() < 100) {
+            if (!page || !page->isVisible() || page->width() < 100 || page->height() < 100
+                || !desktopNavigation || desktopNavigation->property("currentIndex").toInt() != i) {
                 layoutOk = false;
                 ++pageUnreachable;
+            }
+        }
+        // Exercise the navigation-originated transition as well as the
+        // controller-originated property changes above.
+        if (!desktopNavigation || !QMetaObject::invokeMethod(desktopNavigation, "setCurrentIndex", Q_ARG(int, 2))) {
+            layoutOk = false;
+            ++switchFailed;
+        } else {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            auto *connectionPage = findItem(root, QStringLiteral("hyConnectionPage"));
+            if (root->property("currentPage").toInt() != 2 || !connectionPage || !connectionPage->isVisible()) {
+                layoutOk = false;
+                ++switchFailed;
             }
         }
         struct ButtonCheck { const char *name; int page; };
@@ -691,7 +718,11 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             root->setProperty("currentPage", spec.page);
             root->setProperty("currentRoute", 0);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            if (!itemTextComplete(findItem(root, QString::fromLatin1(spec.name)))) {
+            auto *button = findItem(root, QString::fromLatin1(spec.name));
+            if (!itemTextComplete(button)) {
+                std::fprintf(stdout, "TOOL_WORKBENCH_BUTTON name=%s width=%d height=%d lang=%s actual=%.1f implicit=%.1f visible=%d\n",
+                         spec.name, width, height, qPrintable(lang), button ? button->width() : -1.0,
+                         button ? button->implicitWidth() : -1.0, button && button->isVisible());
                 layoutOk = false;
                 ++keyButtonFailed;
             }
@@ -699,6 +730,51 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         root->setProperty("currentPage", 2);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         layoutOk = textFits(QStringLiteral("hyEventsText")) && layoutOk;
+        auto *port = findItem(root, QStringLiteral("hyPortField"));
+        auto *host = findItem(root, QStringLiteral("hyHostField"));
+        auto *connectButton = findItem(root, QStringLiteral("hyConnectButton"));
+        auto *cancelButton = findItem(root, QStringLiteral("hyCancelButton"));
+        auto *endButton = findItem(root, QStringLiteral("hyEndButton"));
+        auto *sampleButton = findItem(root, QStringLiteral("hySampleButton"));
+        const auto horizontallyVisible = [width](QQuickItem *control) {
+            polishAncestors(control);
+            if (!control || !control->isVisible() || control->width() <= 0)
+                return false;
+            const qreal left = control->mapToScene(QPointF(0, 0)).x();
+            return left >= -1 && left + control->width() <= width + 1;
+        };
+        if (!horizontallyVisible(host) || !horizontallyVisible(port)
+            || !horizontallyVisible(connectButton) || !horizontallyVisible(cancelButton)
+            || !horizontallyVisible(endButton) || !horizontallyVisible(sampleButton)
+            || !port || port->property("text").toString() != QStringLiteral("5921")
+            || !port->property("validPort").toBool()
+            || !connectButton->isEnabled() || cancelButton->isEnabled()
+            || endButton->isEnabled() || sampleButton->isEnabled()) {
+            std::fprintf(stdout, "TOOL_WORKBENCH_CONNECTION width=%d height=%d lang=%s host=%d port=%d connect=%d cancel=%d end=%d sample=%d validPort=%d enabled=%d/%d/%d/%d\n",
+                     width, height, qPrintable(lang), horizontallyVisible(host), horizontallyVisible(port),
+                     horizontallyVisible(connectButton), horizontallyVisible(cancelButton),
+                     horizontallyVisible(endButton), horizontallyVisible(sampleButton),
+                     port && port->property("validPort").toBool(), connectButton && connectButton->isEnabled(),
+                     cancelButton && cancelButton->isEnabled(), endButton && endButton->isEnabled(),
+                     sampleButton && sampleButton->isEnabled());
+            layoutOk = false;
+            ++keyButtonFailed;
+        }
+        if (port && connectButton) {
+            for (const QString &invalid : {QStringLiteral("5,921"), QStringLiteral("0"),
+                                            QStringLiteral("65536"), QStringLiteral("abc")}) {
+                port->setProperty("text", invalid);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (port->property("validPort").toBool() || connectButton->isEnabled()) {
+                    std::fprintf(stdout, "TOOL_WORKBENCH_INVALID_PORT width=%d height=%d lang=%s input=%s actual=%s\n",
+                             width, height, qPrintable(lang), qPrintable(invalid),
+                                 qPrintable(port->property("text").toString()));
+                    layoutOk = false;
+                    ++keyButtonFailed;
+                }
+            }
+            port->setProperty("text", QStringLiteral("5921"));
+        }
         root->setProperty("currentPage", 3);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         layoutOk = textFits(QStringLiteral("hyDiagnosticsText"))
