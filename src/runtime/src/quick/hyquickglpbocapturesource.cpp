@@ -436,6 +436,8 @@ private:
                 }
                 if (!gl->glUnmapBuffer(kPackTarget) && mapFailure == nullptr)
                     mapFailure = "GL PBO unmap failed";
+                if (reused && mapFailure == nullptr)
+                    m_readbackBuffers.trimUnused();
             }
             gl->glBindBuffer(kPackTarget, GLuint(oldPack));
         }
@@ -486,7 +488,7 @@ private:
     std::atomic<GLuint> m_ownedBuffer{0};
     std::atomic<int> m_testDelayMs{0};
     unsigned m_compareCooldown = 0; // retire worker thread only
-    GlReadbackBufferPair m_readbackBuffers;
+    GlReadbackBuffers m_readbackBuffers;
 };
 
 class GlPboCaptureSource final : public hyremote::CaptureSource

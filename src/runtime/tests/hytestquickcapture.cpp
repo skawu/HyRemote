@@ -819,7 +819,7 @@ void testAdoptReadbackStorageNoSecondFullFrame()
     CHECK(allocateGlReadbackPixels(24) != nullptr);
 #if defined(__linux__)
     {
-        using HyRemote::detail::GlReadbackBufferPair;
+        using HyRemote::detail::GlReadbackBuffers;
         constexpr std::size_t row = 1920u * 4u;
         constexpr std::size_t height = 1081u; // not necessarily page-aligned
         constexpr std::size_t bytes = row * height;
@@ -838,18 +838,22 @@ void testAdoptReadbackStorageNoSecondFullFrame()
             return ::mincore(reinterpret_cast<void *>(address), page, &resident) == -1
                 && errno == ENOMEM;
         };
-        GlReadbackBufferPair pair;
-        auto a = pair.acquire(bytes);
-        auto b = pair.acquire(bytes);
-        auto transient = pair.acquire(bytes);
-        CHECK(a && b && transient);
-        if (!a || !b || !transient)
+        GlReadbackBuffers buffers;
+        auto a = buffers.acquire(bytes);
+        auto b = buffers.acquire(bytes);
+        auto c = buffers.acquire(bytes);
+        auto transient = buffers.acquire(bytes);
+        CHECK(a && b && c && transient);
+        if (!a || !b || !c || !transient)
             return;
         const auto addrA = reinterpret_cast<std::uintptr_t>(a.get());
         const auto addrB = reinterpret_cast<std::uintptr_t>(b.get());
+        const auto addrC = reinterpret_cast<std::uintptr_t>(c.get());
         const auto addrTransient = reinterpret_cast<std::uintptr_t>(transient.get());
-        CHECK(addrA % page == 0 && addrB % page == 0 && addrTransient % page == 0);
-        CHECK(addrA != addrB && addrA != addrTransient && addrB != addrTransient);
+        CHECK(addrA % page == 0 && addrB % page == 0 && addrC % page == 0
+              && addrTransient % page == 0);
+        CHECK(addrA != addrB && addrA != addrC && addrB != addrC
+              && addrA != addrTransient && addrB != addrTransient && addrC != addrTransient);
         a.get()[0] = std::byte{17};
         a.get()[bytes - 1] = std::byte{34};
         auto published = adoptReadbackFrameStorage(a, bytes, row, row, height,
@@ -858,16 +862,25 @@ void testAdoptReadbackStorageNoSecondFullFrame()
         if (!published)
             return;
         a.reset();
-        b.reset();
-        auto reusable = pair.acquire(bytes);
-        CHECK(reinterpret_cast<std::uintptr_t>(reusable.get()) == addrB);
+        // Keep observed A and latest B alive: the third readback must recycle C,
+        // not fault in a new mapping each time the mailbox is one frame ahead.
+        c.reset();
+        auto thirdReuse = buffers.acquire(bytes);
+        CHECK(reinterpret_cast<std::uintptr_t>(thirdReuse.get()) == addrC);
         transient.reset();
-        CHECK(unmapped(addrTransient)); // third allocation is not cached
-        auto resized = pair.acquire(bytes + row);
+        CHECK(unmapped(addrTransient)); // fourth allocation is not cached
+        b.reset();
+        thirdReuse.reset();
+        auto reusable = buffers.acquire(bytes);
+        CHECK(reinterpret_cast<std::uintptr_t>(reusable.get()) == addrB);
+        buffers.trimUnused(); // exact static reuse releases only unowned spares
+        CHECK(unmapped(addrC));
+        CHECK(mapped(addrA) && mapped(addrB));
+        auto resized = buffers.acquire(bytes + row);
         CHECK(resized != nullptr);
         const auto addrResized = reinterpret_cast<std::uintptr_t>(resized.get());
         CHECK(addrResized != addrA && addrResized != addrB);
-        pair.reset(); // zero-viewer/retirement: no slot ownership remains
+        buffers.reset(); // zero-viewer/retirement: no slot ownership remains
         resized.reset();
         CHECK(unmapped(addrResized));
         reusable.reset();
