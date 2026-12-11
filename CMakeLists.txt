@@ -50,7 +50,14 @@ endif()
 
 # Qt Creator/qt-cmake may pass the selected package directory or toolchain
 # rather than a prefix. Treat that as the existing build environment.
+# An explicitly Qt-free Core test configuration must use the same registered tests as
+# product builds, without probing or installing Qt just to run the Core tests.
 if(PROJECT_IS_TOP_LEVEL
+   AND NOT (HYREMOTE_BUILD_TESTS AND HYREMOTE_BUILD_CORE
+            AND NOT HYREMOTE_BUILD_REMOTE_ACCESS AND NOT HYREMOTE_BUILD_EXAMPLES
+            AND NOT HYREMOTE_BUILD_CPP_API AND NOT HYREMOTE_BUILD_QML_API
+            AND NOT HYREMOTE_WITH_GENERIC_PLUGIN AND NOT HYREMOTE_WITH_QPA_PROXY
+            AND NOT HYREMOTE_WITH_TRANSPORT_SECURITY)
    AND (CMAKE_PREFIX_PATH OR HYREMOTE_BUILD_EXAMPLES OR HYREMOTE_BUILD_TESTS
         OR (HYREMOTE_BUILD_REMOTE_ACCESS
             AND (Qt6_DIR OR Qt6_ROOT OR Qt5_DIR OR Qt5_ROOT OR CMAKE_TOOLCHAIN_FILE
