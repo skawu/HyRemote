@@ -35,6 +35,8 @@ public:
     Q_PROPERTY(QVariantMap routeStatuses READ routeStatuses NOTIFY inspectionChanged)
     Q_PROPERTY(QString sdkSummary READ sdkSummary NOTIFY inspectionChanged)
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionChanged)
+    Q_PROPERTY(bool connectionPending READ connectionPending NOTIFY connectionChanged)
+    Q_PROPERTY(bool connected READ connected NOTIFY connectionChanged)
     Q_PROPERTY(QString stageText READ stageText NOTIFY connectionChanged)
     Q_PROPERTY(QString failureText READ failureText NOTIFY connectionChanged)
     Q_PROPERTY(QString nextStep READ nextStep NOTIFY connectionChanged)
@@ -61,6 +63,9 @@ public:
     QVariantMap routeStatuses() const;
     QString sdkSummary() const;
     QString connectionState() const;
+    bool connectionPending() const { return m_client.state() == RfbClient::State::Connecting
+                                         || m_client.state() == RfbClient::State::Handshaking; }
+    bool connected() const { return m_client.state() == RfbClient::State::Connected; }
     QString stageText() const;
     QString failureText() const;
     QString nextStep() const;

@@ -37,12 +37,14 @@
 #endif
 #include <windows.h>
 #elif defined(__linux__)
+#include <cerrno>
 #include <time.h>
 #endif
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -788,6 +790,116 @@ void testAdoptReadbackStorageNoSecondFullFrame()
     auto invalid = adoptReadbackFrameStorage(
         std::shared_ptr<std::byte>{}, 24, 12, 8, 2, ReadbackRowOrder::TopDown);
     CHECK(!invalid);
+
+    // Exact static GL reuse must compare all rows and alpha, reject wrong
+    // geometry and never treat a changed capture as the previous storage.
+    auto packed = std::shared_ptr<std::byte>(new std::byte[24], std::default_delete<std::byte[]>());
+    for (std::size_t i = 0; i < 24; ++i)
+        packed.get()[i] = std::byte(static_cast<unsigned char>(i));
+    auto baseline = adoptReadbackFrameStorage(packed, 24, 8, 8, 3, ReadbackRowOrder::TopDown);
+    std::byte bottomUp[24];
+    for (std::size_t y = 0; y < 3; ++y)
+        std::memcpy(bottomUp + y * 8, packed.get() + (2 - y) * 8, 8);
+    using HyRemote::detail::matchesBottomUpReadback;
+    CHECK(baseline && matchesBottomUpReadback(bottomUp, 24, 8, 3, *baseline));
+    if (baseline) {
+        for (std::size_t i = 0; i < 24; ++i) {
+            bottomUp[i] ^= std::byte{1};
+            CHECK(!matchesBottomUpReadback(bottomUp, 24, 8, 3, *baseline));
+            bottomUp[i] ^= std::byte{1};
+        }
+        CHECK(!matchesBottomUpReadback(bottomUp, 23, 8, 3, *baseline));
+        CHECK(!matchesBottomUpReadback(bottomUp, 24, 12, 2, *baseline));
+    }
+
+    // Large Linux frames retain independent mappings only while needed.
+    using HyRemote::detail::allocateGlReadbackPixels;
+    CHECK(!allocateGlReadbackPixels(0));
+    CHECK(!allocateGlReadbackPixels(std::numeric_limits<std::size_t>::max()));
+    CHECK(allocateGlReadbackPixels(24) != nullptr);
+#if defined(__linux__)
+    {
+        using HyRemote::detail::GlReadbackBuffers;
+        constexpr std::size_t row = 1920u * 4u;
+        constexpr std::size_t height = 1081u; // not necessarily page-aligned
+        constexpr std::size_t bytes = row * height;
+        const long pageSize = ::sysconf(_SC_PAGESIZE);
+        CHECK(pageSize > 0);
+        if (pageSize <= 0)
+            return;
+        const auto page = static_cast<std::size_t>(pageSize);
+        const auto mapped = [page](std::uintptr_t address) {
+            unsigned char resident = 0;
+            return ::mincore(reinterpret_cast<void *>(address), page, &resident) == 0;
+        };
+        const auto unmapped = [page](std::uintptr_t address) {
+            unsigned char resident = 0;
+            errno = 0;
+            return ::mincore(reinterpret_cast<void *>(address), page, &resident) == -1
+                && errno == ENOMEM;
+        };
+        GlReadbackBuffers buffers;
+        auto a = buffers.acquire(bytes);
+        auto b = buffers.acquire(bytes);
+        auto c = buffers.acquire(bytes);
+        auto transient = buffers.acquire(bytes);
+        CHECK(a && b && c && transient);
+        if (!a || !b || !c || !transient)
+            return;
+        const auto addrA = reinterpret_cast<std::uintptr_t>(a.get());
+        const auto addrB = reinterpret_cast<std::uintptr_t>(b.get());
+        const auto addrC = reinterpret_cast<std::uintptr_t>(c.get());
+        const auto addrTransient = reinterpret_cast<std::uintptr_t>(transient.get());
+        CHECK(addrA % page == 0 && addrB % page == 0 && addrC % page == 0
+              && addrTransient % page == 0);
+        CHECK(addrA != addrB && addrA != addrC && addrB != addrC
+              && addrA != addrTransient && addrB != addrTransient && addrC != addrTransient);
+        a.get()[0] = std::byte{17};
+        a.get()[bytes - 1] = std::byte{34};
+        auto published = adoptReadbackFrameStorage(a, bytes, row, row, height,
+                                                   ReadbackRowOrder::TopDown);
+        CHECK(published != nullptr);
+        if (!published)
+            return;
+        a.reset();
+        // Keep observed A and latest B alive: the third readback must recycle C,
+        // not fault in a new mapping each time the mailbox is one frame ahead.
+        c.reset();
+        auto thirdReuse = buffers.acquire(bytes);
+        CHECK(reinterpret_cast<std::uintptr_t>(thirdReuse.get()) == addrC);
+        transient.reset();
+        CHECK(unmapped(addrTransient)); // fourth allocation is not cached
+        b.reset();
+        thirdReuse.reset();
+        auto reusable = buffers.acquire(bytes);
+        CHECK(reinterpret_cast<std::uintptr_t>(reusable.get()) == addrB);
+        buffers.trimUnused(); // exact static reuse releases only unowned spares
+        CHECK(unmapped(addrC));
+        CHECK(mapped(addrA) && mapped(addrB));
+        auto resized = buffers.acquire(bytes + row);
+        CHECK(resized != nullptr);
+        const auto addrResized = reinterpret_cast<std::uintptr_t>(resized.get());
+        CHECK(addrResized != addrA && addrResized != addrB);
+        buffers.reset(); // zero-viewer/retirement: no slot ownership remains
+        resized.reset();
+        CHECK(unmapped(addrResized));
+        reusable.reset();
+        CHECK(unmapped(addrB));
+        CHECK(mapped(addrA));
+        const auto lastPage = addrA + (bytes - 1) / page * page;
+        CHECK(mapped(lastPage));
+        const auto plane = published->mapRead(0);
+        CHECK(plane && plane->bytes == bytes && plane->data[0] == std::byte{17}
+              && plane->data[bytes - 1] == std::byte{34});
+        bool released = false;
+        std::thread consumer([&] {
+            published.reset(); // the final frame reference can die on any consumer
+            released = unmapped(addrA) && unmapped(lastPage);
+        });
+        consumer.join();
+        CHECK(released);
+    }
+#endif
 
     // The D3D11 render callback reuses a slot only while no published frame
     // still owns its pixels; otherwise it must allocate instead of mutating
