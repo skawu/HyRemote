@@ -37,12 +37,14 @@
 #endif
 #include <windows.h>
 #elif defined(__linux__)
+#include <cerrno>
 #include <time.h>
 #endif
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -809,6 +811,82 @@ void testAdoptReadbackStorageNoSecondFullFrame()
         CHECK(!matchesBottomUpReadback(bottomUp, 23, 8, 3, *baseline));
         CHECK(!matchesBottomUpReadback(bottomUp, 24, 12, 2, *baseline));
     }
+
+    // Large Linux frames retain independent mappings only while needed.
+    using HyRemote::detail::allocateGlReadbackPixels;
+    CHECK(!allocateGlReadbackPixels(0));
+    CHECK(!allocateGlReadbackPixels(std::numeric_limits<std::size_t>::max()));
+    CHECK(allocateGlReadbackPixels(24) != nullptr);
+#if defined(__linux__)
+    {
+        using HyRemote::detail::GlReadbackBufferPair;
+        constexpr std::size_t row = 1920u * 4u;
+        constexpr std::size_t height = 1081u; // not necessarily page-aligned
+        constexpr std::size_t bytes = row * height;
+        const long pageSize = ::sysconf(_SC_PAGESIZE);
+        CHECK(pageSize > 0);
+        if (pageSize <= 0)
+            return;
+        const auto page = static_cast<std::size_t>(pageSize);
+        const auto mapped = [page](std::uintptr_t address) {
+            unsigned char resident = 0;
+            return ::mincore(reinterpret_cast<void *>(address), page, &resident) == 0;
+        };
+        const auto unmapped = [page](std::uintptr_t address) {
+            unsigned char resident = 0;
+            errno = 0;
+            return ::mincore(reinterpret_cast<void *>(address), page, &resident) == -1
+                && errno == ENOMEM;
+        };
+        GlReadbackBufferPair pair;
+        auto a = pair.acquire(bytes);
+        auto b = pair.acquire(bytes);
+        auto transient = pair.acquire(bytes);
+        CHECK(a && b && transient);
+        if (!a || !b || !transient)
+            return;
+        const auto addrA = reinterpret_cast<std::uintptr_t>(a.get());
+        const auto addrB = reinterpret_cast<std::uintptr_t>(b.get());
+        const auto addrTransient = reinterpret_cast<std::uintptr_t>(transient.get());
+        CHECK(addrA % page == 0 && addrB % page == 0 && addrTransient % page == 0);
+        CHECK(addrA != addrB && addrA != addrTransient && addrB != addrTransient);
+        a.get()[0] = std::byte{17};
+        a.get()[bytes - 1] = std::byte{34};
+        auto published = adoptReadbackFrameStorage(a, bytes, row, row, height,
+                                                   ReadbackRowOrder::TopDown);
+        CHECK(published != nullptr);
+        if (!published)
+            return;
+        a.reset();
+        b.reset();
+        auto reusable = pair.acquire(bytes);
+        CHECK(reinterpret_cast<std::uintptr_t>(reusable.get()) == addrB);
+        transient.reset();
+        CHECK(unmapped(addrTransient)); // third allocation is not cached
+        auto resized = pair.acquire(bytes + row);
+        CHECK(resized != nullptr);
+        const auto addrResized = reinterpret_cast<std::uintptr_t>(resized.get());
+        CHECK(addrResized != addrA && addrResized != addrB);
+        pair.reset(); // zero-viewer/retirement: no slot ownership remains
+        resized.reset();
+        CHECK(unmapped(addrResized));
+        reusable.reset();
+        CHECK(unmapped(addrB));
+        CHECK(mapped(addrA));
+        const auto lastPage = addrA + (bytes - 1) / page * page;
+        CHECK(mapped(lastPage));
+        const auto plane = published->mapRead(0);
+        CHECK(plane && plane->bytes == bytes && plane->data[0] == std::byte{17}
+              && plane->data[bytes - 1] == std::byte{34});
+        bool released = false;
+        std::thread consumer([&] {
+            published.reset(); // the final frame reference can die on any consumer
+            released = unmapped(addrA) && unmapped(lastPage);
+        });
+        consumer.join();
+        CHECK(released);
+    }
+#endif
 
     // The D3D11 render callback reuses a slot only while no published frame
     // still owns its pixels; otherwise it must allocate instead of mutating

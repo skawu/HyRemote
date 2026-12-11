@@ -4,16 +4,115 @@
 // Shared Qt5.15+ / Qt6 readback CPU-plane normalization.
 // The graphics provider owns any GPU resource and only passes CPU bytes.
 // No Qt, OS, driver or GPU API types enter this contract.
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
+#include <utility>
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include "hyremote/core/storage.hpp"
 
 namespace HyRemote::detail {
+
+#if defined(__linux__)
+inline constexpr std::size_t kMappedFrameMinimumBytes = 1024u * 1024u;
+#endif
+
+// Keep large Linux GL readback pixels out of the host's ordinary heap.
+// The final owning frame reference releases exactly this mapping, even
+// when released by a different consumer thread. Small and non-Linux
+// allocations retain the existing heap behavior.
+inline std::shared_ptr<std::byte> allocateGlReadbackPixels(std::size_t bytes) noexcept
+{
+    if (bytes == 0 || bytes > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()))
+        return {};
+    try {
+#if defined(__linux__)
+        if (bytes >= kMappedFrameMinimumBytes) {
+            static const long pageSize = ::sysconf(_SC_PAGESIZE);
+            if (pageSize <= 0)
+                return {};
+            const auto page = static_cast<std::size_t>(pageSize);
+            const auto padding = (page - bytes % page) % page;
+            if (bytes > std::numeric_limits<std::size_t>::max() - padding)
+                return {};
+            const auto mappedBytes = bytes + padding;
+            void *address = ::mmap(nullptr, mappedBytes, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (address == MAP_FAILED)
+                return {};
+            if (!address) {
+                ::munmap(address, mappedBytes);
+                return {};
+            }
+            auto release = [mappedBytes](std::byte *data) noexcept {
+                ::munmap(data, mappedBytes);
+            };
+            std::unique_ptr<std::byte, decltype(release)> mapping(
+                static_cast<std::byte *>(address), release);
+            ::new (address) std::byte[bytes];
+            return std::shared_ptr<std::byte>(std::move(mapping));
+        }
+#endif
+        return std::shared_ptr<std::byte>(new (std::nothrow) std::byte[bytes],
+                                          std::default_delete<std::byte[]>());
+    } catch (...) {
+        return {};
+    }
+}
+
+// GL retire-worker-only storage. Reuse at most two large mapped buffers
+// while connected, and only when no published frame still owns the bytes.
+// A third concurrently retained frame gets its own non-cached mapping.
+// Idle release, worker retirement and size changes drop both slot owners.
+class GlReadbackBufferPair final {
+public:
+    std::shared_ptr<std::byte> acquire(std::size_t bytes) noexcept
+    {
+#if defined(__linux__)
+        if (bytes != m_bytes) {
+            reset();
+            m_bytes = bytes;
+        }
+        if (bytes >= kMappedFrameMinimumBytes) {
+            for (const auto &slot : m_slots) {
+                if (slot && slot.use_count() == 1)
+                    return slot;
+            }
+            for (auto &slot : m_slots) {
+                if (!slot) {
+                    slot = allocateGlReadbackPixels(bytes);
+                    return slot;
+                }
+            }
+        }
+#endif
+        return allocateGlReadbackPixels(bytes);
+    }
+
+    void reset() noexcept
+    {
+#if defined(__linux__)
+        for (auto &slot : m_slots)
+            slot.reset();
+        m_bytes = 0;
+#endif
+    }
+
+private:
+#if defined(__linux__)
+    std::array<std::shared_ptr<std::byte>, 2> m_slots{};
+    std::size_t m_bytes = 0;
+#endif
+};
 
 enum class ReadbackRowOrder {
     TopDown,    // D3D staging and already normalized CPU buffers
