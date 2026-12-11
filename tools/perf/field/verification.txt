@@ -1,0 +1,28 @@
+HyRemote #1008 field kit — actual development verification
+Scope: Linux x86_64 container, not RK3588/Mali or target Buildroot ABI.
+Product ARM64 evidence: GitHub Actions 48704967853 (6/6), 48705948979 (performance); not rerun.
+Compiler: g++ (Debian 14.2.0-19) 14.2.0
+Build: g++ -std=c++17 -O2 -Wall -Wextra -Werror hyfieldcollect.cpp (success)
+Final-source exact executable: actual R0 60s window, not a synthetic time series.
+BEGIN R0_FIXED seconds=60 viewers=0
+PROGRESS R0_FIXED 15 samples
+PROGRESS R0_FIXED 30 samples
+PROGRESS R0_FIXED 45 samples
+PROGRESS R0_FIXED 60 samples
+PASS R0_FIXED span_ns=60999630466 samples=62
+BLOCKED/INVALID: phase evidence exists; do not overwrite/retry
+External independent audit: 60.999630s; 62 records; max gap 1.001503s; max sample 3.098ms.
+PASS A1_IDLE check expected 0 
+PASS R0_FIXED check expected 2 BLOCKED/INVALID: Runtime/Generic plugin mapping mismatch
+PASS A1_FIXED1 check expected 2 BLOCKED/INVALID: Viewer count mismatch: 0
+PASS A1_FIXED1 check expected 0 
+PASS A1_IDLE check expected 2 BLOCKED/INVALID: Viewer count mismatch: 1
+PASS A1_FIXED1 stage expected 2 BLOCKED/INVALID: previous phase missing: R0_FIXED
+PASS R0_FIXED check expected 2 BLOCKED/INVALID: foreign same-port socket
+PASS real /proc socket ownership, connected/idle, foreign-port, map and ordering checks (synthetic process, not HyRemote)
+PASS independent watchdog elapsed 5.029s exit -14
+BEGIN R0_FIXED seconds=60 viewers=0
+BLOCKED/INVALID: interrupted
+Offline audit: real previous ARM64 probe data (A1 2 windows, B 6 windows, A2 2 windows) all schema/monotonic coverage checks passed, max gap <=1.003s; incomplete evidence negative returns 2; exact phase definitions 22 phases/1620s.
+Synthetic TCP fixture uses locally loaded dummy libraries to test process/socket/map classification only; not a HyRemote integration test.
+NOT_RUN: target ARM64 collector compilation/execution, real board privileges, full 22-stage field run. The target C++17 toolchain/ABI and permitted /proc visibility must be confirmed in the actual environment. No claim of product pass based on the collector.
