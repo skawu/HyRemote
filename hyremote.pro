@@ -132,6 +132,6 @@ INSTALLS += pri
 
 # Install the same project notices as the CMake SDK. Qt and OpenSSL remain
 # the adopter's own dependencies, with their separate distribution obligations.
-licenses.files = $PWD/LICENSE $PWD/NOTICE.md
-licenses.path = $HYREMOTE_PREFIX/share/HyRemote/licenses
+licenses.files = $$PWD/LICENSE $$PWD/NOTICE.md
+licenses.path = $$HYREMOTE_PREFIX/share/HyRemote/licenses
 INSTALLS += licenses
