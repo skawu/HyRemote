@@ -108,6 +108,38 @@ private:
     const std::size_t m_stride;
 };
 
+// A mapped GL readback is bottom-up. Reuse a previously published immutable
+// CPU frame only after checking every byte of the same packed geometry.
+inline bool matchesBottomUpReadback(
+    const std::byte *mapped, std::size_t bytes, std::size_t rowBytes,
+    std::size_t height, const hyremote::FrameStorage &previous) noexcept
+{
+    if (!mapped || !rowBytes || !height
+        || rowBytes > std::numeric_limits<std::size_t>::max() / height
+        || bytes != rowBytes * height)
+        return false;
+    try {
+        const auto plane = previous.mapRead(0);
+        if (!plane || !plane->data || plane->stride != rowBytes || plane->bytes != bytes)
+            return false;
+        // Reject changed edge rows early in the common scrolling/transition
+        // cases. A match still requires every interior row, including alpha.
+        if (std::memcmp(mapped, plane->data + (height - 1) * rowBytes, rowBytes) != 0)
+            return false;
+        if (height > 1 && std::memcmp(mapped + (height - 1) * rowBytes,
+                                      plane->data, rowBytes) != 0)
+            return false;
+        for (std::size_t y = 1; y + 1 < height; ++y) {
+            if (std::memcmp(mapped + y * rowBytes,
+                            plane->data + (height - y - 1) * rowBytes, rowBytes) != 0)
+                return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 // D3D11 Map/Unmap must stay on Qt's render thread, but the CPU destination
 // allocation can be reused once no published FrameStorage owns it. The slot is
 // owned by the capture state and accessed only under its mutex. An explicit

@@ -789,6 +789,27 @@ void testAdoptReadbackStorageNoSecondFullFrame()
         std::shared_ptr<std::byte>{}, 24, 12, 8, 2, ReadbackRowOrder::TopDown);
     CHECK(!invalid);
 
+    // Exact static GL reuse must compare all rows and alpha, reject wrong
+    // geometry and never treat a changed capture as the previous storage.
+    auto packed = std::shared_ptr<std::byte>(new std::byte[24], std::default_delete<std::byte[]>());
+    for (std::size_t i = 0; i < 24; ++i)
+        packed.get()[i] = std::byte(static_cast<unsigned char>(i));
+    auto baseline = adoptReadbackFrameStorage(packed, 24, 8, 8, 3, ReadbackRowOrder::TopDown);
+    std::byte bottomUp[24];
+    for (std::size_t y = 0; y < 3; ++y)
+        std::memcpy(bottomUp + y * 8, packed.get() + (2 - y) * 8, 8);
+    using HyRemote::detail::matchesBottomUpReadback;
+    CHECK(baseline && matchesBottomUpReadback(bottomUp, 24, 8, 3, *baseline));
+    if (baseline) {
+        for (std::size_t i = 0; i < 24; ++i) {
+            bottomUp[i] ^= std::byte{1};
+            CHECK(!matchesBottomUpReadback(bottomUp, 24, 8, 3, *baseline));
+            bottomUp[i] ^= std::byte{1};
+        }
+        CHECK(!matchesBottomUpReadback(bottomUp, 23, 8, 3, *baseline));
+        CHECK(!matchesBottomUpReadback(bottomUp, 24, 12, 2, *baseline));
+    }
+
     // The D3D11 render callback reuses a slot only while no published frame
     // still owns its pixels; otherwise it must allocate instead of mutating
     // bytes already delivered to Core/transport.
