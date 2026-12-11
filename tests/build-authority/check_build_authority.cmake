@@ -92,6 +92,35 @@ require_text(explicit-list "${HYB_TEST_OUTPUT}" "integrations      : generic,qpa
 # 6. Dedicated transport.security and env schema fields are parsed from YAML.
 set(scratch "${CMAKE_CURRENT_BINARY_DIR}/hyremote-build-authority")
 file(MAKE_DIRECTORY "${scratch}")
+
+# A missing default configuration used to return from the entire script with exit 0.
+# Exercise the real dispatcher in a disposable fixture without build.yml; --print-build-dir
+# terminates before Kit discovery and does not create or delete a build tree.
+set(missing_config_root "${scratch}/missing-default-config")
+file(MAKE_DIRECTORY "${missing_config_root}/cmake")
+if(EXISTS "${missing_config_root}/build.yml")
+    message(FATAL_ERROR "build-authority: missing-default-config fixture is contaminated")
+endif()
+file(COPY "${build_script}" DESTINATION "${missing_config_root}/cmake")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -P "${missing_config_root}/cmake/HyRemoteBuild.cmake" -- --print-build-dir
+    RESULT_VARIABLE missing_rc OUTPUT_VARIABLE missing_out ERROR_VARIABLE missing_err)
+if(NOT "${missing_rc}" STREQUAL "1")
+    message(FATAL_ERROR "build-authority/missing-default-config: expected exit 1, rc=${missing_rc}\n${missing_out}\n${missing_err}")
+endif()
+require_text(missing-default-config "${missing_err}" "Build configuration not found")
+execute_process(
+    COMMAND "${CMAKE_COMMAND}" -P "${missing_config_root}/cmake/HyRemoteBuild.cmake" -- --no-config --print-build-dir
+    RESULT_VARIABLE neutral_rc OUTPUT_VARIABLE neutral_out ERROR_VARIABLE neutral_err)
+if(NOT "${neutral_rc}" STREQUAL "0")
+    message(FATAL_ERROR "build-authority/explicit-no-config: ${neutral_out}\n${neutral_err}")
+endif()
+require_text(explicit-no-config "${neutral_out}\n${neutral_err}" "HYREMOTE_BUILD_DIR=")
+run_failure(empty-config --config= --print-build-dir)
+require_text(empty-config "${HYB_TEST_OUTPUT}" "--config requires a path")
+run_failure(missing-explicit-config "--config=${missing_config_root}/build.yml" --print-build-dir)
+require_text(missing-explicit-config "${HYB_TEST_OUTPUT}" "Build configuration not found")
+
 set(config "${scratch}/profile.yml")
 file(WRITE "${config}" [=[version: 1
 build:
