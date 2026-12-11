@@ -685,12 +685,32 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             }
         }
         QQuickItem *desktopNavigation = findItem(root, QStringLiteral("hyDesktopNavigation"));
+        const auto selectionMatches = [&](int current) {
+            for (int j = 0; j < 4; ++j) {
+                const QString name = QString::fromLatin1(nav[j]);
+                QQuickItem *button = findItem(root, name);
+                QQuickItem *marker = findItem(root, name + QStringLiteral("Selection"));
+                QQuickItem *page = findItem(root, QString::fromLatin1(pages[j]));
+                const bool selected = j == current;
+                if (!button || !marker || !page
+                    || button->property("checked").toBool() != selected
+                    || marker->isVisible() != selected || page->isVisible() != selected) {
+                    std::fprintf(stdout, "TOOL_WORKBENCH_SELECTION current=%d item=%d width=%d height=%d lang=%s checked=%d marker=%d page=%d\n",
+                                 current, j, width, height, qPrintable(lang),
+                                 button && button->property("checked").toBool(),
+                                 marker && marker->isVisible(), page && page->isVisible());
+                    return false;
+                }
+            }
+            return true;
+        };
         for (int i = 0; i < 4; ++i) {
             root->setProperty("currentPage", i);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             QQuickItem *page = findItem(root, QString::fromLatin1(pages[i]));
             if (!page || !page->isVisible() || page->width() < 100 || page->height() < 100
-                || !desktopNavigation || desktopNavigation->property("currentIndex").toInt() != i) {
+                || !desktopNavigation || desktopNavigation->property("currentIndex").toInt() != i
+                || !selectionMatches(i)) {
                 layoutOk = false;
                 ++pageUnreachable;
             }
@@ -703,7 +723,8 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         } else {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             auto *connectionPage = findItem(root, QStringLiteral("hyConnectionPage"));
-            if (root->property("currentPage").toInt() != 2 || !connectionPage || !connectionPage->isVisible()) {
+            if (root->property("currentPage").toInt() != 2 || !connectionPage || !connectionPage->isVisible()
+                || !selectionMatches(2)) {
                 layoutOk = false;
                 ++switchFailed;
             }

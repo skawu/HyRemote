@@ -13,14 +13,13 @@ ApplicationWindow {
     visible: true
     title: root.tr("windowTitle")
 
-    property int currentPage: 0
+    property alias currentPage: desktopNavigation.currentIndex
     property int currentRoute: 0
     property var hyWorkbench: null
     readonly property int titlePx: Math.max(16, Qt.application.font.pixelSize + 2)
     readonly property int bodyPx: Math.max(13, Qt.application.font.pixelSize + 1)
     readonly property int codePx: Math.max(13, Qt.application.font.pixelSize + 1)
     readonly property int auxPx: Math.max(12, Qt.application.font.pixelSize)
-    function setPage(index) { currentPage = Math.max(0, Math.min(3, index)) }
     function shortRoute(id) {
         if (id === "qml") return "QML"
         if (id === "generic") return "Generic"
@@ -115,12 +114,30 @@ ApplicationWindow {
     }
 
     component NavButton: Basic.TabButton {
+        id: navButton
         font.pixelSize: root.bodyPx
         width: implicitWidth
         leftPadding: 16
         rightPadding: 16
         topPadding: 7
         bottomPadding: 7
+        palette.windowText: "#1d4f7a"
+        palette.brightText: "#454545"
+        background: Rectangle {
+            implicitHeight: 40
+            color: navButton.checked ? "#dceaf5" : (navButton.down ? "#d9d9d9" : "#eeeeee")
+            border.width: navButton.visualFocus ? 1 : 0
+            border.color: "#28669b"
+            Rectangle {
+                objectName: navButton.objectName + "Selection"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 3
+                color: "#28669b"
+                visible: navButton.checked
+            }
+        }
     }
 
     component SectionTitle: Text {
@@ -248,15 +265,14 @@ ApplicationWindow {
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#d0d0d0" }
             Basic.TabBar {
+                id: desktopNavigation
                 objectName: "hyDesktopNavigation"
                 Layout.fillWidth: true
-                currentIndex: root.currentPage
-                onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex !== root.currentPage) root.setPage(currentIndex)
                 background: Rectangle { color: "#eeeeee" }
-                NavButton { objectName: "hyNavEnvironment"; text: root.tr("environment"); onClicked: root.setPage(0) }
-                NavButton { objectName: "hyNavIntegration"; text: root.tr("integration"); onClicked: root.setPage(1) }
-                NavButton { objectName: "hyNavConnection"; text: root.tr("connection"); onClicked: root.setPage(2) }
-                NavButton { objectName: "hyNavDiagnostics"; text: root.tr("diagnostics"); onClicked: root.setPage(3) }
+                NavButton { objectName: "hyNavEnvironment"; text: root.tr("environment") }
+                NavButton { objectName: "hyNavIntegration"; text: root.tr("integration") }
+                NavButton { objectName: "hyNavConnection"; text: root.tr("connection") }
+                NavButton { objectName: "hyNavDiagnostics"; text: root.tr("diagnostics") }
             }
         }
         Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#bdbdbd" }
