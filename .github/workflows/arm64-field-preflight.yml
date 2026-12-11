@@ -1,0 +1,120 @@
+name: ARM64 joint field candidate preflight
+
+# Scoped diagnostic branch only. No develop/PR/push matrix expansion.
+on:
+  push:
+    branches: [feature/release-field-diagnostics]
+    paths: ['.github/workflows/arm64-field-preflight.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-field-preflight-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  arm64:
+    if: github.ref == 'refs/heads/feature/release-field-diagnostics'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify native architecture and source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uname -a
+          lscpu
+          free -m
+          g++ --version
+          git rev-parse HEAD HEAD^{tree}
+      - name: Restore exact Qt 6.8.3 ARM64 Kit
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: qt-6.8.3-linux-arm64-gcc-arm64-field-v1
+      - name: Install exact Qt and Linux GL dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check aqtinstall ninja
+          prefix="$RUNNER_TEMP/Qt/6.8.3/gcc_arm64"
+          if [ ! -f "$prefix/lib/libQt6Quick.so" ]; then
+            python -m aqt install-qt linux_arm64 desktop 6.8.3 linux_gcc_arm64 --outputdir "$RUNNER_TEMP/Qt"
+          fi
+          test -f "$prefix/lib/libQt6Quick.so"
+          test "$("$prefix/bin/qmake" -query QT_VERSION)" = 6.8.3
+          readelf -h "$prefix/lib/libQt6Quick.so" | grep -E 'Machine:.*AArch64'
+          bash .github/scripts/install-linux-qt-desktop-deps.sh qpa
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libegl1 mesa-utils
+          echo "QT_PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"
+          echo "QT_PLUGIN_PATH=$prefix/plugins" >> "$GITHUB_ENV"
+          echo "QT_QPA_PLATFORM_PLUGIN_PATH=$prefix/plugins/platforms" >> "$GITHUB_ENV"
+      - name: Build one ARM64 runtime and run risk-selected existing tests
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          sh ./build.cmd build --mode=runtime --qt-prefix="$QT_PREFIX" \
+            --build-type=Release --build-dir=build-arm64-field --tests --no-examples -j4 \
+            --cmake=HYREMOTE_BUILD_QUICK_ADAPTER=ON \
+            --cmake=HYREMOTE_ENABLE_CPU_PROBE=ON \
+            --cmake=HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO=ON \
+            --cmake=HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING=OFF \
+            --cmake=HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE=ON
+          for option in HYREMOTE_ENABLE_CPU_PROBE HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO HYREMOTE_BUILD_QUICK_ADAPTER HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE; do
+            grep -Fx "$option:BOOL=ON" build-arm64-field/CMakeCache.txt
+          done
+          readelf -h build-arm64-field/runtime/tests/hyremote-quick-capture-test | grep -E 'Machine:.*AArch64'
+          mkdir -p "$PWD/arm64-evidence"
+          export EVIDENCE="$PWD/arm64-evidence"
+          filter='^hyremote-(linux-cpu-probe|quick-capture|quick-gl-pbo-session|viewer-capture-demand|rfb-wire-robustness|quick-rfb-page-consistency)-test$'
+          ctest --test-dir build-arm64-field -N --show-only=json-v1 -R "$filter" > "$EVIDENCE/tests.json"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          tests = json.loads((Path(os.environ["EVIDENCE"])/"tests.json").read_text())["tests"]
+          expected = {"hyremote-"+s+"-test" for s in ("linux-cpu-probe","quick-capture","quick-gl-pbo-session","viewer-capture-demand","rfb-wire-robustness","quick-rfb-page-consistency")}
+          assert len(tests)==len(expected) and {t["name"] for t in tests}==expected, tests
+          PY
+          xvfb-run -a -s '-screen 0 1920x1080x24 +extension GLX' \
+            ctest --test-dir build-arm64-field -R "$filter" --output-on-failure \
+              --no-tests=error --output-junit "$EVIDENCE/ctest.xml" -V | tee "$EVIDENCE/ctest.log"
+          python - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          from pathlib import Path
+          root = ET.parse(Path(os.environ["EVIDENCE"])/"ctest.xml").getroot()
+          cases = root.findall(".//testcase")
+          assert len(cases)==6 and all(c.get("status")=="run" and not any(c.find(x) is not None for x in ("failure","error","skipped")) for c in cases), ET.tostring(root)
+          PY
+          cp build-arm64-field/runtime/cpu-probe-linux-selftest.jsonl "$EVIDENCE/"
+          python tools/perf/aggregate_cpu_probe.py --self-test
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          lines = (Path(os.environ["EVIDENCE"])/"cpu-probe-linux-selftest.jsonl").read_text().splitlines()
+          rows = [json.loads(line) for line in lines]
+          assert rows and all(len(row["stages"]) == 49 for row in rows), rows
+          print("ARM64_FIELD_PREFLIGHT=PASS_SCOPED; NOT_MALI_OR_EGLFS_QUALIFICATION")
+          PY
+      - name: Preserve synthetic evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arm64-joint-field-preflight
+          path: arm64-evidence/
+          if-no-files-found: ignore
+          retention-days: 14

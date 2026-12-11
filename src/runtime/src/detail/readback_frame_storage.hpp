@@ -98,11 +98,12 @@ inline std::shared_ptr<std::byte> allocateGlReadbackPixels(std::size_t bytes) no
     }
 }
 
-// GL retire-worker-only storage. Reuse at most two large mapped buffers
-// while connected, and only when no published frame still owns the bytes.
-// A third concurrently retained frame gets its own non-cached mapping.
-// Idle release, worker retirement and size changes drop both slot owners.
-class GlReadbackBufferPair final {
+// GL retire-worker-only storage. Allocate lazily, up to three large mapped
+// buffers: the observed and latest published frames can be distinct while
+// another readback is produced. Only reuse storage with no consumer owner.
+// Additional concurrent frames get non-cached mappings. Exact static reuse
+// releases spare slots; idle release, retirement and size changes drop all.
+class GlReadbackBuffers final {
 public:
     std::shared_ptr<std::byte> acquire(std::size_t bytes) noexcept
     {
@@ -136,7 +137,20 @@ public:
         return transient;
     }
 
-    ~GlReadbackBufferPair() { reset(); }
+    ~GlReadbackBuffers() { reset(); }
+
+    void trimUnused() noexcept
+    {
+#if defined(__linux__)
+        for (auto &slot : m_slots) {
+            if (slot && slot.use_count() == 1) {
+                HYREMOTE_P1_COUNT(FieldGlCpuSlotDropped);
+                HYREMOTE_P1_BYTES(FieldGlCpuSlotDropped, m_bytes);
+                slot.reset();
+            }
+        }
+#endif
+    }
 
     void reset() noexcept
     {
@@ -154,7 +168,7 @@ public:
 
 private:
 #if defined(__linux__)
-    std::array<std::shared_ptr<std::byte>, 2> m_slots{};
+    std::array<std::shared_ptr<std::byte>, 3> m_slots{};
     std::size_t m_bytes = 0;
 #endif
 };
