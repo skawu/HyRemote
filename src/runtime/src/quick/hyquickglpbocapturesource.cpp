@@ -436,6 +436,8 @@ private:
                 }
                 if (!gl->glUnmapBuffer(kPackTarget) && mapFailure == nullptr)
                     mapFailure = "GL PBO unmap failed";
+                if (reused && mapFailure == nullptr)
+                    m_readbackBuffers.trimUnused();
             }
             gl->glBindBuffer(kPackTarget, GLuint(oldPack));
         }
@@ -486,7 +488,7 @@ private:
     std::atomic<GLuint> m_ownedBuffer{0};
     std::atomic<int> m_testDelayMs{0};
     unsigned m_compareCooldown = 0; // retire worker thread only
-    GlReadbackBufferPair m_readbackBuffers;
+    GlReadbackBuffers m_readbackBuffers;
 };
 
 class GlPboCaptureSource final : public hyremote::CaptureSource
@@ -1049,14 +1051,18 @@ public:
     }
 
 private:
-    // Caller holds s.mutex. A natural Qt render with no capture demand and no
-    // worker lifecycle work has no reason to touch GL or create a worker.
-    static bool hasGlRenderWork(const State &s) noexcept
+    // Caller holds s.mutex. A retained worker alone is not render work:
+    // with no pending capture, keep the same-context session without entering
+    // Qt external commands or querying GL state on every natural frame.
+    // A different context must still retire the old worker; pending batches
+    // must still pass all the existing target and capability checks.
+    static bool hasGlRenderWork(const State &s, QOpenGLContext *renderCtx) noexcept
     {
+        const bool contextChanged = s.retireWorker
+            && (!renderCtx || s.workerRenderContext.data() != renderCtx);
         return !s.queued.empty() || !s.inFlight.empty() || !s.converting.empty()
-            || s.gpuPending || s.cpuConversionPending
-            || s.retireWorker != nullptr || s.workerStopRequested
-            || s.workerFailed || s.idleRelease.pending();
+            || s.gpuPending || s.cpuConversionPending || contextChanged
+            || s.workerStopRequested || s.workerFailed || s.idleRelease.pending();
     }
 
     // Caller holds s.mutex. Every arm/render/abandon advances the ticket, so
@@ -1648,16 +1654,18 @@ private:
         RenderCallbackGuard callback(*s);
         if (!callback.entered)
             return;
-        bool needsRenderWork = false;
+        auto *ctx = QOpenGLContext::currentContext();
         {
             std::lock_guard<std::mutex> guard(s->mutex);
-            needsRenderWork = hasGlRenderWork(*s);
+            // Retry a latched zero-viewer release on a later natural frame
+            // even if no further capture will complete. The worker alone
+            // deletes its PBO and releases its mapped CPU slots.
+            if (s->active && s->retireWorker && !s->workerStopRequested
+                && s->retireWorker->ready())
+                maybeQueueIdleRelease(*s);
+            if (!hasGlRenderWork(*s, ctx))
+                return;
         }
-        // A natural Qt frame with no capture demand and no worker lifecycle
-        // work must not create a GL context/worker or issue GL queries.
-        if (!needsRenderWork)
-            return;
-        auto *ctx = QOpenGLContext::currentContext();
         // The provider was qualified by Qt's declared graphics API, but
         // actual GL/ES context capabilities are only authoritative here on
         // Qt's render thread. An unsupported context is a terminal native
@@ -2247,12 +2255,38 @@ public:
             *s, FallbackWindowState::Usable, s->generation, currentTicket);
         out.staleTimerIsNoOp = staleIgnored && ownerFires;
 
+        QOpenGLContext currentContext;
+        QOpenGLContext replacementContext;
         State idle;
         idle.active = true;
         idle.dispatcher = &dispatcher;
-        const bool skipsIdle = !hasGlRenderWork(idle);
+        const bool skipsBeforeWorker = !hasGlRenderWork(idle, &currentContext);
+        idle.retireWorker = std::make_unique<GlRetireWorker>(
+            nullptr, nullptr, [](GlRetireResult &&) {});
+        idle.workerRenderContext = &currentContext;
+        const bool skipsRetainedWorker = !hasGlRenderWork(idle, &currentContext);
+        const bool recognizesContextChange = hasGlRenderWork(idle, &replacementContext)
+            && hasGlRenderWork(idle, nullptr);
+        idle.gpuPending = true;
+        const bool preservesGpuPending = hasGlRenderWork(idle, &currentContext);
+        idle.gpuPending = false;
+        idle.cpuConversionPending = true;
+        const bool preservesConversion = hasGlRenderWork(idle, &currentContext);
+        idle.cpuConversionPending = false;
+        idle.idleRelease.latch();
+        const bool preservesIdleRelease = hasGlRenderWork(idle, &currentContext);
+        idle.idleRelease.take();
+        idle.workerStopRequested = true;
+        const bool preservesWorkerStop = hasGlRenderWork(idle, &currentContext);
+        idle.workerStopRequested = false;
+        idle.workerFailed = true;
+        const bool preservesWorkerFailure = hasGlRenderWork(idle, &currentContext);
+        idle.workerFailed = false;
         idle.queued.push_back({107, now});
-        out.noDemandSkipsGl = skipsIdle && hasGlRenderWork(idle);
+        out.noDemandSkipsGl = skipsBeforeWorker && skipsRetainedWorker
+            && recognizesContextChange && preservesGpuPending && preservesConversion
+            && preservesIdleRelease && preservesWorkerStop && preservesWorkerFailure
+            && hasGlRenderWork(idle, &currentContext);
 
         out.ok = out.oneArmPerRender && out.armReleasedByRender
             && out.negativeControlBlocksNextArm
