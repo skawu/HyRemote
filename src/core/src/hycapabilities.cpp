@@ -70,23 +70,12 @@ CompatibilityResult checkFrameCompatibility(const CaptureCapabilities &source,
         return {true, {}};
     }
 
-    if (consumer.acceptsCpu && !source.cpuReadable) {
-        // The consumer could take CPU frames, but this source never produces them: the only
-        // possible bridge is a shared external storage domain.
-        if (source.externalDomains.empty()) {
+    // No CPU path is available; both consumers require a shared external domain.
+    if (source.externalDomains.empty()) {
+        if (consumer.acceptsCpu) {
             return {false, "capture source is not CPU-readable and declares no external storage domain "
                            "the consumer could accept"};
         }
-        if (!shareExternalDomain(source, consumer)) {
-            return {false, "no shared external storage domain: capture source offers ["
-                               + domainList(source.externalDomains) + "], consumer accepts ["
-                               + domainList(consumer.externalDomains) + "]"};
-        }
-        return {true, {}};
-    }
-
-    // Consumer accepts no CPU frames at all: external storage is mandatory.
-    if (source.externalDomains.empty()) {
         return {false, "consumer accepts external storage only, but the capture source declares no "
                        "external storage domain"};
     }
