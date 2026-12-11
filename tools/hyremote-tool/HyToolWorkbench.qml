@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Basic as Basic
 import QtQuick.Layouts
+import QtQuick.Dialogs as NativeDialogs
 
 ApplicationWindow {
     id: root
@@ -14,7 +15,7 @@ ApplicationWindow {
     title: root.tr("windowTitle")
 
     property alias currentPage: desktopNavigation.currentIndex
-    property int currentRoute: 0
+    property alias currentRoute: routeTabs.currentIndex
     property var hyWorkbench: null
     readonly property int titlePx: Math.max(16, Qt.application.font.pixelSize + 2)
     readonly property int bodyPx: Math.max(13, Qt.application.font.pixelSize + 1)
@@ -27,16 +28,42 @@ ApplicationWindow {
         return "C++"
     }
 
+    function checkName(id) {
+        const zh = hyWorkbench.language === "zh"
+        const names = {
+            "manifest": zh ? "SDK 安装清单" : "SDK manifest",
+            "kit": zh ? "Qt Kit 信息" : "Qt Kit information",
+            "kit-binaries": zh ? "Qt 构建工具" : "Qt build tools",
+            "version-match": zh ? "Qt 版本匹配" : "Qt version match",
+            "arch-match": zh ? "目标架构匹配" : "Architecture match",
+            "qpa-exact": zh ? "QPA 版本要求" : "QPA version requirement",
+            "sdk-version": zh ? "SDK 版本" : "SDK version",
+            "cmake-package": zh ? "CMake 软件包" : "CMake package",
+            "cpp": "C++", "qml": "QML", "generic": "Generic", "qpa": "QPA"
+        }
+        return names[id] || id
+    }
+    function checkResultText(result) {
+        const zh = hyWorkbench.language === "zh"
+        const names = {
+            "PASS_OBSERVED": zh ? "静态检查通过" : "Static check passed",
+            "FAIL_OBSERVED": zh ? "缺项或不匹配" : "Missing or mismatched",
+            "NOT_RUN": zh ? "未检查" : "Not checked",
+            "NOT_APPLICABLE": zh ? "不适用" : "Not applicable",
+            "UNKNOWN_SOURCE": zh ? "无法确认" : "Not verified"
+        }
+        return names[result] || (zh ? "无法确认" : "Not verified")
+    }
     function tr(key) {
         const zh = hyWorkbench.language === "zh"
         const map = {
             windowTitle: zh ? "HyRemoteTool · 华颜远程开发工具" : "HyRemoteTool · Developer Workbench",
             version: zh
                 ? (hyWorkbench && hyWorkbench.version === "0.0.0"
-                   ? "V0.0.0 · 开发哨兵"
+                   ? "开发构建（未定版）"
                    : "V" + (hyWorkbench ? hyWorkbench.version : "0.0.0"))
                 : (hyWorkbench && hyWorkbench.version === "0.0.0"
-                   ? "V0.0.0 · DEVELOP SENTINEL"
+                   ? "Development build (unversioned)"
                    : "V" + (hyWorkbench ? hyWorkbench.version : "0.0.0")),
             environment: zh ? "开发环境" : "Environment",
             integration: zh ? "集成指导" : "Integration",
@@ -47,13 +74,16 @@ ApplicationWindow {
             autoLanguage: zh ? "自动跟随系统" : "Auto (system)",
             languageAuto: zh ? "自动跟随系统" : "Follows OS locale",
             languageExplicit: zh ? "已显式保存" : "Explicit preference",
-            languageCli: zh ? "CLI 覆盖 · 仅本次启动" : "CLI override · this launch only",
+            languageCli: zh ? "语言仅本次生效" : "Language for this launch only",
             languageSaveFailed: zh ? "语言偏好保存失败；已恢复当前生效语言。" : "Could not save language preference; restored the active language.",
             legacy: zh ? "兼容联调入口" : "Legacy access",
-            sdkRoot: zh ? "SDK 安装根（显式选择，不扫描）" : "SDK install root (explicit, no scan)",
-            kitRoot: zh ? "Qt Kit 根（显式选择，不扫描）" : "Qt Kit root (explicit, no scan)",
-            inspect: zh ? "静态核对" : "Inspect",
-            checks: zh ? "静态核对结果" : "Static checks",
+            sdkRoot: zh ? "SDK 安装目录" : "SDK directory",
+            kitRoot: zh ? "Qt Kit 目录" : "Qt Kit directory",
+            browse: zh ? "浏览…" : "Browse…",
+            inspect: zh ? "检查环境" : "Check environment",
+            checks: zh ? "检查结果" : "Check results",
+            emptyChecks: zh ? "选择 SDK 安装目录和项目使用的 Qt Kit，再检查环境。检查不会修改工程或扫描其他目录。" : "Select the SDK directory and the Qt Kit used by your project, then check the environment. This does not modify the project or scan other directories.",
+            invalidPort: zh ? "请输入 1–65535 之间的端口号。" : "Enter a port number from 1 to 65535.",
             source: zh ? "来源" : "Source",
             reason: zh ? "原因" : "Reason",
             next: zh ? "下一步" : "Next step",
@@ -296,6 +326,15 @@ ApplicationWindow {
         }
     }
 
+    NativeDialogs.FolderDialog {
+        id: folderDialog
+        objectName: "hyFolderDialog"
+        property bool selectSdk: true
+        title: selectSdk ? root.tr("sdkRoot") : root.tr("kitRoot")
+        options: NativeDialogs.FolderDialog.ReadOnly
+        onAccepted: hyWorkbench.selectDirectory(selectedFolder, selectSdk)
+    }
+
     Dialog {
         id: helpDialog
         objectName: "hyHelpDialog"
@@ -362,17 +401,71 @@ ApplicationWindow {
                 objectName: "hyEnvironmentPage"
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: 2
-                    rowSpacing: 6
+                    columns: 3
+                    rowSpacing: 8
                     columnSpacing: 12
                     BodyText { text: root.tr("sdkRoot") }
-                    Basic.TextField { id: sdkField; objectName: "hySdkRootField"; Layout.fillWidth: true; font.pixelSize: root.bodyPx; text: hyWorkbench.sdkRoot; onEditingFinished: hyWorkbench.setSdkRoot(text) }
+                    Basic.TextField {
+                        id: sdkField
+                        objectName: "hySdkRootField"
+                        Accessible.name: root.tr("sdkRoot")
+                        Layout.fillWidth: true
+                        font.pixelSize: root.bodyPx
+                        text: hyWorkbench.sdkRoot
+                        onTextEdited: hyWorkbench.setSdkRoot(text)
+                    }
+                    ActionButton {
+                        objectName: "hyBrowseSdk"
+                        text: root.tr("browse")
+                        Accessible.name: root.tr("browse") + " " + root.tr("sdkRoot")
+                        onClicked: { folderDialog.selectSdk = true; folderDialog.open() }
+                    }
                     BodyText { text: root.tr("kitRoot") }
-                    Basic.TextField { id: kitField; objectName: "hyKitRootField"; Layout.fillWidth: true; font.pixelSize: root.bodyPx; text: hyWorkbench.kitRoot; onEditingFinished: hyWorkbench.setKitRoot(text) }
+                    Basic.TextField {
+                        id: kitField
+                        objectName: "hyKitRootField"
+                        Accessible.name: root.tr("kitRoot")
+                        Layout.fillWidth: true
+                        font.pixelSize: root.bodyPx
+                        text: hyWorkbench.kitRoot
+                        onTextEdited: hyWorkbench.setKitRoot(text)
+                    }
+                    ActionButton {
+                        objectName: "hyBrowseKit"
+                        text: root.tr("browse")
+                        Accessible.name: root.tr("browse") + " " + root.tr("kitRoot")
+                        onClicked: { folderDialog.selectSdk = false; folderDialog.open() }
+                    }
                     Item { }
-                    ActionButton { objectName: "hyInspectButton"; primary: true; Layout.alignment: Qt.AlignLeft; text: root.tr("inspect"); onClicked: { hyWorkbench.setSdkRoot(sdkField.text); hyWorkbench.setKitRoot(kitField.text); hyWorkbench.inspectSelectedPaths() } }
+                    ActionButton {
+                        objectName: "hyInspectButton"
+                        primary: true
+                        Layout.alignment: Qt.AlignLeft
+                        Layout.columnSpan: 2
+                        text: root.tr("inspect")
+                        enabled: sdkField.text.trim().length > 0 && kitField.text.trim().length > 0
+                        onClicked: { hyWorkbench.setSdkRoot(sdkField.text); hyWorkbench.setKitRoot(kitField.text); hyWorkbench.inspectSelectedPaths() }
+                    }
                 }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#c9c9c9" }
                 SectionTitle { Layout.fillWidth: true; text: root.tr("checks") }
+                BodyText {
+                    objectName: "hyEnvironmentEmpty"
+                    Layout.fillWidth: true
+                    visible: hyWorkbench.checks.length === 0
+                    text: root.tr("emptyChecks")
+                }
+                BodyText {
+                    objectName: "hyEnvironmentSummary"
+                    Layout.fillWidth: true
+                    visible: hyWorkbench.checks.length > 0
+                    text: hyWorkbench.inspectionSummary.label + " · " + hyWorkbench.inspectionSummary.reason
+                }
+                BodyText {
+                    Layout.fillWidth: true
+                    visible: hyWorkbench.checks.length > 0
+                    text: root.tr("next") + ": " + hyWorkbench.inspectionSummary.nextStep
+                }
                 Repeater {
                     model: hyWorkbench.checks
                     Rectangle {
@@ -388,11 +481,13 @@ ApplicationWindow {
                             anchors.top: parent.top
                             anchors.margins: 8
                             spacing: 4
-                            RowLayout { spacing: 8
-                                Text { text: modelData.id; font.bold: true; font.pixelSize: root.bodyPx; color: "#252525" }
-                                Text { text: modelData.result; font.pixelSize: root.bodyPx; color: "#28669b" }
-                                Text { text: root.tr("source") + ": " + modelData.source; font.pixelSize: root.auxPx; color: "#5a5a5a" }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text { Layout.fillWidth: true; text: root.checkName(modelData.id); font.bold: true; font.pixelSize: root.bodyPx; color: "#252525"; wrapMode: Text.WordWrap }
+                                Text { text: root.checkResultText(modelData.result); font.pixelSize: root.bodyPx; color: modelData.result === "FAIL_OBSERVED" ? "#9b4a25" : (modelData.result === "PASS_OBSERVED" ? "#21663e" : "#454545") }
                             }
+                            BodyText { Layout.fillWidth: true; text: root.tr("source") + ": " + modelData.source; font.pixelSize: root.auxPx }
                             BodyText { Layout.fillWidth: true; text: root.tr("reason") + ": " + modelData.reason }
                             BodyText { Layout.fillWidth: true; text: root.tr("next") + ": " + modelData.nextStep }
                         }
@@ -407,12 +502,11 @@ ApplicationWindow {
                     id: routeTabs
                     objectName: "hyRouteTabs"
                     Layout.fillWidth: true
-                    currentIndex: root.currentRoute
-                    onCurrentIndexChanged: root.currentRoute = currentIndex
-                    Basic.TabButton { objectName: "hyRouteTab_cpp"; text: root.shortRoute("cpp"); checked: root.currentRoute === 0; onClicked: root.currentRoute = 0 }
-                    Basic.TabButton { objectName: "hyRouteTab_qml"; text: root.shortRoute("qml"); checked: root.currentRoute === 1; onClicked: root.currentRoute = 1 }
-                    Basic.TabButton { objectName: "hyRouteTab_generic"; text: root.shortRoute("generic"); checked: root.currentRoute === 2; onClicked: root.currentRoute = 2 }
-                    Basic.TabButton { objectName: "hyRouteTab_qpa"; text: root.shortRoute("qpa"); checked: root.currentRoute === 3; onClicked: root.currentRoute = 3 }
+                    background: Rectangle { color: "#eeeeee" }
+                    NavButton { objectName: "hyRouteTab_cpp"; text: root.shortRoute("cpp") }
+                    NavButton { objectName: "hyRouteTab_qml"; text: root.shortRoute("qml") }
+                    NavButton { objectName: "hyRouteTab_generic"; text: root.shortRoute("generic") }
+                    NavButton { objectName: "hyRouteTab_qpa"; text: root.shortRoute("qpa") }
                 }
                 Rectangle {
                     objectName: "hyIntegrationStatus"
@@ -461,6 +555,7 @@ ApplicationWindow {
                     Basic.TextField {
                         id: hostField
                         objectName: "hyHostField"
+                        Accessible.name: root.tr("host")
                         Layout.fillWidth: true
                         Layout.minimumWidth: 100
                         font.pixelSize: root.bodyPx
@@ -471,6 +566,7 @@ ApplicationWindow {
                     Basic.TextField {
                         id: portField
                         objectName: "hyPortField"
+                        Accessible.name: root.tr("port")
                         Layout.preferredWidth: 84
                         font.pixelSize: root.bodyPx
                         text: "5921"
@@ -479,6 +575,13 @@ ApplicationWindow {
                         inputMethodHints: Qt.ImhDigitsOnly
                         enabled: hostField.enabled
                     }
+                }
+                BodyText {
+                    objectName: "hyPortHint"
+                    Layout.fillWidth: true
+                    visible: !portField.validPort
+                    color: "#9b4a25"
+                    text: root.tr("invalidPort")
                 }
                 RowLayout {
                     Layout.fillWidth: true
