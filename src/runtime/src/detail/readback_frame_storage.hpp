@@ -3,16 +3,161 @@
 // Shared Qt5.15+ / Qt6 readback CPU-plane normalization.
 // The graphics provider owns any GPU resource and only passes CPU bytes.
 // No Qt, OS, driver or GPU API types enter this contract.
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
+#include <utility>
+
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include "hyremote/core/storage.hpp"
+#include "perf_probe.hpp"
 
 namespace HyRemote::detail {
+
+#if defined(__linux__)
+inline constexpr std::size_t kMappedFrameMinimumBytes = 1024u * 1024u;
+#endif
+
+// Keep large Linux GL readback pixels out of the host's ordinary heap.
+// The final owning frame reference releases exactly this mapping, even
+// when released by a different consumer thread. Small and non-Linux
+// allocations retain the existing heap behavior.
+inline std::shared_ptr<std::byte> allocateGlReadbackPixels(std::size_t bytes) noexcept
+{
+    if (bytes == 0 || bytes > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()))
+        return {};
+    try {
+#if defined(__linux__)
+        if (bytes >= kMappedFrameMinimumBytes) {
+            static const long pageSize = ::sysconf(_SC_PAGESIZE);
+            if (pageSize <= 0)
+                return {};
+            const auto page = static_cast<std::size_t>(pageSize);
+            const auto padding = (page - bytes % page) % page;
+            if (bytes > std::numeric_limits<std::size_t>::max() - padding)
+                return {};
+            const auto mappedBytes = bytes + padding;
+            void *address = ::mmap(nullptr, mappedBytes, PROT_READ | PROT_WRITE,
+                                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (address == MAP_FAILED)
+                return {};
+            if (!address) {
+                ::munmap(address, mappedBytes);
+                return {};
+            }
+#if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
+            const bool recording = p1perf::Recorder::instance().enabled();
+            if (recording) {
+                HYREMOTE_P1_COUNT(FieldGlCpuAllocated);
+                HYREMOTE_P1_BYTES(FieldGlCpuAllocated, bytes);
+                HYREMOTE_P1_COUNT(FieldGlCpuMapped);
+                HYREMOTE_P1_BYTES(FieldGlCpuMapped, mappedBytes);
+            }
+            auto release = [mappedBytes, bytes, recording](std::byte *data) noexcept {
+                if (::munmap(data, mappedBytes) == 0 && recording) {
+                    HYREMOTE_P1_COUNT(FieldGlCpuFreed);
+                    HYREMOTE_P1_BYTES(FieldGlCpuFreed, bytes);
+                    HYREMOTE_P1_COUNT(FieldGlCpuUnmapped);
+                    HYREMOTE_P1_BYTES(FieldGlCpuUnmapped, mappedBytes);
+                }
+            };
+#else
+            auto release = [mappedBytes](std::byte *data) noexcept {
+                ::munmap(data, mappedBytes);
+            };
+#endif
+            std::unique_ptr<std::byte, decltype(release)> mapping(
+                static_cast<std::byte *>(address), release);
+            ::new (address) std::byte[bytes];
+            return std::shared_ptr<std::byte>(std::move(mapping));
+        }
+#endif
+        auto *raw = new (std::nothrow) std::byte[bytes];
+#if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
+        if (raw && p1perf::Recorder::instance().enabled()) {
+            HYREMOTE_P1_COUNT(FieldGlCpuAllocated);
+            HYREMOTE_P1_BYTES(FieldGlCpuAllocated, bytes);
+            return std::shared_ptr<std::byte>(raw, [bytes](std::byte *data) noexcept {
+                delete[] data;
+                HYREMOTE_P1_COUNT(FieldGlCpuFreed);
+                HYREMOTE_P1_BYTES(FieldGlCpuFreed, bytes);
+            });
+        }
+#endif
+        return std::shared_ptr<std::byte>(raw, std::default_delete<std::byte[]>());
+    } catch (...) {
+        return {};
+    }
+}
+
+// GL retire-worker-only storage. Reuse at most two large mapped buffers
+// while connected, and only when no published frame still owns the bytes.
+// A third concurrently retained frame gets its own non-cached mapping.
+// Idle release, worker retirement and size changes drop both slot owners.
+class GlReadbackBufferPair final {
+public:
+    std::shared_ptr<std::byte> acquire(std::size_t bytes) noexcept
+    {
+#if defined(__linux__)
+        if (bytes != m_bytes) {
+            reset();
+            m_bytes = bytes;
+        }
+        if (bytes >= kMappedFrameMinimumBytes) {
+            for (const auto &slot : m_slots) {
+                if (slot && slot.use_count() == 1)
+                    return slot;
+            }
+            for (auto &slot : m_slots) {
+                if (!slot) {
+                    slot = allocateGlReadbackPixels(bytes);
+                    if (slot) {
+                        HYREMOTE_P1_COUNT(FieldGlCpuSlotRetained);
+                        HYREMOTE_P1_BYTES(FieldGlCpuSlotRetained, bytes);
+                    }
+                    return slot;
+                }
+            }
+        }
+#endif
+        auto transient = allocateGlReadbackPixels(bytes);
+        if (transient) {
+            HYREMOTE_P1_COUNT(FieldGlCpuTransientAllocated);
+            HYREMOTE_P1_BYTES(FieldGlCpuTransientAllocated, bytes);
+        }
+        return transient;
+    }
+
+    ~GlReadbackBufferPair() { reset(); }
+
+    void reset() noexcept
+    {
+#if defined(__linux__)
+        for (auto &slot : m_slots) {
+            if (slot) {
+                HYREMOTE_P1_COUNT(FieldGlCpuSlotDropped);
+                HYREMOTE_P1_BYTES(FieldGlCpuSlotDropped, m_bytes);
+                slot.reset();
+            }
+        }
+        m_bytes = 0;
+#endif
+    }
+
+private:
+#if defined(__linux__)
+    std::array<std::shared_ptr<std::byte>, 2> m_slots{};
+    std::size_t m_bytes = 0;
+#endif
+};
 
 enum class ReadbackRowOrder {
     TopDown,    // D3D staging and already normalized CPU buffers
@@ -106,6 +251,38 @@ private:
     const std::size_t m_bytes;
     const std::size_t m_stride;
 };
+
+// A mapped GL readback is bottom-up. Reuse a previously published immutable
+// CPU frame only after checking every byte of the same packed geometry.
+inline bool matchesBottomUpReadback(
+    const std::byte *mapped, std::size_t bytes, std::size_t rowBytes,
+    std::size_t height, const hyremote::FrameStorage &previous) noexcept
+{
+    if (!mapped || !rowBytes || !height
+        || rowBytes > std::numeric_limits<std::size_t>::max() / height
+        || bytes != rowBytes * height)
+        return false;
+    try {
+        const auto plane = previous.mapRead(0);
+        if (!plane || !plane->data || plane->stride != rowBytes || plane->bytes != bytes)
+            return false;
+        // Reject changed edge rows early in the common scrolling/transition
+        // cases. A match still requires every interior row, including alpha.
+        if (std::memcmp(mapped, plane->data + (height - 1) * rowBytes, rowBytes) != 0)
+            return false;
+        if (height > 1 && std::memcmp(mapped + (height - 1) * rowBytes,
+                                      plane->data, rowBytes) != 0)
+            return false;
+        for (std::size_t y = 1; y + 1 < height; ++y) {
+            if (std::memcmp(mapped + y * rowBytes,
+                            plane->data + (height - y - 1) * rowBytes, rowBytes) != 0)
+                return false;
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
 
 // D3D11 Map/Unmap must stay on Qt's render thread, but the CPU destination
 // allocation can be reused once no published FrameStorage owns it. The slot is

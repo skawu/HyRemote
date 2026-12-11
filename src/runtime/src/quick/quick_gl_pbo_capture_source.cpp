@@ -180,14 +180,16 @@ struct GlRetireJob {
     // #790: an idle-release command, not a readback. It runs only on the
     // worker that owns the GL context which created the PBO name.
     bool idleRelease = false;
+    std::weak_ptr<const hyremote::FrameStorage> previousStorage{};
 };
 
 struct GlRetireResult {
     GlRetireJob job;
     // Owned RGBA rows in top-down order. GL readPixels writes bottom-up, so
     // the retire worker normalizes row order inside the mapped PBO window.
-    std::shared_ptr<std::byte> pixels; // null on failure
+    std::shared_ptr<std::byte> pixels; // null on reuse or failure
     const char *failure = nullptr;
+    std::shared_ptr<const hyremote::FrameStorage> reusedStorage{};
 };
 
 class GlRetireWorker final : public QThread {
@@ -311,6 +313,7 @@ protected:
             }
             retireOne(gl, std::move(job));
         }
+        m_readbackBuffers.reset();
         m_ready.store(false, std::memory_order_release);
         const GLuint buffer = m_ownedBuffer.exchange(0, std::memory_order_acq_rel);
         if (buffer) {
@@ -329,6 +332,8 @@ private:
     // submission allocates again in the render callback.
     void idleRelease(QOpenGLExtraFunctions *gl)
     {
+        m_compareCooldown = 0;
+        m_readbackBuffers.reset();
         const GLuint buffer = m_takeIdleBuffer ? m_takeIdleBuffer() : 0;
         if (!buffer)
             return;
@@ -383,6 +388,7 @@ private:
         const bool mappable =
             glPboReadbackMappable(readbackWidth, readbackHeight);
         std::shared_ptr<std::byte> owned;
+        std::shared_ptr<const hyremote::FrameStorage> reused;
         // #967 review: name the actual failure. One opaque "could not map"
         // reason used to hide a geometry-admission defect, a driver map
         // failure and a CPU allocation failure behind the same string.
@@ -399,41 +405,34 @@ private:
             if (!mapped) {
                 mapFailure = "GL PBO map returned no CPU address";
             } else {
+                const std::size_t rowBytes =
+                    static_cast<std::size_t>(readbackWidth) * 4u;
+                // An unchanged capture retains its new request/time metadata,
+                // but shares the already published immutable pixel storage.
+                // Only a weak reference crosses the submission queue. A miss
+                // backs off for three captures; every capture still delivers
+                // the original fresh pixels through the normal copy path.
                 HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
-                try {
-                    auto *raw = new (std::nothrow) std::byte[bytes];
-#if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
-                    if (raw && p1perf::Recorder::instance().enabled()) {
-                        HYREMOTE_P1_COUNT(FieldGlCpuAllocated);
-                        HYREMOTE_P1_BYTES(FieldGlCpuAllocated, bytes);
-                        owned = std::shared_ptr<std::byte>(raw, [bytes](std::byte *ptr) noexcept {
-                            delete[] ptr;
-                            HYREMOTE_P1_COUNT(FieldGlCpuFreed);
-                            HYREMOTE_P1_BYTES(FieldGlCpuFreed, bytes);
-                        });
-                    } else
-#endif
-                    {
-                        owned = std::shared_ptr<std::byte>(raw, std::default_delete<std::byte[]>());
-                    }
-                } catch (...) {
-                    owned.reset();
+                if (m_compareCooldown > 0) {
+                    --m_compareCooldown;
+                } else if (auto previous = job.previousStorage.lock()) {
+                    if (matchesBottomUpReadback(mapped, bytes, rowBytes,
+                                                readbackHeight, *previous))
+                        reused = std::move(previous);
+                    else
+                        m_compareCooldown = 3;
                 }
-                if (!owned)
-                    mapFailure = "GL PBO CPU frame allocation failed";
-                else {
-                    // #1152 review: read each GPU bottom-up row once and write
-                    // it straight into its top-down CPU destination. This
-                    // removes the later in-place row-swap scratch/2x copies;
-                    // the mapped pointer never outlives this scope.
-                    HYREMOTE_P1_COUNT(FieldGlCpuTransientAllocated);
-                    HYREMOTE_P1_BYTES(FieldGlCpuTransientAllocated, bytes);
-                    const std::size_t rowBytes =
-                        static_cast<std::size_t>(readbackWidth) * 4u;
-                    for (std::size_t y = 0; y < readbackHeight; ++y) {
-                        std::memcpy(owned.get()
-                                        + (readbackHeight - y - 1u) * rowBytes,
-                                    mapped + y * rowBytes, rowBytes);
+                if (!reused) {
+                    owned = m_readbackBuffers.acquire(bytes);
+                    if (!owned)
+                        mapFailure = "GL PBO CPU frame allocation failed";
+                    else {
+                        // Copy bottom-up GL rows straight into top-down CPU storage.
+                        for (std::size_t y = 0; y < readbackHeight; ++y) {
+                            std::memcpy(owned.get()
+                                            + (readbackHeight - y - 1u) * rowBytes,
+                                        mapped + y * rowBytes, rowBytes);
+                        }
                     }
                 }
                 if (!gl->glUnmapBuffer(kPackTarget) && mapFailure == nullptr)
@@ -444,9 +443,13 @@ private:
         if (job.fence)
             gl->glDeleteSync(job.fence);
         job.fence = nullptr;
-        const bool mappedOk = owned != nullptr && mapFailure == nullptr;
+        const bool mappedOk = (owned || reused) && mapFailure == nullptr;
+        if (mappedOk && reused) {
+            HYREMOTE_P1_COUNT(FieldGlCpuFrameReused);
+            HYREMOTE_P1_BYTES(FieldGlCpuFrameReused, bytes);
+        }
         deliver(GlRetireResult{std::move(job), mappedOk ? std::move(owned) : nullptr,
-                               mapFailure});
+                               mapFailure, mappedOk ? std::move(reused) : nullptr});
     }
 
     void failQueued(const char *reason)
@@ -487,6 +490,8 @@ private:
     std::atomic<bool> m_ready{false};
     std::atomic<GLuint> m_ownedBuffer{0};
     std::atomic<int> m_testDelayMs{0};
+    unsigned m_compareCooldown = 0; // retire worker thread only
+    GlReadbackBufferPair m_readbackBuffers;
 };
 
 class GlPboCaptureSource final : public hyremote::CaptureSource
@@ -562,6 +567,7 @@ public:
         // One outstanding CPU conversion per source, independent of the GL fence.
         bool cpuConversionPending = false;
         std::vector<hyremote::CaptureRequest> converting;
+        std::weak_ptr<const hyremote::FrameStorage> lastReadbackStorage;
         int pixelWidth = 0;
         int pixelHeight = 0;
         float dpr = 1.0f;
@@ -705,6 +711,7 @@ public:
         s->queued.clear();
         s->inFlight.clear();
         s->converting.clear();
+        s->lastReadbackStorage.reset();
         s->cpuConversionPending = false;
         // A queued GUI dispatch from an earlier Session may never have run.
         // Never let its posted-token suppress the first request of this
@@ -1041,6 +1048,7 @@ public:
         std::lock_guard<std::mutex> guard(s->mutex);
         if (!s->active || !s->retireWorker)
             return;
+        s->lastReadbackStorage.reset();
         s->idleRelease.latch();
         maybeQueueIdleRelease(*s);
     }
@@ -1178,6 +1186,7 @@ private:
         s.pboCapacityBytes = 0;
         s.pixelWidth = 0;
         s.pixelHeight = 0;
+        s.lastReadbackStorage.reset();
     }
 
     template<bool InjectAllocationFailure = false>
@@ -1220,6 +1229,7 @@ private:
             // makes onRender() skip a newly queued request until its 750ms
             // deadline.
             s->cpuConversionPending = false;
+            s->lastReadbackStorage.reset();
             s->pbo = 0;
             s->fence = nullptr;
             s->pboCapacityBytes = 0;
@@ -1395,6 +1405,7 @@ private:
         std::uint64_t generation,
         std::uint64_t contextEpoch,
         const std::shared_ptr<std::byte> &raw,
+        const std::shared_ptr<const hyremote::FrameStorage> &reused,
         int width, int height, float dpr,
         hyremote::TimePoint renderTime)
     {
@@ -1402,7 +1413,7 @@ private:
         // row normalization work is attributed to the retire worker scope;
         // this path only adopts the owned CPU buffer without another flip.
         const auto stride = static_cast<std::size_t>(width) * 4u;
-        const auto storage = raw ? adoptReadbackFrameStorage<InjectStorageAllocationFailure>(
+        const auto storage = reused ? reused : raw ? adoptReadbackFrameStorage<InjectStorageAllocationFailure>(
             raw, stride * static_cast<std::size_t>(height), stride, stride,
             static_cast<std::size_t>(height), ReadbackRowOrder::TopDown)
             : std::shared_ptr<const hyremote::FrameStorage>{};
@@ -1414,6 +1425,8 @@ private:
                 return; // stop/restart revoked the work
             s->cpuConversionPending = false;
             requests.swap(s->converting); // timeout may already have retired IDs
+            if (!requests.empty() && storage && !s->idleRelease.pending())
+                s->lastReadbackStorage = storage;
         }
         if (!requests.empty()) {
             if (storage)
@@ -1580,12 +1593,12 @@ private:
             // to this readback. Clearing it here permits onRender() to install
             // a second batch in s->converting while the first frame is still
             // being normalized, mislabeling old pixels with new request IDs.
-            if (!result.pixels) {
+            if (!result.pixels && !result.reusedStorage) {
                 s->cpuConversionPending = false;
                 revoked.swap(s->converting);
             }
         }
-        if (result.pixels) {
+        if (result.pixels || result.reusedStorage) {
             try {
                 if (beforeCpuAdoption)
                     beforeCpuAdoption(s);
@@ -1611,11 +1624,13 @@ private:
                     revoked.swap(s->converting);
                 }
                 result.pixels.reset();
+                result.reusedStorage.reset();
             }
         }
-        if (result.pixels) {
+        if (result.pixels || result.reusedStorage) {
             finishCpuConversion<InjectStorageAllocationFailure>(s, result.job.generation, result.job.contextEpoch,
-                                result.pixels, result.job.width, result.job.height,
+                                result.pixels, result.reusedStorage,
+                                result.job.width, result.job.height,
                                 result.job.dpr, result.job.renderTime);
         } else if (!revoked.empty()) {
             reportUnavailable(s, result.job.generation, std::move(revoked),
@@ -1858,6 +1873,7 @@ private:
                                 job.renderTime = s->readbackRenderTime;
                                 job.generation = s->generation;
                                 job.contextEpoch = s->contextEpoch;
+                                job.previousStorage = s->lastReadbackStorage;
                                 if (!worker->enqueue(std::move(job))) {
                                     // #790 review (P1): a rejected submission
                                     // must not strand gpuPending forever; fail
@@ -2092,6 +2108,23 @@ public:
             && faultEmpty == std::vector<bool>{true, true, false, true, true, false}
             && fault->converting.empty() && !fault->gpuPending
             && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        const auto unchanged = adoptReadbackFrameStorage(
+            pixel(), 4, 4, 4, 1, ReadbackRowOrder::TopDown);
+        bool reusedTerminal = false;
+        fault->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                reusedTerminal = frame.requestId == 120 && frame.storage == unchanged
+                    && frame.timing.pts == now && frame.timing.ptsSource == hyremote::PtsSource::Render;
+            });
+        fault->converting.push_back({120, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult(fault, GlRetireResult{jobFor(currentEpoch), nullptr, nullptr, unchanged});
+        QCoreApplication::processEvents();
+        const bool reusedRecovered = unchanged && reusedTerminal
+            && fault->lastReadbackStorage.lock() == unchanged
+            && fault->converting.empty() && !fault->gpuPending
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
         // The callback can fail AFTER it has been invoked for one ID.
         // Do not retry that ID, and never let it suppress the next terminal.
         std::vector<hyremote::CaptureRequestId> invoked;
@@ -2112,7 +2145,8 @@ public:
             && successorPixels && fault->callbacksInFlight == 0;
         return first && second && dispatchRetired && allocationRetired && recovered
             && rejected->callbacksInFlight == 0 && callbackFailed && lateInert
-            && faultRecovered && independentTerminals && storageFailed && storageRecovered;
+            && faultRecovered && independentTerminals && storageFailed && storageRecovered
+            && reusedRecovered;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()
@@ -2671,7 +2705,8 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
     };
 
     const auto submit = [&](Gen &g, GlRetireWorker *worker, Capture *capture,
-                            int r, int green, int b) -> bool {
+                            int r, int green, int b,
+                            const std::shared_ptr<const hyremote::FrameStorage> &previous = {}) -> bool {
         g.gl->glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
         g.gl->glBindBuffer(kPackTarget, g.pbo);
         g.gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -2694,13 +2729,14 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
             job.dpr = 1.f;
             job.renderTime = hyremote::Clock::now();
             job.generation = 1;
+            job.previousStorage = previous;
             worker->enqueue(std::move(job));
         }
         std::unique_lock<std::mutex> lock(capture->mutex);
         if (!capture->cv.wait_for(lock, std::chrono::seconds(5),
                                   [&] { return capture->done; }))
             return false;
-        return capture->result.pixels != nullptr;
+        return capture->result.pixels || capture->result.reusedStorage;
     };
 
     const auto pixelIs = [](const GlRetireResult &res, int r, int g, int b) {
@@ -2807,7 +2843,15 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
     out.pixelsOk = ok;
     if (ok) {
         ++g_quickGlPboReuses;
-        ok = submit(gen1, worker1, capture1, 0, 255, 0)
+        const auto previous = adoptReadbackFrameStorage(
+            capture1->result.pixels, bytes, kW * 4u, kW * 4u, kH,
+            ReadbackRowOrder::TopDown);
+        // A real second mapped PBO with identical pixels must return the
+        // same lifetime anchor and must not allocate another CPU frame.
+        ok = previous && submit(gen1, worker1, capture1, 255, 0, 0, previous)
+            && !capture1->result.pixels && capture1->result.reusedStorage == previous
+            && submit(gen1, worker1, capture1, 0, 255, 0, previous)
+            && !capture1->result.reusedStorage
             && pixelIs(capture1->result, 0, 255, 0);
         out.pixelsOk = out.pixelsOk && ok;
     }
