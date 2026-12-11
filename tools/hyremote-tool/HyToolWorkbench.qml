@@ -16,8 +16,8 @@ ApplicationWindow {
     property int currentPage: 0
     property int currentRoute: 0
     property var hyWorkbench: null
-    readonly property int titlePx: Math.max(18, Qt.application.font.pixelSize + 4)
-    readonly property int bodyPx: Math.max(14, Qt.application.font.pixelSize + 2)
+    readonly property int titlePx: Math.max(16, Qt.application.font.pixelSize + 2)
+    readonly property int bodyPx: Math.max(13, Qt.application.font.pixelSize + 1)
     readonly property int codePx: Math.max(13, Qt.application.font.pixelSize + 1)
     readonly property int auxPx: Math.max(12, Qt.application.font.pixelSize)
     function setPage(index) { currentPage = Math.max(0, Math.min(3, index)) }
@@ -78,8 +78,9 @@ ApplicationWindow {
             nextStep: zh ? "下一步建议" : "Next step",
             stats: zh ? "本机观察：帧 / 字节 / FPS / 吞吐" : "Local observations: frames / bytes / FPS / throughput",
             frameSize: zh ? "接收帧尺寸" : "Received frame size",
-            events: zh ? "有界事件" : "Bounded events",
-            preview: zh ? "单帧预览（显式取样）" : "Frame preview (explicit sample)",
+            events: zh ? "连接事件" : "Connection events",
+            preview: zh ? "单帧取样" : "Frame sample",
+            noSample: zh ? "尚未取样" : "No sample captured",
             diagnosticsPreview: zh ? "连接诊断预览（默认遮蔽端点）" : "Connection diagnostics preview (endpoint redacted)",
             sdkSummary: zh ? "SDK 核对摘要（白名单字段）" : "SDK inspection summary (allow-listed fields)",
             save: zh ? "保存报告" : "Save report",
@@ -91,61 +92,52 @@ ApplicationWindow {
         return map[key] || key
     }
 
+    palette.window: "#f3f3f3"
+    palette.windowText: "#252525"
+    palette.base: "#ffffff"
+    palette.text: "#252525"
+    palette.button: "#eeeeee"
+    palette.buttonText: "#252525"
+    palette.highlight: "#28669b"
+    palette.highlightedText: "#ffffff"
+
     component ActionButton: Basic.Button {
         id: button
         property bool primary: false
-        implicitHeight: 36
-        padding: 12
+        implicitHeight: Math.max(28, implicitContentHeight + 10)
+        padding: 5
+        leftPadding: 10
+        rightPadding: 10
         font.pixelSize: root.bodyPx
-        background: Rectangle {
-            radius: 4
-            color: button.primary ? (button.down ? "#0e6276" : "#16788f")
-                                  : (button.down ? "#d5e6ef" : "#e8f1f7")
-            border.color: button.activeFocus ? "#0b4a5c" : "#b8cfdc"
-            border.width: button.activeFocus ? 2 : 1
-        }
-        contentItem: Text {
-            text: button.text
-            color: button.primary ? "white" : "#16324a"
-            font.pixelSize: root.bodyPx
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
+        palette.button: primary ? "#e0edf8" : "#eeeeee"
+        palette.buttonText: "#252525"
     }
 
-    component NavButton: Basic.Button {
-        id: nav
-        Layout.fillWidth: true
-        Layout.preferredHeight: 40
-        checkable: true
-        padding: 10
+    component NavButton: Basic.TabButton {
         font.pixelSize: root.bodyPx
-        palette.button: nav.checked ? "#16788f" : "#163e55"
-        palette.buttonText: "white"
-        background: Rectangle {
-            radius: 4
-            color: nav.palette.button
-            border.color: nav.activeFocus ? "#8ed7e8" : "transparent"
-            border.width: nav.activeFocus ? 2 : 0
-        }
+        width: implicitWidth
+        leftPadding: 16
+        rightPadding: 16
+        topPadding: 7
+        bottomPadding: 7
     }
 
     component SectionTitle: Text {
         font.pixelSize: root.bodyPx + 1
         font.bold: true
-        color: "#16324a"
+        color: "#252525"
         wrapMode: Text.WordWrap
     }
 
     component BodyText: Text {
         font.pixelSize: root.bodyPx
-        color: "#40586b"
+        color: "#454545"
         wrapMode: Text.WordWrap
     }
 
     component ScrollPage: Flickable {
         id: flick
-        property int pageMargin: 16
+        property int pageMargin: 12
         contentWidth: width
         contentHeight: inner.implicitHeight + 2 * pageMargin
         clip: true
@@ -155,8 +147,9 @@ ApplicationWindow {
             x: flick.pageMargin
             y: flick.pageMargin
             width: Math.max(0, flick.width - 2 * flick.pageMargin)
-            spacing: 12
+            spacing: 8
         }
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
     }
 
     component RoutePanel: ScrollPage {
@@ -179,9 +172,9 @@ ApplicationWindow {
         id: block
         property string codeText: ""
         property string blockName: ""
-        radius: 4
-        color: "#f2f6f9"
-        border.color: "#d7e3ea"
+        radius: 0
+        color: "#fafafa"
+        border.color: "#c9c9c9"
         Layout.fillWidth: true
         Layout.preferredHeight: Math.max(72, codeArea.contentHeight + 16)
         Basic.TextArea {
@@ -201,35 +194,42 @@ ApplicationWindow {
         }
     }
 
-    background: Rectangle { color: "#f4f7fa" }
+    background: Rectangle { color: root.palette.window }
 
     header: Rectangle {
-        height: 88
-        color: "#ffffff"
+        color: "#f3f3f3"
+        implicitHeight: toolbarColumn.implicitHeight + 1
         ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 10
-            spacing: 2
+            id: toolbarColumn
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            spacing: 0
             RowLayout {
                 Layout.fillWidth: true
+                Layout.leftMargin: 10
+                Layout.rightMargin: 10
+                Layout.topMargin: 4
+                Layout.bottomMargin: 4
                 spacing: 8
                 Image {
                     source: "qrc:/hyremote/branding/huayan-logo-single.png"
-                    Layout.preferredWidth: 32
-                    Layout.preferredHeight: 32
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
                     fillMode: Image.PreserveAspectFit
                 }
-                ColumnLayout {
-                    spacing: 0
-                    Text { text: root.tr("product"); font.pixelSize: root.bodyPx + 2; font.bold: true; color: "#16324a" }
-                    Text { text: root.tr("version"); font.pixelSize: root.auxPx; color: "#5b7184" }
+                Text {
+                    text: root.tr("product")
+                    font.pixelSize: root.bodyPx
+                    font.bold: true
+                    color: root.palette.windowText
                 }
                 Item { Layout.fillWidth: true }
-                Text { text: root.tr("language"); font.pixelSize: root.auxPx; color: "#5b7184" }
+                Text { text: root.tr("language"); font.pixelSize: root.auxPx; color: "#5a5a5a" }
                 Basic.ComboBox {
                     id: languageCombo
                     objectName: "hyLanguageCombo"
-                    Layout.preferredWidth: 126
+                    Layout.preferredWidth: Math.max(136, implicitWidth)
                     model: [root.tr("autoLanguage"), "简体中文", "English"]
                     currentIndex: hyWorkbench.languageSource === "cli"
                         ? (hyWorkbench.language === "zh" ? 1 : 2)
@@ -245,27 +245,49 @@ ApplicationWindow {
                 ActionButton { text: root.tr("help"); onClicked: helpDialog.open() }
                 ActionButton { objectName: "hyLegacyButton"; text: root.tr("legacy"); onClicked: legacyDialog.open() }
             }
-            RowLayout {
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#d0d0d0" }
+            Basic.TabBar {
+                objectName: "hyDesktopNavigation"
                 Layout.fillWidth: true
-                spacing: 8
-                Item { Layout.fillWidth: true }
-                Text {
-                    objectName: "hyLanguageSource"
-                    text: hyWorkbench.languageSource === "cli" ? root.tr("languageCli")
-                        : (hyWorkbench.languageSource === "explicit" ? root.tr("languageExplicit") : root.tr("languageAuto"))
-                    font.pixelSize: root.auxPx
-                    color: "#5b7184"
-                }
-                Text {
-                    objectName: "hyLanguageNotice"
-                    visible: hyWorkbench.languageNotice.length > 0
-                    Layout.maximumWidth: root.width - 180
-                    text: hyWorkbench.languageNotice
-                    font.pixelSize: root.auxPx
-                    color: "#9b4a25"
-                    elide: Text.ElideRight
-                }
+                currentIndex: root.currentPage
+                background: Rectangle { color: "#eeeeee" }
+                NavButton { objectName: "hyNavEnvironment"; text: root.tr("environment"); onClicked: root.setPage(0) }
+                NavButton { objectName: "hyNavIntegration"; text: root.tr("integration"); onClicked: root.setPage(1) }
+                NavButton { objectName: "hyNavConnection"; text: root.tr("connection"); onClicked: root.setPage(2) }
+                NavButton { objectName: "hyNavDiagnostics"; text: root.tr("diagnostics"); onClicked: root.setPage(3) }
             }
+        }
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#bdbdbd" }
+    }
+
+    footer: Rectangle {
+        color: "#eeeeee"
+        implicitHeight: statusRow.implicitHeight + 8
+        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: "#c9c9c9" }
+        RowLayout {
+            id: statusRow
+            anchors.fill: parent
+            anchors.margins: 4
+            spacing: 8
+            Text { text: root.tr("version"); font.pixelSize: root.auxPx; color: "#5a5a5a" }
+            Item { Layout.fillWidth: true }
+            Text {
+                objectName: "hyLanguageNotice"
+                visible: hyWorkbench.languageNotice.length > 0
+                Layout.fillWidth: visible
+                text: hyWorkbench.languageNotice
+                font.pixelSize: root.auxPx
+                color: "#9b4a25"
+                elide: Text.ElideRight
+            }
+            Text {
+                objectName: "hyLanguageSource"
+                text: hyWorkbench.languageSource === "cli" ? root.tr("languageCli")
+                    : (hyWorkbench.languageSource === "explicit" ? root.tr("languageExplicit") : root.tr("languageAuto"))
+                font.pixelSize: root.auxPx
+                color: "#5a5a5a"
+            }
+            Text { text: "© Huayan"; font.pixelSize: root.auxPx; color: "#5a5a5a" }
         }
     }
 
@@ -322,55 +344,38 @@ ApplicationWindow {
         onAccepted: hyWorkbench.requestLegacySwitch()
     }
 
-    RowLayout {
+    Item {
         anchors.fill: parent
-        spacing: 0
-
-        Rectangle {
-            Layout.preferredWidth: 220
-            Layout.fillHeight: true
-            color: "#0f2c3f"
-            ColumnLayout {
-                anchors.fill: parent
-                anchors.margins: 16
-                spacing: 8
-                NavButton { id: navEnvironment; objectName: "hyNavEnvironment"; text: root.tr("environment"); checked: root.currentPage === 0; onClicked: root.setPage(0) }
-                NavButton { id: navIntegration; objectName: "hyNavIntegration"; text: root.tr("integration"); checked: root.currentPage === 1; onClicked: root.setPage(1) }
-                NavButton { id: navConnection; objectName: "hyNavConnection"; text: root.tr("connection"); checked: root.currentPage === 2; onClicked: root.setPage(2) }
-                NavButton { id: navDiagnostics; objectName: "hyNavDiagnostics"; text: root.tr("diagnostics"); checked: root.currentPage === 3; onClicked: root.setPage(3) }
-                Item { Layout.fillHeight: true }
-                Text {
-                    text: "© Huayan"
-                    color: "#7fa3b9"
-                    font.pixelSize: 11
-                }
-            }
-        }
 
         StackLayout {
             id: pages
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+            anchors.fill: parent
             currentIndex: root.currentPage
 
             ScrollPage {
                 id: environmentPage
                 objectName: "hyEnvironmentPage"
-                SectionTitle { Layout.fillWidth: true; text: root.tr("environment"); font.pixelSize: root.titlePx }
-                RowLayout { spacing: 8
-                    Basic.TextField { id: sdkField; objectName: "hySdkRootField"; Layout.fillWidth: true; implicitHeight: 36; font.pixelSize: root.bodyPx; placeholderText: root.tr("sdkRoot"); text: hyWorkbench.sdkRoot; onEditingFinished: hyWorkbench.setSdkRoot(text) }
-                    Basic.TextField { id: kitField; objectName: "hyKitRootField"; Layout.fillWidth: true; implicitHeight: 36; font.pixelSize: root.bodyPx; placeholderText: root.tr("kitRoot"); text: hyWorkbench.kitRoot; onEditingFinished: hyWorkbench.setKitRoot(text) }
-                    ActionButton { objectName: "hyInspectButton"; primary: true; text: root.tr("inspect"); onClicked: { hyWorkbench.setSdkRoot(sdkField.text); hyWorkbench.setKitRoot(kitField.text); hyWorkbench.inspectSelectedPaths() } }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    rowSpacing: 6
+                    columnSpacing: 12
+                    BodyText { text: root.tr("sdkRoot") }
+                    Basic.TextField { id: sdkField; objectName: "hySdkRootField"; Layout.fillWidth: true; font.pixelSize: root.bodyPx; text: hyWorkbench.sdkRoot; onEditingFinished: hyWorkbench.setSdkRoot(text) }
+                    BodyText { text: root.tr("kitRoot") }
+                    Basic.TextField { id: kitField; objectName: "hyKitRootField"; Layout.fillWidth: true; font.pixelSize: root.bodyPx; text: hyWorkbench.kitRoot; onEditingFinished: hyWorkbench.setKitRoot(text) }
+                    Item { }
+                    ActionButton { objectName: "hyInspectButton"; primary: true; Layout.alignment: Qt.AlignLeft; text: root.tr("inspect"); onClicked: { hyWorkbench.setSdkRoot(sdkField.text); hyWorkbench.setKitRoot(kitField.text); hyWorkbench.inspectSelectedPaths() } }
                 }
                 SectionTitle { Layout.fillWidth: true; text: root.tr("checks") }
                 Repeater {
                     model: hyWorkbench.checks
                     Rectangle {
                         Layout.fillWidth: true
-                        radius: 4
-                        color: "#ffffff"
-                        border.color: "#d7e3ea"
-                        implicitHeight: checkColumn.implicitHeight + 16
+                        radius: 0
+                        color: "transparent"
+                        implicitHeight: checkColumn.implicitHeight + 12
+                        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#d0d0d0" }
                         ColumnLayout {
                             id: checkColumn
                             anchors.left: parent.left
@@ -379,9 +384,9 @@ ApplicationWindow {
                             anchors.margins: 8
                             spacing: 4
                             RowLayout { spacing: 8
-                                Text { text: modelData.id; font.bold: true; font.pixelSize: root.bodyPx; color: "#16324a" }
-                                Text { text: modelData.result; font.pixelSize: root.bodyPx; color: "#16788f" }
-                                Text { text: root.tr("source") + ": " + modelData.source; font.pixelSize: root.auxPx; color: "#5b7184" }
+                                Text { text: modelData.id; font.bold: true; font.pixelSize: root.bodyPx; color: "#252525" }
+                                Text { text: modelData.result; font.pixelSize: root.bodyPx; color: "#28669b" }
+                                Text { text: root.tr("source") + ": " + modelData.source; font.pixelSize: root.auxPx; color: "#5a5a5a" }
                             }
                             BodyText { Layout.fillWidth: true; text: root.tr("reason") + ": " + modelData.reason }
                             BodyText { Layout.fillWidth: true; text: root.tr("next") + ": " + modelData.nextStep }
@@ -393,7 +398,6 @@ ApplicationWindow {
             ScrollPage {
                 id: integrationPage
                 objectName: "hyIntegrationPage"
-                SectionTitle { Layout.fillWidth: true; text: root.tr("routes"); font.pixelSize: root.titlePx }
                 Basic.TabBar {
                     id: routeTabs
                     objectName: "hyRouteTabs"
@@ -408,7 +412,7 @@ ApplicationWindow {
                 Rectangle {
                     objectName: "hyIntegrationStatus"
                     Layout.fillWidth: true
-                    radius: 4
+                    radius: 0
                     color: {
                         const status = hyWorkbench.inspectionSummary.status || ""
                         if (status === "MISMATCH" || status === "STATIC_MISSING") return "#fff2e8"
@@ -416,7 +420,7 @@ ApplicationWindow {
                         if (status === "STATIC_PASS") return "#e8f5ee"
                         return "#eef3f7"
                     }
-                    border.color: "#d7e3ea"
+                    border.color: "#c9c9c9"
                     implicitHeight: statusColumn.implicitHeight + 16
                     ColumnLayout {
                         id: statusColumn
@@ -425,8 +429,8 @@ ApplicationWindow {
                         anchors.top: parent.top
                         anchors.margins: 8
                         spacing: 4
-                        Text { objectName: "hyIntegrationStatusText"; Layout.fillWidth: true; text: hyWorkbench.inspectionSummary.label + " · " + hyWorkbench.inspectionSummary.reason; font.pixelSize: root.bodyPx; font.bold: true; color: "#16324a"; wrapMode: Text.WordWrap }
-                        Text { objectName: "hyIntegrationStatusNext"; Layout.fillWidth: true; text: root.tr("next") + ": " + hyWorkbench.inspectionSummary.nextStep; font.pixelSize: root.auxPx; color: "#40586b"; wrapMode: Text.WordWrap }
+                        Text { objectName: "hyIntegrationStatusText"; Layout.fillWidth: true; text: hyWorkbench.inspectionSummary.label + " · " + hyWorkbench.inspectionSummary.reason; font.pixelSize: root.bodyPx; font.bold: true; color: "#252525"; wrapMode: Text.WordWrap }
+                        Text { objectName: "hyIntegrationStatusNext"; Layout.fillWidth: true; text: root.tr("next") + ": " + hyWorkbench.inspectionSummary.nextStep; font.pixelSize: root.auxPx; color: "#454545"; wrapMode: Text.WordWrap }
                     }
                 }
                 StackLayout {
@@ -445,40 +449,81 @@ ApplicationWindow {
             ScrollPage {
                 id: connectionPage
                 objectName: "hyConnectionPage"
-                SectionTitle { Layout.fillWidth: true; text: root.tr("connection"); font.pixelSize: root.titlePx }
-                RowLayout { spacing: 8
-                    Basic.TextField { id: hostField; objectName: "hyHostField"; Layout.fillWidth: true; implicitHeight: 36; font.pixelSize: root.bodyPx; placeholderText: root.tr("host"); text: "127.0.0.1" }
-                    Basic.SpinBox { id: portField; objectName: "hyPortField"; from: 1; to: 65535; value: 5921; font.pixelSize: root.bodyPx }
-                    ActionButton { objectName: "hyConnectButton"; primary: true; text: root.tr("connect"); onClicked: hyWorkbench.connectHost(hostField.text, portField.value) }
-                    ActionButton { objectName: "hyCancelButton"; text: root.tr("cancel"); onClicked: hyWorkbench.cancelConnection() }
-                    ActionButton { objectName: "hyEndButton"; text: root.tr("end"); onClicked: hyWorkbench.endSession() }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    BodyText { text: root.tr("host") }
+                    Basic.TextField {
+                        id: hostField
+                        objectName: "hyHostField"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 100
+                        font.pixelSize: root.bodyPx
+                        text: "127.0.0.1"
+                        enabled: !hyWorkbench.connectionPending && !hyWorkbench.connected
+                    }
+                    BodyText { text: root.tr("port") }
+                    Basic.TextField {
+                        id: portField
+                        objectName: "hyPortField"
+                        Layout.preferredWidth: 84
+                        font.pixelSize: root.bodyPx
+                        text: "5921"
+                        validator: IntValidator { bottom: 1; top: 65535 }
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        enabled: hostField.enabled
+                    }
+                    ActionButton {
+                        objectName: "hyConnectButton"
+                        primary: true
+                        text: root.tr("connect")
+                        enabled: hostField.enabled && hostField.text.trim().length > 0 && portField.acceptableInput
+                        onClicked: hyWorkbench.connectHost(hostField.text, Number(portField.text))
+                    }
+                    ActionButton { objectName: "hyCancelButton"; text: root.tr("cancel"); enabled: hyWorkbench.connectionPending; onClicked: hyWorkbench.cancelConnection() }
+                    ActionButton { objectName: "hyEndButton"; text: root.tr("end"); enabled: hyWorkbench.connected; onClicked: hyWorkbench.endSession() }
                 }
-                GridLayout { columns: 2; rowSpacing: 8; columnSpacing: 8
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#c9c9c9" }
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: 2
+                    rowSpacing: 4
+                    columnSpacing: 16
                     BodyText { text: root.tr("stage") + ": " + hyWorkbench.stageText; objectName: "hyStageText" }
-                    BodyText { text: root.tr("failure") + ": " + hyWorkbench.failureText; objectName: "hyFailureText" }
-                    BodyText { Layout.columnSpan: 2; text: root.tr("nextStep") + ": " + hyWorkbench.nextStep; objectName: "hyNextStepText" }
+                    BodyText { Layout.fillWidth: true; text: root.tr("failure") + ": " + hyWorkbench.failureText; objectName: "hyFailureText" }
+                    BodyText { Layout.columnSpan: 2; Layout.fillWidth: true; text: root.tr("nextStep") + ": " + hyWorkbench.nextStep; objectName: "hyNextStepText" }
                     BodyText { objectName: "hyFrameSizeText"; Layout.columnSpan: 2; Layout.fillWidth: true; text: root.tr("frameSize") + ": " + (hyWorkbench.frameWidth > 0 && hyWorkbench.frameHeight > 0 ? hyWorkbench.frameWidth + " × " + hyWorkbench.frameHeight : "—") }
-                    BodyText { Layout.columnSpan: 2; text: hyWorkbench.connectionState + " | " + root.tr("stats") + ": " + hyWorkbench.frames + " / " + hyWorkbench.bytes + " / " + hyWorkbench.fps.toFixed(1) + " / " + hyWorkbench.mbps.toFixed(2); objectName: "hyStatsText" }
+                    BodyText { Layout.columnSpan: 2; Layout.fillWidth: true; text: hyWorkbench.connectionState + " | " + root.tr("stats") + ": " + hyWorkbench.frames + " / " + hyWorkbench.bytes + " / " + hyWorkbench.fps.toFixed(1) + " / " + hyWorkbench.mbps.toFixed(2); objectName: "hyStatsText" }
                 }
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 180; color: "#0d1720"; radius: 6
-                    Image { anchors.fill: parent; anchors.margins: 6; fillMode: Image.PreserveAspectFit; source: hyWorkbench.sampleImage }
-                    Text { anchors.centerIn: parent; visible: hyWorkbench.sampleImage.length === 0; text: root.tr("preview"); color: "#8aa4b5"; font.pixelSize: root.bodyPx }
+                RowLayout {
+                    Layout.fillWidth: true
+                    SectionTitle { text: root.tr("preview"); Layout.fillWidth: true }
+                    ActionButton { objectName: "hySampleButton"; text: root.tr("sample"); enabled: hyWorkbench.connected && hyWorkbench.frameWidth > 0 && hyWorkbench.frameHeight > 0; onClicked: hyWorkbench.sampleFrame() }
                 }
-                ActionButton { objectName: "hySampleButton"; text: root.tr("sample"); onClicked: hyWorkbench.sampleFrame() }
-                Basic.TextArea { objectName: "hyEventsText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(100, contentHeight + topPadding + bottomPadding); readOnly: true; font.pixelSize: root.bodyPx; text: hyWorkbench.eventsText; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(160, Math.min(360, root.height * 0.38))
+                    color: "#ffffff"
+                    border.color: "#bdbdbd"
+                    Image { anchors.fill: parent; anchors.margins: 4; fillMode: Image.PreserveAspectFit; source: hyWorkbench.sampleImage }
+                    Text { anchors.centerIn: parent; visible: hyWorkbench.sampleImage.length === 0; text: root.tr("noSample"); color: "#666666"; font.pixelSize: root.bodyPx }
+                }
+                SectionTitle { Layout.fillWidth: true; text: root.tr("events") }
+                Basic.TextArea { objectName: "hyEventsText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(100, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.pixelSize: root.bodyPx; text: hyWorkbench.eventsText; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#c9c9c9" } }
             }
 
             ScrollPage {
                 id: diagnosticsPage
                 objectName: "hyDiagnosticsPage"
-                SectionTitle { Layout.fillWidth: true; text: root.tr("diagnostics"); font.pixelSize: root.titlePx }
+                SectionTitle { Layout.fillWidth: true; text: root.tr("diagnosticsPreview") }
                 BodyText { Layout.fillWidth: true; text: root.tr("masked") }
-                Basic.TextArea { objectName: "hyDiagnosticsText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.diagnosticsJson; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
+                Basic.TextArea { objectName: "hyDiagnosticsText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.diagnosticsJson; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#c9c9c9" } }
                 RowLayout { spacing: 8
                     ActionButton { objectName: "hyCopyDiagnostics"; text: root.tr("copyReport"); onClicked: hyWorkbench.copyDiagnostics() }
                     ActionButton { objectName: "hySaveDiagnostics"; text: root.tr("save"); onClicked: hyWorkbench.saveDiagnostics() }
                 }
-                Basic.TextArea { objectName: "hySdkSummaryText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(130, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.sdkSummary; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#d7e3ea" } }
+                SectionTitle { Layout.fillWidth: true; text: root.tr("sdkSummary") }
+                Basic.TextArea { objectName: "hySdkSummaryText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(130, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.sdkSummary; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#c9c9c9" } }
             }
         }
     }

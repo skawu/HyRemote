@@ -699,6 +699,28 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         root->setProperty("currentPage", 2);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         layoutOk = textFits(QStringLiteral("hyEventsText")) && layoutOk;
+        auto *port = findItem(root, QStringLiteral("hyPortField"));
+        auto *host = findItem(root, QStringLiteral("hyHostField"));
+        auto *connectButton = findItem(root, QStringLiteral("hyConnectButton"));
+        auto *cancelButton = findItem(root, QStringLiteral("hyCancelButton"));
+        auto *endButton = findItem(root, QStringLiteral("hyEndButton"));
+        auto *sampleButton = findItem(root, QStringLiteral("hySampleButton"));
+        const auto horizontallyVisible = [width](QQuickItem *control) {
+            if (!control || !control->isVisible() || control->width() <= 0)
+                return false;
+            const qreal left = control->mapToScene(QPointF(0, 0)).x();
+            return left >= -1 && left + control->width() <= width + 1;
+        };
+        if (!horizontallyVisible(host) || !horizontallyVisible(port)
+            || !horizontallyVisible(connectButton) || !horizontallyVisible(cancelButton)
+            || !horizontallyVisible(endButton) || !horizontallyVisible(sampleButton)
+            || !port || port->property("text").toString() != QStringLiteral("5921")
+            || !port->property("acceptableInput").toBool()
+            || !connectButton->isEnabled() || cancelButton->isEnabled()
+            || endButton->isEnabled() || sampleButton->isEnabled()) {
+            layoutOk = false;
+            ++keyButtonFailed;
+        }
         root->setProperty("currentPage", 3);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         layoutOk = textFits(QStringLiteral("hyDiagnosticsText"))
