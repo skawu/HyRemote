@@ -378,6 +378,19 @@ void HyToolWorkbench::setKitRoot(const QString &root)
     emit inspectionChanged();
 }
 
+void HyToolWorkbench::selectDirectory(const QUrl &folder, bool sdk)
+{
+    if (!folder.isLocalFile())
+        return;
+    const QString path = folder.toLocalFile();
+    if (!QFileInfo(path).isDir())
+        return;
+    if (sdk)
+        setSdkRoot(path);
+    else
+        setKitRoot(path);
+}
+
 void HyToolWorkbench::inspectSelectedPaths()
 {
     m_report = HySdkInspector::inspect(m_sdkRoot, m_kitRoot);
@@ -619,7 +632,18 @@ void HyToolWorkbench::clearFrame()
 bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                                       const QString &kitRoot, const QString &languageToken)
 {
-    bool ok = root != nullptr && root->objectName() == QStringLiteral("hyWorkbenchRoot");
+    bool ok = root != nullptr && root->objectName() == QStringLiteral("hyWorkbenchRoot")
+        && !QGuiApplication::windowIcon().isNull();
+    // The native window owns the brand; the working area must not repeat it.
+    if (root) {
+        for (QQuickItem *item : root->findChildren<QQuickItem *>()) {
+            if (item->property("source").toString().contains(
+                    QStringLiteral("/hyremote/branding/"))) {
+                ok = false;
+                std::fprintf(stdout, "TOOL_WORKBENCH_DUPLICATE_BRAND\n");
+            }
+        }
+    }
     const char *pages[] = {"hyEnvironmentPage", "hyIntegrationPage",
                            "hyConnectionPage", "hyDiagnosticsPage"};
     const char *nav[] = {"hyNavEnvironment", "hyNavIntegration",
@@ -633,16 +657,6 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     int keyButtonFailed = 0;
     int languageFailed = 0;
     int dialogFailed = 0;
-    const auto itemsWithPrefix = [root](const QString &prefix) {
-        QList<QQuickItem *> found;
-        if (!root)
-            return found;
-        for (QQuickItem *item : root->findChildren<QQuickItem *>(QString(), Qt::FindChildrenRecursively)) {
-            if (item->objectName().startsWith(prefix))
-                found.push_back(item);
-        }
-        return found;
-    };
     const auto textFits = [root](const QString &name) {
         QQuickItem *area = findItem(root, name);
         if (!area || !area->isVisible() || area->width() <= 0 || area->height() <= 0)
@@ -659,9 +673,10 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         const QString expectedNav = lang == QStringLiteral("zh")
             ? QStringLiteral("开发环境") : QStringLiteral("Environment");
         const QString expectedTitle = lang == QStringLiteral("zh")
-            ? QStringLiteral("研发工作台") : QStringLiteral("Developer Workbench");
+            ? QStringLiteral("HyRemoteTool · 华颜远程开发工具")
+            : QStringLiteral("HyRemoteTool · Developer Workbench");
         if (!navLanguage || navLanguage->property("text").toString() != expectedNav
-            || !window || !window->title().contains(expectedTitle)) {
+            || !window || window->title() != expectedTitle) {
             layoutOk = false;
             ++languageFailed;
         }
@@ -685,12 +700,32 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             }
         }
         QQuickItem *desktopNavigation = findItem(root, QStringLiteral("hyDesktopNavigation"));
+        const auto selectionMatches = [&](int current) {
+            for (int j = 0; j < 4; ++j) {
+                const QString name = QString::fromLatin1(nav[j]);
+                QQuickItem *button = findItem(root, name);
+                QQuickItem *marker = findItem(root, name + QStringLiteral("Selection"));
+                QQuickItem *page = findItem(root, QString::fromLatin1(pages[j]));
+                const bool selected = j == current;
+                if (!button || !marker || !page
+                    || button->property("checked").toBool() != selected
+                    || marker->isVisible() != selected || page->isVisible() != selected) {
+                    std::fprintf(stdout, "TOOL_WORKBENCH_SELECTION current=%d item=%d width=%d height=%d lang=%s checked=%d marker=%d page=%d\n",
+                                 current, j, width, height, qPrintable(lang),
+                                 button && button->property("checked").toBool(),
+                                 marker && marker->isVisible(), page && page->isVisible());
+                    return false;
+                }
+            }
+            return true;
+        };
         for (int i = 0; i < 4; ++i) {
             root->setProperty("currentPage", i);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             QQuickItem *page = findItem(root, QString::fromLatin1(pages[i]));
             if (!page || !page->isVisible() || page->width() < 100 || page->height() < 100
-                || !desktopNavigation || desktopNavigation->property("currentIndex").toInt() != i) {
+                || !desktopNavigation || desktopNavigation->property("currentIndex").toInt() != i
+                || !selectionMatches(i)) {
                 layoutOk = false;
                 ++pageUnreachable;
             }
@@ -703,14 +738,16 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         } else {
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             auto *connectionPage = findItem(root, QStringLiteral("hyConnectionPage"));
-            if (root->property("currentPage").toInt() != 2 || !connectionPage || !connectionPage->isVisible()) {
+            if (root->property("currentPage").toInt() != 2 || !connectionPage || !connectionPage->isVisible()
+                || !selectionMatches(2)) {
                 layoutOk = false;
                 ++switchFailed;
             }
         }
         struct ButtonCheck { const char *name; int page; };
         const ButtonCheck buttonChecks[] = {
-            {"hyInspectButton", 0}, {"hyConnectButton", 2}, {"hySampleButton", 2},
+            {"hyBrowseSdk", 0}, {"hyBrowseKit", 0}, {"hyInspectButton", 0},
+            {"hyConnectButton", 2}, {"hySampleButton", 2},
             {"hyCopyCode_cpp", 1}, {"hyCopyGuide_cpp", 1}, {"hyCopyDiagnostics", 3},
             {"hyLegacyButton", 0}
         };
@@ -765,7 +802,9 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                                             QStringLiteral("65536"), QStringLiteral("abc")}) {
                 port->setProperty("text", invalid);
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                if (port->property("validPort").toBool() || connectButton->isEnabled()) {
+                auto *hint = findItem(root, QStringLiteral("hyPortHint"));
+                if (port->property("validPort").toBool() || connectButton->isEnabled()
+                    || !hint || !hint->isVisible()) {
                     std::fprintf(stdout, "TOOL_WORKBENCH_INVALID_PORT width=%d height=%d lang=%s input=%s actual=%s\n",
                              width, height, qPrintable(lang), qPrintable(invalid),
                                  qPrintable(port->property("text").toString()));
@@ -774,6 +813,12 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 }
             }
             port->setProperty("text", QStringLiteral("5921"));
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            auto *hint = findItem(root, QStringLiteral("hyPortHint"));
+            if (!hint || hint->isVisible()) {
+                layoutOk = false;
+                ++keyButtonFailed;
+            }
         }
         root->setProperty("currentPage", 3);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
@@ -788,20 +833,20 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             const QString routeId = QString::fromLatin1(routeIds[route]);
             layoutOk = textFits(QStringLiteral("hyRouteCode_") + routeId)
                     && textFits(QStringLiteral("hyRouteDeploy_") + routeId) && layoutOk;
-            const QList<QQuickItem *> tabs = itemsWithPrefix(QStringLiteral("hyRouteTab_"));
-            const QList<QQuickItem *> panels = itemsWithPrefix(QStringLiteral("hyRoutePanel_"));
-            int checkedTabs = 0;
-            int visiblePanels = 0;
-            for (QQuickItem *tab : tabs) {
-                if (tab->property("checked").toBool())
-                    ++checkedTabs;
+            bool routeMatches = root->property("currentRoute").toInt() == route;
+            for (int j = 0; j < 4; ++j) {
+                const QString id = QString::fromLatin1(routeIds[j]);
+                const QString name = QStringLiteral("hyRouteTab_") + id;
+                auto *tab = findItem(root, name);
+                auto *marker = findItem(root, name + QStringLiteral("Selection"));
+                auto *panel = findItem(root, QStringLiteral("hyRoutePanel_") + id);
+                const bool selected = j == route;
+                routeMatches = routeMatches && tab && marker && panel
+                    && tab->property("checked").toBool() == selected
+                    && marker->isVisible() == selected
+                    && panel->isVisible() == selected;
             }
-            for (QQuickItem *panel : panels) {
-                if (panel->isVisible())
-                    ++visiblePanels;
-            }
-            if (tabs.size() != 4 || panels.size() != 4 || checkedTabs != 1 || visiblePanels != 1
-                || root->property("currentRoute").toInt() != route) {
+            if (!routeMatches) {
                 layoutOk = false;
                 ++tabFailed;
             }
@@ -809,6 +854,12 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         root->setProperty("currentRoute", 0);
         root->setProperty("currentPage", 0);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        auto *empty = findItem(root, QStringLiteral("hyEnvironmentEmpty"));
+        if (!empty || !empty->isVisible() || empty->property("text").toString().isEmpty()
+            || !root->findChild<QObject *>(QStringLiteral("hyFolderDialog"))) {
+            layoutOk = false;
+            ++keyButtonFailed;
+        }
         const char *dialogs[] = {"hyHelpDialog", "hyLegacyDialog"};
         for (const char *name : dialogs) {
             QObject *dialog = root->findChild<QObject *>(QString::fromLatin1(name));
@@ -851,8 +902,14 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     QGuiApplication::setFont(restored);
     ok = ok && layoutOk;
 
-    setSdkRoot(sdkRoot);
-    setKitRoot(kitRoot);
+    selectDirectory(QUrl::fromLocalFile(sdkRoot), true);
+    selectDirectory(QUrl::fromLocalFile(kitRoot), false);
+    const QString selectedSdk = m_sdkRoot;
+    const QString selectedKit = m_kitRoot;
+    selectDirectory(QUrl(QStringLiteral("https://invalid.example/")), true);
+    selectDirectory(QUrl::fromLocalFile(kitRoot + QStringLiteral("/missing-directory")), false);
+    ok = ok && selectedSdk == sdkRoot && selectedKit == kitRoot
+        && m_sdkRoot == selectedSdk && m_kitRoot == selectedKit;
     inspectSelectedPaths();
     const auto hasResult = [this](const QString &id, HySdkInspector::Result result) {
         for (const HySdkInspector::Check &check : m_report.checks) {

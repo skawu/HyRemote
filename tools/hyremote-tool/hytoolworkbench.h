@@ -10,6 +10,7 @@
 #include <QObject>
 #include <QSettings>
 #include <QString>
+#include <QUrl>
 #include <QVariantList>
 
 // Qt 6.8 developer workbench model. It owns exactly one RfbClient and one
@@ -81,6 +82,7 @@ public:
 
     Q_INVOKABLE void setSdkRoot(const QString &root);
     Q_INVOKABLE void setKitRoot(const QString &root);
+    Q_INVOKABLE void selectDirectory(const QUrl &folder, bool sdk);
     Q_INVOKABLE void inspectSelectedPaths();
     Q_INVOKABLE void setLanguagePreference(const QString &token);
     Q_INVOKABLE QString guidance(const QString &route) const;

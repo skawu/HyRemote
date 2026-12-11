@@ -43,7 +43,6 @@
 #include <QStackedWidget>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QPixmap>
 #include <QLocale>
 #include <QSettings>
 #include <QStringList>
@@ -137,17 +136,6 @@ public:
         root->addLayout(nav);
 
         auto *right = new QVBoxLayout;
-        auto *brandRow = new QHBoxLayout;
-        m_brand = new QLabel(this);
-        const QPixmap brandImage(QStringLiteral(":/hyremote/branding/huayan-logo-single.png"));
-        if (brandImage.isNull())
-            qFatal("BRANDING_ASSET_MISSING");
-        m_brand->setPixmap(brandImage.scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        brandRow->addWidget(m_brand);
-        brandRow->addWidget(new QLabel(QStringLiteral("HyRemoteTool"), this));
-        brandRow->addStretch(1);
-        right->addLayout(brandRow);
-
         m_pages = new QStackedWidget(this);
         right->addWidget(m_pages, 1);
         root->addLayout(right, 1);
@@ -474,9 +462,11 @@ public:
             && textFits(m_sessionPageButton) && textFits(m_diagnosticsPageButton)
             && textFits(m_fitButton) && textFits(m_nativeButton)
             && textFits(m_fullscreenButton);
-        const bool ok = m_brand && m_pages && m_connectPageButton && m_sessionPageButton
+        const bool ok = m_pages && m_connectPageButton && m_sessionPageButton
                         && m_diagnosticsPageButton && m_pages->count() == 3
                         && !QGuiApplication::windowIcon().isNull()
+                        && windowTitle() == text("HyRemoteTool · 兼容联调工具",
+                                                 "HyRemoteTool · Compatibility integration tool")
                         && m_host && m_port && m_connect && m_view && m_status
                         && m_control && m_fps && m_mbps && m_frames && m_bytes
                         && m_resolution && m_error && m_connectionError
@@ -621,8 +611,8 @@ private:
 
     void retranslateUi()
     {
-        setWindowTitle(text("HyRemoteTool - 远程访问客户端",
-                            "HyRemoteTool - Remote access client"));
+        setWindowTitle(text("HyRemoteTool · 兼容联调工具",
+                            "HyRemoteTool · Compatibility integration tool"));
         m_connectPageButton->setText(text("连接", "Connect"));
         m_sessionPageButton->setText(text("会话", "Session"));
         m_diagnosticsPageButton->setText(text("诊断", "Diag"));
@@ -778,7 +768,6 @@ private:
     QSize m_frameSize;
     QString m_lastErrorRaw;
 
-    QLabel *m_brand = nullptr;
     QStackedWidget *m_pages = nullptr;
     QPushButton *m_connectPageButton = nullptr;
     QPushButton *m_sessionPageButton = nullptr;
