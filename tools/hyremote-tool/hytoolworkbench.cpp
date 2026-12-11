@@ -715,11 +715,23 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             || !horizontallyVisible(connectButton) || !horizontallyVisible(cancelButton)
             || !horizontallyVisible(endButton) || !horizontallyVisible(sampleButton)
             || !port || port->property("text").toString() != QStringLiteral("5921")
-            || !port->property("acceptableInput").toBool()
+            || !port->property("validPort").toBool()
             || !connectButton->isEnabled() || cancelButton->isEnabled()
             || endButton->isEnabled() || sampleButton->isEnabled()) {
             layoutOk = false;
             ++keyButtonFailed;
+        }
+        if (port && connectButton) {
+            for (const QString &invalid : {QStringLiteral("5,921"), QStringLiteral("0"),
+                                            QStringLiteral("65536"), QStringLiteral("abc")}) {
+                port->setProperty("text", invalid);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (port->property("validPort").toBool() || connectButton->isEnabled()) {
+                    layoutOk = false;
+                    ++keyButtonFailed;
+                }
+            }
+            port->setProperty("text", QStringLiteral("5921"));
         }
         root->setProperty("currentPage", 3);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);

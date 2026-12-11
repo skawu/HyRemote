@@ -198,7 +198,7 @@ ApplicationWindow {
 
     header: Rectangle {
         color: "#f3f3f3"
-        implicitHeight: toolbarColumn.implicitHeight + 1
+        height: toolbarColumn.implicitHeight + 1
         ColumnLayout {
             id: toolbarColumn
             anchors.left: parent.left
@@ -262,7 +262,7 @@ ApplicationWindow {
 
     footer: Rectangle {
         color: "#eeeeee"
-        implicitHeight: statusRow.implicitHeight + 8
+        height: statusRow.implicitHeight + 8
         Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: "#c9c9c9" }
         RowLayout {
             id: statusRow
@@ -469,7 +469,8 @@ ApplicationWindow {
                         Layout.preferredWidth: 84
                         font.pixelSize: root.bodyPx
                         text: "5921"
-                        validator: IntValidator { bottom: 1; top: 65535 }
+                        validator: RegularExpressionValidator { regularExpression: /^[0-9]{1,5}$/ }
+                        readonly property bool validPort: acceptableInput && Number(text) >= 1 && Number(text) <= 65535
                         inputMethodHints: Qt.ImhDigitsOnly
                         enabled: hostField.enabled
                     }
@@ -477,7 +478,7 @@ ApplicationWindow {
                         objectName: "hyConnectButton"
                         primary: true
                         text: root.tr("connect")
-                        enabled: hostField.enabled && hostField.text.trim().length > 0 && portField.acceptableInput
+                        enabled: hostField.enabled && hostField.text.trim().length > 0 && portField.validPort
                         onClicked: hyWorkbench.connectHost(hostField.text, Number(portField.text))
                     }
                     ActionButton { objectName: "hyCancelButton"; text: root.tr("cancel"); enabled: hyWorkbench.connectionPending; onClicked: hyWorkbench.cancelConnection() }
