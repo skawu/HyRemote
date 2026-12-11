@@ -124,8 +124,20 @@ QQuickItem *findItem(QObject *root, const QString &objectName)
     return root->findChild<QQuickItem *>(objectName, Qt::FindChildrenRecursively);
 }
 
+// Qt Quick layouts may defer geometry updates until polish. In this
+// offscreen verifier, measure the actual settled ancestor layouts rather
+// than relying on processEvents alone or accepting stale geometry.
+void polishAncestors(QQuickItem *item)
+{
+    if (!item)
+        return;
+    polishAncestors(item->parentItem());
+    item->ensurePolished();
+}
+
 bool itemTextComplete(QQuickItem *item)
 {
+    polishAncestors(item);
     if (!item || !item->isVisible())
         return false;
     const QVariant width = item->property("implicitWidth");
@@ -708,9 +720,9 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             auto *button = findItem(root, QString::fromLatin1(spec.name));
             if (!itemTextComplete(button)) {
-                qWarning("TOOL_WORKBENCH_BUTTON name=%s width=%d height=%d lang=%s actual=%.1f implicit=%.1f",
+                std::fprintf(stdout, "TOOL_WORKBENCH_BUTTON name=%s width=%d height=%d lang=%s actual=%.1f implicit=%.1f visible=%d\n",
                          spec.name, width, height, qPrintable(lang), button ? button->width() : -1.0,
-                         button ? button->implicitWidth() : -1.0);
+                         button ? button->implicitWidth() : -1.0, button && button->isVisible());
                 layoutOk = false;
                 ++keyButtonFailed;
             }
@@ -725,6 +737,7 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         auto *endButton = findItem(root, QStringLiteral("hyEndButton"));
         auto *sampleButton = findItem(root, QStringLiteral("hySampleButton"));
         const auto horizontallyVisible = [width](QQuickItem *control) {
+            polishAncestors(control);
             if (!control || !control->isVisible() || control->width() <= 0)
                 return false;
             const qreal left = control->mapToScene(QPointF(0, 0)).x();
@@ -737,7 +750,7 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             || !port->property("validPort").toBool()
             || !connectButton->isEnabled() || cancelButton->isEnabled()
             || endButton->isEnabled() || sampleButton->isEnabled()) {
-            qWarning("TOOL_WORKBENCH_CONNECTION width=%d height=%d lang=%s host=%d port=%d connect=%d cancel=%d end=%d sample=%d validPort=%d enabled=%d/%d/%d/%d",
+            std::fprintf(stdout, "TOOL_WORKBENCH_CONNECTION width=%d height=%d lang=%s host=%d port=%d connect=%d cancel=%d end=%d sample=%d validPort=%d enabled=%d/%d/%d/%d\n",
                      width, height, qPrintable(lang), horizontallyVisible(host), horizontallyVisible(port),
                      horizontallyVisible(connectButton), horizontallyVisible(cancelButton),
                      horizontallyVisible(endButton), horizontallyVisible(sampleButton),
@@ -753,8 +766,9 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 port->setProperty("text", invalid);
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                 if (port->property("validPort").toBool() || connectButton->isEnabled()) {
-                    qWarning("TOOL_WORKBENCH_INVALID_PORT width=%d height=%d lang=%s input=%s",
-                             width, height, qPrintable(lang), qPrintable(invalid));
+                    std::fprintf(stdout, "TOOL_WORKBENCH_INVALID_PORT width=%d height=%d lang=%s input=%s actual=%s\n",
+                             width, height, qPrintable(lang), qPrintable(invalid),
+                                 qPrintable(port->property("text").toString()));
                     layoutOk = false;
                     ++keyButtonFailed;
                 }
