@@ -37,8 +37,10 @@ def main():
         raise RuntimeError("Source QML already patched; refuse non-identical fixture")
     if not source.startswith("// Plain Qt Quick UI") or not source.rstrip().endswith("}"):
         raise RuntimeError("Unexpected base learning example: fail source lock")
+    profile = "--performance-profile" in sys.argv
+    marker = MARKER.replace("running: true", "running: hyremotePerfDynamic") if profile else MARKER
     target = source.rstrip()
-    target = target[:-1] + MARKER + "}\n"
+    target = target[:-1] + marker + "}\n"
     QML.write_text(target, encoding="utf-8")
     # The exact Qt 6.8.3 CI Kit does not bundle the QtQuick.Window QML module.
     # Log the live QQuickView render DPR from ordinary public C++ Qt instead;
@@ -47,6 +49,14 @@ def main():
     anchor = '    std::cout << "APP_READY" << std::endl;'
     if cpp.count(anchor) != 1 or "HYREMOTE_R4_QML_SCREEN_DPR" in cpp:
         raise RuntimeError("Unexpected unpatched main.cpp: refuse drift")
+    if profile:
+        assert cpp.count("view.resize(460, 190);") == 1
+        cpp = cpp.replace("#include <QQmlError>", "#include <QQmlError>\n#include <QQmlContext>")
+        cpp = cpp.replace("view.resize(460, 190);",
+            "view.setFlags(Qt::FramelessWindowHint);\n"
+            "    view.setPosition(0, 0);\n    view.resize(1920, 1080);\n"
+            "    view.rootContext()->setContextProperty(QStringLiteral(\"hyremotePerfDynamic\"), "
+            "qEnvironmentVariableIntValue(\"HYREMOTE_PERF_DYNAMIC\") != 0);")
     cpp = cpp.replace(anchor,
         '    std::cout << "HYREMOTE_R4_QML_SCREEN_DPR=" << view.effectiveDevicePixelRatio()'
         ' << std::endl;\n' + anchor)
