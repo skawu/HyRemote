@@ -3,8 +3,16 @@ name: Core RequestId credit and lifetime regression (Qt-free)
 on:
   pull_request:
     branches: [develop]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - 'src/core/**'
+      - 'src/hyremote-shared-sources.*'
+      - 'CMakeLists.txt'
+      - 'cmake/HyRemoteProjectOptions.cmake'
+      - 'cmake/HyRemoteReleaseProfile.cmake'
+      - 'cmake/HyRemoteDeploy.cmake'
+      - 'tests/semantic_ctest_labels.cmake'
+      - 'tests/TEST_CATALOG.md'
       - '.github/workflows/core-request-id-ledger.yml'
   workflow_dispatch:
 
@@ -13,135 +21,94 @@ permissions:
 
 jobs:
   core-credit:
-    name: Linux native Core unit executables / ${{ matrix.compiler }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        compiler: [g++, clang++]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
-      - name: Verify exact source identity
-        shell: bash
-        env:
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          actual="$(git rev-parse HEAD)"
-          test "$actual" = "$EXPECTED_SHA"
-          echo "CORE_LEDGER_SOURCE_SHA=$actual"
-
-      - name: Build Core ONCE and run all native unit executables
-        shell: bash
-        env:
-          CXX: ${{ matrix.compiler }}
-        run: |
-          set -euo pipefail
-          out="$RUNNER_TEMP/core-credit-${{ matrix.compiler }}"
-          mkdir -p "$out/obj" "$out/tests"
-          includes=(-Isrc/core/include -Isrc/core/src -Isrc/core/tests/support)
-          flags=(-std=c++17 -O2 -g -pthread -Wall -Wextra -Werror)
-          mapfile -t sources < <(find src/core/src -type f -name '*.cpp' | sort)
-          test "${#sources[@]}" -ge 7
-          objects=()
-          for source in "${sources[@]}"; do
-            obj="$out/obj/$(basename "${source%.cpp}").o"
-            "$CXX" "${flags[@]}" "${includes[@]}" -c "$source" -o "$obj"
-            objects+=("$obj")
-          done
-          ar rcs "$out/libhyremote-core.a" "${objects[@]}"
-          shopt -s nullglob
-          tests=(src/core/tests/hytest*.cpp)
-          test "${#tests[@]}" -ge 11
-          for source in "${tests[@]}"; do
-            name="$(basename "${source%.cpp}")"
-            "$CXX" "${flags[@]}" "${includes[@]}" "$source"               "$out/libhyremote-core.a" -o "$out/tests/$name"
-            echo "CORE_TEST_EXECUTE=$name"
-            "$out/tests/$name" | tee "$out/tests/$name.log"
-          done
-          # Prevent a renamed/skipped Core test from making a green lane.
-          grep -Fq "[ PASS ] identified_completion_is_exactly_once_and_never_steals_another_credit"             "$out/tests/hytestsessionlifecycle.log"
-          grep -Fq "[ PASS ] legacy_unidentified_frame_still_retires_oldest_credit"             "$out/tests/hytestsessionlifecycle.log"
-          grep -Fq "[ PASS ] legacy_unidentified_unsolicited_frame_preserves_prior_acceptance" "$out/tests/hytestsessionlifecycle.log"
-          echo "CORE_TEST_PROGRAMS_EXECUTED=${#tests[@]}"
-          grep -Fq "[ PASS ] sync_terminal_then_request_rejection_cannot_steal_peer_credit" "$out/tests/hytestsessionlifecycle.log"
-          echo "CORE_LEDGER_RESULT=PASS"
-
-      - name: Enforce Qt-free Core architecture boundary and guard self-test
-        shell: bash
-        run: |
-          set -euo pipefail
-          cmake -DCORE_DIR="$PWD/src/core" -P src/core/tests/check_dependencies.cmake
-          echo "CORE_DEPENDENCY_BOUNDARY=PASS"
-
-  core-credit-msvc:
-    name: Windows MSVC2022 Qt-free Core unit executables
-    runs-on: windows-2022
-    timeout-minutes: 20
+        include:
+          - name: Linux native Core unit executables / g++
+            os: ubuntu-24.04
+            compiler: g++
+            c_compiler: gcc
+          - name: Linux native Core unit executables / clang++
+            os: ubuntu-24.04
+            compiler: clang++
+            c_compiler: clang
+          - name: Windows MSVC2022 Qt-free Core unit executables
+            os: windows-2022
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
         with:
           arch: x64
-      - name: Compile and execute all Core tests without a Qt SDK
-        shell: pwsh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build Core once and execute the registered Core CTests
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CORE_CXX: ${{ matrix.compiler }}
+          CORE_CC: ${{ matrix.c_compiler }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $head = (git rev-parse HEAD).Trim()
-          if ($head -ne '${{ github.event.pull_request.head.sha || github.sha }}') {
-            throw "Core MSVC checkout source SHA mismatch"
-          }
-          Write-Host "CORE_LEDGER_SOURCE_SHA=$head"
-          $root = (Get-Location).Path.Replace([char]92, '/')
-          $wrapper = Join-Path $env:RUNNER_TEMP 'core-credit-msvc-src'
-          $build = Join-Path $env:RUNNER_TEMP 'core-credit-msvc-build'
-          New-Item -ItemType Directory -Force -Path $wrapper | Out-Null
-          @'
-          cmake_minimum_required(VERSION 3.21)
-          project(HyRemoteCoreOnly LANGUAGES CXX)
-          set(HYREMOTE_BUILD_TESTS OFF CACHE BOOL "No nested tests" FORCE)
-          add_subdirectory("${HYREMOTE_SOURCE_ROOT}/src/core" core)
-          file(GLOB source_tests "${HYREMOTE_SOURCE_ROOT}/src/core/tests/hytest*.cpp")
-          foreach(source IN LISTS source_tests)
-            get_filename_component(testname "${source}" NAME_WE)
-            add_executable("${testname}" "${source}")
-            target_link_libraries("${testname}" PRIVATE hyremote-core)
-            target_include_directories("${testname}" PRIVATE
-              "${HYREMOTE_SOURCE_ROOT}/src/core/tests/support"
-              "${HYREMOTE_SOURCE_ROOT}/src/core/src")
-          endforeach()
-          '@ | Set-Content -Path (Join-Path $wrapper 'CMakeLists.txt') -Encoding UTF8
-          cmake -S $wrapper -B $build -G 'Visual Studio 17 2022' -A x64 "-DHYREMOTE_SOURCE_ROOT=$root"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build $build --config Release --parallel 4
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $tests = @(Get-ChildItem -Path src/core/tests/hytest*.cpp)
-          if ($tests.Count -lt 11) { throw "Core tests absent" }
-          foreach ($test in $tests) {
-            $name = $test.BaseName
-            $exe = Join-Path $build "Release/$name.exe"
-            if (!(Test-Path $exe)) { throw "Missing compiled Core test $name" }
-            Write-Host "CORE_TEST_EXECUTE=$name"
-            $result = @(& $exe 2>&1)
-            $exitCode = $LASTEXITCODE
-            $result | ForEach-Object { Write-Host $_ }
-            if ($exitCode -ne 0) { throw "Core test $name failed exit=$exitCode" }
-            if ($name -eq 'hytestsessionlifecycle') {
-              $output = $result -join "`n"
-              foreach ($case in @(
-                  'identified_completion_is_exactly_once_and_never_steals_another_credit',
-                  'legacy_unidentified_frame_still_retires_oldest_credit',
-                  'legacy_unidentified_unsolicited_frame_preserves_prior_acceptance',
-                  'sync_terminal_then_request_rejection_cannot_steal_peer_credit')) {
-                if (!$output.Contains("[ PASS ] $case")) { throw "Unexecuted Core case $case" }
-              }
-            }
-          }
-          Write-Host "CORE_TEST_PROGRAMS_EXECUTED=$($tests.Count)"
-          Write-Host 'CORE_LEDGER_MSVC_RESULT=PASS'
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$EXPECTED_SHA"
+          echo "CORE_LEDGER_SOURCE_SHA=$actual"
+          build="$RUNNER_TEMP/core-credit"
+          args=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            args+=(-G "Visual Studio 17 2022" -A x64)
+          else
+            args+=("-DCMAKE_C_COMPILER=$CORE_CC" "-DCMAKE_CXX_COMPILER=$CORE_CXX"
+                   "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -g -pthread -Wall -Wextra -Werror")
+          fi
+          cmake -S . -B "$build" "${args[@]}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_DISABLE_FIND_PACKAGE_Qt5=ON -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON \
+            -DHYREMOTE_BUILD_CORE=ON -DHYREMOTE_BUILD_TESTS=ON \
+            -DHYREMOTE_BUILD_REMOTE_ACCESS=OFF -DHYREMOTE_BUILD_EXAMPLES=OFF \
+            -DHYREMOTE_BUILD_CPP_API=OFF -DHYREMOTE_BUILD_QML_API=OFF \
+            -DHYREMOTE_WITH_GENERIC_PLUGIN=OFF -DHYREMOTE_WITH_QPA_PROXY=OFF \
+            -DHYREMOTE_WITH_TRANSPORT_SECURITY=OFF
+          cmake --build "$build" --config Release --parallel 4
+          ctest --test-dir "$build" -C Release --no-tests=error \
+            -R '^hyremote-core-test-' --verbose --output-junit "$build/core-results.xml"
+
+          # Check the same CTest execution, including the four historical ledger assertions.
+          python - "$build/core-results.xml" <<'PY'
+          import os
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = list(ET.parse(sys.argv[1]).iter("testcase"))
+          names = [case.get("name", "") for case in cases]
+          if (len(cases) < 12 or len(set(names)) != len(names)
+                  or "hyremote-core-test-dependency-boundary" not in names
+                  or any(not name.startswith("hyremote-core-test-") for name in names)
+                  or any(case.get("status") != "run"
+                         or any(case.find(tag) is not None for tag in ("failure", "error", "skipped"))
+                         for case in cases)):
+              sys.exit("Core CTest coverage or result is incomplete")
+          session = next((case for case in cases
+                          if case.get("name") == "hyremote-core-test-session-lifecycle"), None)
+          output = session.findtext("system-out", "") if session is not None else ""
+          for name in (
+              "identified_completion_is_exactly_once_and_never_steals_another_credit",
+              "legacy_unidentified_frame_still_retires_oldest_credit",
+              "legacy_unidentified_unsolicited_frame_preserves_prior_acceptance",
+              "sync_terminal_then_request_rejection_cannot_steal_peer_credit",
+          ):
+              if "[ PASS ] " + name not in output:
+                  sys.exit("Unexecuted Core case: " + name)
+          print("CORE_TEST_PROGRAMS_EXECUTED=" + str(len(cases) - 1))
+          print("CORE_DEPENDENCY_BOUNDARY=PASS")
+          print("CORE_LEDGER_MSVC_RESULT=PASS" if os.environ["RUNNER_OS"] == "Windows"
+                else "CORE_LEDGER_RESULT=PASS")
+          PY

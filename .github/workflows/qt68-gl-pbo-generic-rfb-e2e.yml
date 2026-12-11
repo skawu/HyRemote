@@ -3,6 +3,7 @@ name: R4 Qt6.8.3 Generic/OpenGL PBO actual RFB pixels (NON-PRODUCT)
 on:
   pull_request:
     branches: [develop]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/qt68-gl-pbo-generic-rfb-e2e.yml
       - tools/perf/tests/qt68_gl_pbo_source_r4/generic_rfb_e2e.py
@@ -27,6 +28,7 @@ concurrency:
 
 jobs:
   linux-generic-rfb:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     name: Qt6.8.3 Generic installed app to real RFB / ${{ matrix.arm }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45

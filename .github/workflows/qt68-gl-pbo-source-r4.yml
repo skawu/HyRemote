@@ -2,6 +2,7 @@ name: R4 Qt6.8.3 OpenGL PBO CaptureSource native compile gates (TEST ONLY)
 on:
   pull_request:
     branches: [develop]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/qt68-gl-pbo-source-r4.yml
       - src/runtime/CMakeLists.txt
@@ -23,6 +24,7 @@ concurrency:
 
 jobs:
   windows-runtime:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     name: Windows MSVC Qt6.8.3 Runtime+Generic flag=${{ matrix.arm }}
     runs-on: windows-2022
     timeout-minutes: 40
@@ -132,6 +134,7 @@ jobs:
           }
 
   qt5-windows-quick-gl:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     name: Windows MSVC Qt5.15.2 direct-GL Quick opt-in compile (NON-PRODUCT)
     runs-on: windows-2022
     timeout-minutes: 40
@@ -178,6 +181,7 @@ jobs:
           Write-Host "QT5_DIRECT_GL_BACKEND_COMPILE=PASS SHA=${{ github.event.pull_request.head.sha || github.sha }}"
 
   linux-qt68-real-capture-source:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     name: Qt6.8.3 GL-RHI real CaptureSource pixels/lifetime / basic and threaded
     runs-on: ubuntu-22.04
     timeout-minutes: 35
