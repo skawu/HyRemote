@@ -706,7 +706,11 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             root->setProperty("currentPage", spec.page);
             root->setProperty("currentRoute", 0);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-            if (!itemTextComplete(findItem(root, QString::fromLatin1(spec.name)))) {
+            auto *button = findItem(root, QString::fromLatin1(spec.name));
+            if (!itemTextComplete(button)) {
+                qWarning("TOOL_WORKBENCH_BUTTON name=%s width=%d height=%d lang=%s actual=%.1f implicit=%.1f",
+                         spec.name, width, height, qPrintable(lang), button ? button->width() : -1.0,
+                         button ? button->implicitWidth() : -1.0);
                 layoutOk = false;
                 ++keyButtonFailed;
             }
@@ -733,6 +737,13 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             || !port->property("validPort").toBool()
             || !connectButton->isEnabled() || cancelButton->isEnabled()
             || endButton->isEnabled() || sampleButton->isEnabled()) {
+            qWarning("TOOL_WORKBENCH_CONNECTION width=%d height=%d lang=%s host=%d port=%d connect=%d cancel=%d end=%d sample=%d validPort=%d enabled=%d/%d/%d/%d",
+                     width, height, qPrintable(lang), horizontallyVisible(host), horizontallyVisible(port),
+                     horizontallyVisible(connectButton), horizontallyVisible(cancelButton),
+                     horizontallyVisible(endButton), horizontallyVisible(sampleButton),
+                     port && port->property("validPort").toBool(), connectButton && connectButton->isEnabled(),
+                     cancelButton && cancelButton->isEnabled(), endButton && endButton->isEnabled(),
+                     sampleButton && sampleButton->isEnabled());
             layoutOk = false;
             ++keyButtonFailed;
         }
@@ -742,6 +753,8 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 port->setProperty("text", invalid);
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                 if (port->property("validPort").toBool() || connectButton->isEnabled()) {
+                    qWarning("TOOL_WORKBENCH_INVALID_PORT width=%d height=%d lang=%s input=%s",
+                             width, height, qPrintable(lang), qPrintable(invalid));
                     layoutOk = false;
                     ++keyButtonFailed;
                 }

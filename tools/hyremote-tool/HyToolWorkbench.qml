@@ -105,6 +105,7 @@ ApplicationWindow {
         id: button
         property bool primary: false
         implicitHeight: Math.max(28, implicitContentHeight + 10)
+        Layout.minimumWidth: implicitWidth
         padding: 5
         leftPadding: 10
         rightPadding: 10
@@ -146,7 +147,7 @@ ApplicationWindow {
             id: inner
             x: flick.pageMargin
             y: flick.pageMargin
-            width: Math.max(0, flick.width - 2 * flick.pageMargin)
+            width: Math.max(0, flick.width - 2 * flick.pageMargin - flick.ScrollBar.vertical.width)
             spacing: 8
         }
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
@@ -475,6 +476,10 @@ ApplicationWindow {
                         inputMethodHints: Qt.ImhDigitsOnly
                         enabled: hostField.enabled
                     }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
                     ActionButton {
                         objectName: "hyConnectButton"
                         primary: true
@@ -484,6 +489,7 @@ ApplicationWindow {
                     }
                     ActionButton { objectName: "hyCancelButton"; text: root.tr("cancel"); enabled: hyWorkbench.connectionPending; onClicked: hyWorkbench.cancelConnection() }
                     ActionButton { objectName: "hyEndButton"; text: root.tr("end"); enabled: hyWorkbench.connected; onClicked: hyWorkbench.endSession() }
+                    Item { Layout.fillWidth: true }
                 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#c9c9c9" }
                 GridLayout {
