@@ -313,6 +313,7 @@ protected:
             }
             retireOne(gl, std::move(job));
         }
+        m_readbackBuffers.reset();
         m_ready.store(false, std::memory_order_release);
         const GLuint buffer = m_ownedBuffer.exchange(0, std::memory_order_acq_rel);
         if (buffer) {
@@ -332,6 +333,7 @@ private:
     void idleRelease(QOpenGLExtraFunctions *gl)
     {
         m_compareCooldown = 0;
+        m_readbackBuffers.reset();
         const GLuint buffer = m_takeIdleBuffer ? m_takeIdleBuffer() : 0;
         if (!buffer)
             return;
@@ -420,13 +422,7 @@ private:
                         m_compareCooldown = 3;
                 }
                 if (!reused) {
-                    try {
-                        owned = std::shared_ptr<std::byte>(
-                            new (std::nothrow) std::byte[bytes],
-                            std::default_delete<std::byte[]>());
-                    } catch (...) {
-                        owned.reset();
-                    }
+                    owned = m_readbackBuffers.acquire(bytes);
                     if (!owned)
                         mapFailure = "GL PBO CPU frame allocation failed";
                     else {
@@ -490,6 +486,7 @@ private:
     std::atomic<GLuint> m_ownedBuffer{0};
     std::atomic<int> m_testDelayMs{0};
     unsigned m_compareCooldown = 0; // retire worker thread only
+    GlReadbackBufferPair m_readbackBuffers;
 };
 
 class GlPboCaptureSource final : public hyremote::CaptureSource
