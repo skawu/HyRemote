@@ -30,15 +30,14 @@ ApplicationWindow {
     function tr(key) {
         const zh = hyWorkbench.language === "zh"
         const map = {
-            windowTitle: zh ? "HyRemoteTool · 研发工作台" : "HyRemoteTool · Developer Workbench",
-            product: zh ? "华艳远程开发工具" : "HyRemoteTool",
+            windowTitle: zh ? "HyRemoteTool · 华颜远程开发工具" : "HyRemoteTool · Developer Workbench",
             version: zh
                 ? (hyWorkbench && hyWorkbench.version === "0.0.0"
-                   ? "V0.0.0 · 开发哨兵 · 研发工作台"
-                   : "V" + (hyWorkbench ? hyWorkbench.version : "0.0.0") + " · 研发工作台")
+                   ? "V0.0.0 · 开发哨兵"
+                   : "V" + (hyWorkbench ? hyWorkbench.version : "0.0.0"))
                 : (hyWorkbench && hyWorkbench.version === "0.0.0"
-                   ? "V0.0.0 · DEVELOP SENTINEL · Developer Workbench"
-                   : "V" + (hyWorkbench ? hyWorkbench.version : "0.0.0") + " · Developer Workbench"),
+                   ? "V0.0.0 · DEVELOP SENTINEL"
+                   : "V" + (hyWorkbench ? hyWorkbench.version : "0.0.0")),
             environment: zh ? "开发环境" : "Environment",
             integration: zh ? "集成指导" : "Integration",
             connection: zh ? "连接验证" : "Connection",
@@ -230,18 +229,6 @@ ApplicationWindow {
                 Layout.topMargin: 4
                 Layout.bottomMargin: 4
                 spacing: 8
-                Image {
-                    source: "qrc:/hyremote/branding/huayan-logo-single.png"
-                    Layout.preferredWidth: 24
-                    Layout.preferredHeight: 24
-                    fillMode: Image.PreserveAspectFit
-                }
-                Text {
-                    text: root.tr("product")
-                    font.pixelSize: root.bodyPx
-                    font.bold: true
-                    color: root.palette.windowText
-                }
                 Item { Layout.fillWidth: true }
                 Text { text: root.tr("language"); font.pixelSize: root.auxPx; color: "#5a5a5a" }
                 Basic.ComboBox {

@@ -619,7 +619,18 @@ void HyToolWorkbench::clearFrame()
 bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                                       const QString &kitRoot, const QString &languageToken)
 {
-    bool ok = root != nullptr && root->objectName() == QStringLiteral("hyWorkbenchRoot");
+    bool ok = root != nullptr && root->objectName() == QStringLiteral("hyWorkbenchRoot")
+        && !QGuiApplication::windowIcon().isNull();
+    // The native window owns the brand; the working area must not repeat it.
+    if (root) {
+        for (QQuickItem *item : root->findChildren<QQuickItem *>()) {
+            if (item->property("source").toString().contains(
+                    QStringLiteral("/hyremote/branding/"))) {
+                ok = false;
+                std::fprintf(stdout, "TOOL_WORKBENCH_DUPLICATE_BRAND\n");
+            }
+        }
+    }
     const char *pages[] = {"hyEnvironmentPage", "hyIntegrationPage",
                            "hyConnectionPage", "hyDiagnosticsPage"};
     const char *nav[] = {"hyNavEnvironment", "hyNavIntegration",
@@ -659,9 +670,10 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         const QString expectedNav = lang == QStringLiteral("zh")
             ? QStringLiteral("开发环境") : QStringLiteral("Environment");
         const QString expectedTitle = lang == QStringLiteral("zh")
-            ? QStringLiteral("研发工作台") : QStringLiteral("Developer Workbench");
+            ? QStringLiteral("HyRemoteTool · 华颜远程开发工具")
+            : QStringLiteral("HyRemoteTool · Developer Workbench");
         if (!navLanguage || navLanguage->property("text").toString() != expectedNav
-            || !window || !window->title().contains(expectedTitle)) {
+            || !window || window->title() != expectedTitle) {
             layoutOk = false;
             ++languageFailed;
         }
