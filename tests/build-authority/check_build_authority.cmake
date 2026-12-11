@@ -140,6 +140,24 @@ require_text(profile-yaml "${HYB_TEST_OUTPUT}" "integrations      : generic")
 require_text(profile-yaml "${HYB_TEST_OUTPUT}" "transport.security: ON")
 require_text(profile-yaml "${HYB_TEST_OUTPUT}" "HYREMOTE_BUILD_AUTHORITY_TEST=enabled")
 
+# Spaced option values cannot become subcommands, even before the real command.
+run_success(config-before-command --config "${config}" test --show-config)
+require_text(config-before-command "${HYB_TEST_OUTPUT}" "command           : test")
+require_text(config-before-command "${HYB_TEST_OUTPUT}" "integrations      : generic")
+require_text(config-before-command "${HYB_TEST_OUTPUT}" "tests             : build=ON, run=ON")
+run_success(mode-before-command --no-config --mode qml test --show-config)
+require_text(mode-before-command "${HYB_TEST_OUTPUT}" "command           : test")
+require_text(mode-before-command "${HYB_TEST_OUTPUT}" "integrations      : qml")
+run_success(mode-without-command --no-config --mode qml --show-config)
+require_text(mode-without-command "${HYB_TEST_OUTPUT}" "command           : build")
+run_success(help-after-value --no-config --mode qml help)
+require_text(help-after-value "${HYB_TEST_OUTPUT}" "HyRemote build entry point")
+run_failure(extra-command --no-config build test --show-config)
+require_text(extra-command "${HYB_TEST_OUTPUT}" "Unexpected extra command or argument")
+run_failure(missing-option-value --no-config --mode)
+require_text(missing-option-value "${HYB_TEST_OUTPUT}" "--mode requires a value")
+
+
 # 7. Compiler/toolchain paths are resolved deterministically before configure/build.
 set(fake_toolchain "${scratch}/fake-toolchain.cmake")
 set(fake_cxx "${scratch}/fake-cxx")
