@@ -180,16 +180,16 @@ struct GlRetireJob {
     // #790: an idle-release command, not a readback. It runs only on the
     // worker that owns the GL context which created the PBO name.
     bool idleRelease = false;
-    std::weak_ptr<const hyremote::FrameStorage> previousStorage;
+    std::weak_ptr<const hyremote::FrameStorage> previousStorage{};
 };
 
 struct GlRetireResult {
     GlRetireJob job;
     // Owned RGBA rows in top-down order. GL readPixels writes bottom-up, so
     // the retire worker normalizes row order inside the mapped PBO window.
-    std::shared_ptr<std::byte> pixels; // null on failure
+    std::shared_ptr<std::byte> pixels; // null on reuse or failure
     const char *failure = nullptr;
-    std::shared_ptr<const hyremote::FrameStorage> reusedStorage;
+    std::shared_ptr<const hyremote::FrameStorage> reusedStorage{};
 };
 
 class GlRetireWorker final : public QThread {
