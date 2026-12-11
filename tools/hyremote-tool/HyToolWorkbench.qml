@@ -250,6 +250,7 @@ ApplicationWindow {
                 objectName: "hyDesktopNavigation"
                 Layout.fillWidth: true
                 currentIndex: root.currentPage
+                onCurrentIndexChanged: if (currentIndex >= 0 && currentIndex !== root.currentPage) root.setPage(currentIndex)
                 background: Rectangle { color: "#eeeeee" }
                 NavButton { objectName: "hyNavEnvironment"; text: root.tr("environment"); onClicked: root.setPage(0) }
                 NavButton { objectName: "hyNavIntegration"; text: root.tr("integration"); onClicked: root.setPage(1) }

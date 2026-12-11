@@ -672,13 +672,28 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 ++navClipped;
             }
         }
+        QQuickItem *desktopNavigation = findItem(root, QStringLiteral("hyDesktopNavigation"));
         for (int i = 0; i < 4; ++i) {
             root->setProperty("currentPage", i);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             QQuickItem *page = findItem(root, QString::fromLatin1(pages[i]));
-            if (!page || !page->isVisible() || page->width() < 100 || page->height() < 100) {
+            if (!page || !page->isVisible() || page->width() < 100 || page->height() < 100
+                || !desktopNavigation || desktopNavigation->property("currentIndex").toInt() != i) {
                 layoutOk = false;
                 ++pageUnreachable;
+            }
+        }
+        // Exercise the navigation-originated transition as well as the
+        // controller-originated property changes above.
+        if (!desktopNavigation || !QMetaObject::invokeMethod(desktopNavigation, "setCurrentIndex", Q_ARG(int, 2))) {
+            layoutOk = false;
+            ++switchFailed;
+        } else {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            auto *connectionPage = findItem(root, QStringLiteral("hyConnectionPage"));
+            if (root->property("currentPage").toInt() != 2 || !connectionPage || !connectionPage->isVisible()) {
+                layoutOk = false;
+                ++switchFailed;
             }
         }
         struct ButtonCheck { const char *name; int page; };
