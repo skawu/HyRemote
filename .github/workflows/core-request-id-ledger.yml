@@ -3,6 +3,7 @@ name: Core RequestId credit and lifetime regression (Qt-free)
 on:
   pull_request:
     branches: [develop]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - 'src/core/**'
       - 'src/hyremote-shared-sources.*'
@@ -20,6 +21,7 @@ permissions:
 
 jobs:
   core-credit:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
