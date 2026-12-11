@@ -95,6 +95,17 @@ int main(int argc, char **argv)
     HYREMOTE_P1_BYTES(FieldGlCpuAllocated, 4096);
     HYREMOTE_P1_COUNT(FieldGlCpuFreed);
     HYREMOTE_P1_BYTES(FieldGlCpuFreed, 4096);
+    HYREMOTE_P1_COUNT(FieldGlCpuMapped);
+    HYREMOTE_P1_BYTES(FieldGlCpuMapped, 8192);
+    HYREMOTE_P1_COUNT(FieldGlCpuUnmapped);
+    HYREMOTE_P1_BYTES(FieldGlCpuUnmapped, 8192);
+    HYREMOTE_P1_COUNT(FieldGlCpuSlotRetained);
+    HYREMOTE_P1_BYTES(FieldGlCpuSlotRetained, 4096);
+    HYREMOTE_P1_COUNT(FieldGlCpuSlotDropped);
+    HYREMOTE_P1_BYTES(FieldGlCpuSlotDropped, 4096);
+    HYREMOTE_P1_COUNT(FieldGlCpuTransientAllocated);
+    HYREMOTE_P1_BYTES(FieldGlCpuTransientAllocated, 4096);
+    HYREMOTE_P1_COUNT(FieldGlCpuFrameReused);
     recorder.snapshot(GlResourceSnapshot{true, 2, 2, 1, 0, 3});
     std::ifstream stream(argv[1]);
     std::string json;
@@ -139,6 +150,12 @@ int main(int argc, char **argv)
                "non-glibc heap-trim stage should remain unused"))
         return 7;
 #endif
+
+    for (const char *stage : {"field_gl_cpu_mapped", "field_gl_cpu_unmapped", "field_gl_cpu_slot_retained", "field_gl_cpu_slot_dropped", "field_gl_cpu_transient_allocated", "field_gl_cpu_frame_reused"}) {
+        if (!check(json.find(std::string("\"") + stage + "\":{\"calls\":1") != std::string::npos,
+                   "field GL lifetime counter missing"))
+            return 7;
+    }
 
     // Legacy CPU parser still sees ONLY schema=2 rows. Frame records
     // must be in their own file and not appended to that old format.

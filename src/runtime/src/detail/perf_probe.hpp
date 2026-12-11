@@ -75,6 +75,12 @@ enum class Stage : std::size_t {
     FieldComposedFreed,
     FieldEncodedCacheRetained,
     FieldEncodedCacheDropped,
+    FieldGlCpuMapped,
+    FieldGlCpuUnmapped,
+    FieldGlCpuSlotRetained,
+    FieldGlCpuSlotDropped,
+    FieldGlCpuTransientAllocated,
+    FieldGlCpuFrameReused,
     Count
 };
 
@@ -103,7 +109,13 @@ inline constexpr std::array<const char *, static_cast<std::size_t>(Stage::Count)
     "field_composed_allocated",
     "field_composed_freed",
     "field_encoded_cache_retained",
-    "field_encoded_cache_dropped"
+    "field_encoded_cache_dropped",
+    "field_gl_cpu_mapped",
+    "field_gl_cpu_unmapped",
+    "field_gl_cpu_slot_retained",
+    "field_gl_cpu_slot_dropped",
+    "field_gl_cpu_transient_allocated",
+    "field_gl_cpu_frame_reused"
 };
 
 // Unlike snapshots of a thread enumeration, these bookend the CURRENT thread's
@@ -254,7 +266,7 @@ struct Counters {
 };
 
 // Temporary field diagnostic; remove before the formal release.
-inline constexpr int kFieldProbeSeconds = 900;
+inline constexpr int kFieldProbeSeconds = 1800;
 
 struct GlResourceSnapshot {
     bool available = false;

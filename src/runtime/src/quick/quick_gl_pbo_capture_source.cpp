@@ -399,6 +399,7 @@ private:
             if (!mapped) {
                 mapFailure = "GL PBO map returned no CPU address";
             } else {
+                HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
                 try {
                     auto *raw = new (std::nothrow) std::byte[bytes];
 #if defined(HYREMOTE_ENABLE_CPU_PROBE) && HYREMOTE_ENABLE_CPU_PROBE
@@ -425,7 +426,8 @@ private:
                     // it straight into its top-down CPU destination. This
                     // removes the later in-place row-swap scratch/2x copies;
                     // the mapped pointer never outlives this scope.
-                    HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
+                    HYREMOTE_P1_COUNT(FieldGlCpuTransientAllocated);
+                    HYREMOTE_P1_BYTES(FieldGlCpuTransientAllocated, bytes);
                     const std::size_t rowBytes =
                         static_cast<std::size_t>(readbackWidth) * 4u;
                     for (std::size_t y = 0; y < readbackHeight; ++y) {
