@@ -1459,6 +1459,12 @@ private:
             return s->retireWorker->ready() ? WorkerAdmission::Ready : WorkerAdmission::Pending;
         }
 
+        // Retirement may have completed between the render-work check and
+        // this lock. Never recreate a session on a natural frame alone.
+        if (s->queued.empty() && s->inFlight.empty() && s->converting.empty()
+            && !s->gpuPending && !s->cpuConversionPending)
+            return WorkerAdmission::Pending;
+
         auto shared = std::make_unique<QOpenGLContext>();
         shared->setFormat(renderCtx->format());
         shared->setShareContext(renderCtx);
@@ -1553,8 +1559,21 @@ private:
     {
         if (!state.idleRelease.pending() || !state.retireWorker)
             return;
-        if (state.gpuPending || state.cpuConversionPending || !state.queued.empty())
+        if (state.gpuPending || state.cpuConversionPending || !state.queued.empty()
+            || !state.inFlight.empty() || !state.converting.empty())
             return;
+#if defined(__linux__)
+        // On Linux the idle PBO release alone retains a current shared GL
+        // context and its driver-owned resources. The existing worker exit
+        // already drops every slot, deletes the PBO, calls doneCurrent and
+        // destroys the context on its owner thread. Reconnect requests may
+        // queue while that exit runs; the finished handler preserves queued.
+        state.idleRelease.take();
+        if (!state.workerStopRequested) {
+            state.workerStopRequested = true;
+            state.retireWorker->requestStop();
+        }
+#else
         // #790 review (P1): the edge is consumed first so a concurrently
         // deferred hook re-latch survives, then re-latched when the nonthrowing
         // submission is rejected — a failed submission must not lose the
@@ -1562,6 +1581,7 @@ private:
         state.idleRelease.take();
         if (!state.retireWorker->requestIdleRelease())
             state.idleRelease.latch();
+#endif
     }
 
     template<bool InjectStorageAllocationFailure = false>
@@ -2620,6 +2640,20 @@ GlPboCaptureSource::idleSubmissionRejectionProbeForTest()
     state.retireWorker = std::move(worker);
     out.ran = true;
 
+#if defined(__linux__)
+    state.gpuPending = true;
+    state.idleRelease.latch();
+    maybeQueueIdleRelease(state);
+    out.rejectedKeepsEdge = state.idleRelease.pending() && !state.workerStopRequested;
+    state.gpuPending = false;
+    state.queued.push_back({107, hyremote::Clock::now()});
+    maybeQueueIdleRelease(state);
+    out.rejectedKeepsEdge = out.rejectedKeepsEdge
+        && state.idleRelease.pending() && !state.workerStopRequested;
+    state.queued.clear();
+    maybeQueueIdleRelease(state);
+    out.acceptedConsumesEdge = !state.idleRelease.pending() && state.workerStopRequested;
+#else
     state.retireWorker->setEnqueueRejectionsForTest(1);
     state.idleRelease.latch();
     maybeQueueIdleRelease(state);
@@ -2628,6 +2662,7 @@ GlPboCaptureSource::idleSubmissionRejectionProbeForTest()
     state.retireWorker->setEnqueueRejectionsForTest(0);
     maybeQueueIdleRelease(state);
     out.acceptedConsumesEdge = !state.idleRelease.pending();
+#endif
 
     out.ok = out.rejectedKeepsEdge && out.acceptedConsumesEdge;
     out.detail = out.ok ? "PASS"
