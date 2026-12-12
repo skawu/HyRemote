@@ -26,3 +26,7 @@ BLOCKED/INVALID: interrupted
 Offline audit: real previous ARM64 probe data (A1 2 windows, B 6 windows, A2 2 windows) all schema/monotonic coverage checks passed, max gap <=1.003s; incomplete evidence negative returns 2; exact phase definitions 22 phases/1620s.
 Synthetic TCP fixture uses locally loaded dummy libraries to test process/socket/map classification only; not a HyRemote integration test.
 NOT_RUN: target ARM64 collector compilation/execution, real board privileges, full 22-stage field run. The target C++17 toolchain/ABI and permitted /proc visibility must be confirmed in the actual environment. No claim of product pass based on the collector.
+
+2026-12-12 Cloud offline metric comparison correction (#609).
+The added performance_metrics function was executed in Python with ten deterministic assertions: separate fixed/navigation windows, per-round preceding 0V, 8192 KiB inclusive / 8193 KiB fail, accumulated PSS and absolute CPU residual. Exact function SHA256 602c284497aaf8e4c13ae9a713ccda1dc356a9e1a84c37b09763b605f8ab896c.
+This is a synthetic metric-logic verification, not a rerun of the collector, full 22-phase audit, or product qualification. Real field originals not accessible in Cloud at this step. performance_verdict remains NOT_EVALUATED.

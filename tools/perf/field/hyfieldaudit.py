@@ -105,6 +105,41 @@ def probe(path, arm, phases, names):
                         'gl_resources_end':l['gl_pbo_resources']}
     return coverage
 
+def performance_metrics(phases):
+    """Numerical checks only; workload equivalence and product GO are external."""
+    out = {}
+    def add(name, value, limit, absolute=False):
+        out[name] = {'value': value, 'limit': limit,
+                     'within_limit': (abs(value) if absolute else value) <= limit}
+    def cpu(name, key='cpu_one_core_mean'):
+        return phases[name][key]
+    def mem(name, key='pss_kib', stat='end'):
+        return phases[name]['metrics'][key][stat]
+    for arm in ('A1', 'B', 'A2'):
+        idle = arm + '_IDLE'
+        add(arm + '_idle_cpu_pp', cpu(idle) - cpu('R0_FIXED'), 3)
+        add(arm + '_idle_pss_kib', mem(idle) - mem('R0_FIXED'), 32 * 1024)
+        previous = idle
+        for n in range(1, 4 if arm == 'B' else 2):
+            fixed, post = f'{arm}_FIXED{n}', f'{arm}_POST{n}'
+            add(fixed + '_cpu_pp', cpu(fixed) - cpu(previous), 10)
+            add(fixed + '_p95_pp', cpu(fixed, 'cpu_one_core_p95') - cpu(previous, 'cpu_one_core_p95'), 20)
+            add(fixed + '_pss_median_kib', mem(fixed, stat='median') - mem(previous, stat='median'), 32 * 1024)
+            add(post + '_cpu_pp', cpu(post) - cpu(previous), 3, absolute=True)
+            add(post + '_pss_kib', mem(post) - mem(previous), 8 * 1024)
+            add(post + '_rss_kib', mem(post, 'rss_kib') - mem(previous, 'rss_kib'), 16 * 1024)
+            out[post + '_pss_from_initial_kib'] = {'value': mem(post) - mem(idle)}
+            previous = post
+        if arm != 'A2':
+            nav, ret, post = arm + '_NAV', arm + '_RETURN', arm + '_NAVPOST'
+            add(nav + '_peak_pss_from_initial_kib', max(mem(nav, stat='max'), mem(ret, stat='max')) - mem(idle), 64 * 1024)
+            add(post + '_cpu_pp', cpu(post) - cpu(previous), 3, absolute=True)
+            add(post + '_pss_kib', mem(post) - mem(previous), 8 * 1024)
+            add(post + '_rss_kib', mem(post, 'rss_kib') - mem(previous, 'rss_kib'), 16 * 1024)
+    add('B_post3_minus_post1_pss_kib', mem('B_POST3') - mem('B_POST1'), 4 * 1024)
+    return out
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory',type=Path,help='Local evidence directory, not production filesystem')
@@ -133,6 +168,17 @@ def main():
             raw=p.read_bytes();manifest.append({'path':p.relative_to(root).as_posix(),'size':len(raw),'sha256':hashlib.sha256(raw).hexdigest(),'lines':raw.count(b'\n') if p.suffix in ('.jsonl','.log','.txt','.csv','.tsv') else None})
     result={'status':'EVIDENCE_STRUCTURAL_PASS_NOT_PRODUCT_PASS' if not errors else 'INCOMPLETE_OR_INVALID',
             'errors':errors,'phase_count':len(reports),'phases':reports,'probe_coverage':coverage,'manifest':manifest}
+    # A numerical comparison is not a product qualification. Incomplete
+    # evidence must not produce an apparent PASS.
+    result['performance_metrics'] = performance_metrics(reports) if not errors else None
+    result['performance_verdict'] = 'NOT_EVALUATED'
+    result['performance_notes'] = [
+        'CPU is one-core percentage; memory is exact KiB.',
+        'Fixed and navigation windows are never averaged together.',
+        'Each disconnect is compared with the preceding 0V end; cumulative PSS is also reported.',
+        'probe_cpu_one_core_mean measures whole-process CPU, not instrumentation overhead.',
+        'Workload equivalence, drift, ownership, quality and final GO require independent review.',
+    ]
     output.write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     print(result['status'],len(reports),'of',len(PLAN),'phases',len(errors),'errors; output:',output)
     return 0 if not errors else 2
