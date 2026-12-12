@@ -463,6 +463,15 @@ int main(int argc, char **argv)
     bool resized = false;
 #if !defined(HYREMOTE_R4_D3D11)
     bool pboCleanupWhileWindowAlive = false;
+#if defined(__linux__)
+    bool idleRetirementRequested = false;
+    bool idleRetirementObserved = false;
+    bool idleRetirementVerified = false;
+    bool idleReconnectRequested = false;
+    unsigned idleRetiredWorkers = 0;
+    auto idleRendered = std::make_shared<std::atomic<bool>>(false);
+    QMetaObject::Connection idleRenderConnection;
+#endif
     bool rebuildRequested = false;
     bool rebuildVerified = false;
     int revokedEvents = 0;
@@ -590,6 +599,9 @@ int main(int argc, char **argv)
                     && hiddenUnavailableEvents == 1 && hiddenTerminalFrames == 1
 #if !defined(HYREMOTE_R4_D3D11)
                     && pboCleanupWhileWindowAlive
+#if defined(__linux__)
+                    && idleRetirementVerified && idleReconnectRequested
+#endif
                     && (!rebuildScenario || (rebuildVerified && revokedEvents == 1
                         && revokedFrames == 1 && graphInvalidations.load() > 0
                         && graphInitializations.load() >= 2))
@@ -647,6 +659,54 @@ int main(int argc, char **argv)
 
     dispatchNext = [&] {
 #if !defined(HYREMOTE_R4_D3D11)
+#if defined(__linux__)
+        if (completed == 2 && !idleRetirementVerified) {
+            if (!idleRetirementRequested) {
+                idleRetirementRequested = true;
+                source->releaseIdleResources();
+            }
+            const auto resources = HyRemote::detail::quickGlPboResourceCounts();
+            if (idleRetirementObserved) {
+                if (!idleRendered->load(std::memory_order_acquire)) {
+                    QTimer::singleShot(20, &app, dispatchNext);
+                    return;
+                }
+                QObject::disconnect(idleRenderConnection);
+                // Observe an actual rendering callback after retirement.
+                const auto afterRender = HyRemote::detail::quickGlPboResourceCounts();
+                if (afterRender.workersCreated != idleRetiredWorkers
+                    || afterRender.workersRetired != idleRetiredWorkers
+                    || afterRender.buffersCreated != afterRender.buffersDeleted) {
+                    std::cerr << "R4=FAIL_IDLE_RECREATED_WITHOUT_REQUEST\n";
+                    app.exit(25);
+                    return;
+                }
+                idleRetirementVerified = true;
+                std::cout << "R4_IDLE_CONTEXT_RETIREMENT=PASS\n";
+            } else {
+                if (!resources.workersCreated
+                    || resources.workersCreated != resources.workersRetired
+                    || resources.buffersCreated != resources.buffersDeleted) {
+                    QTimer::singleShot(20, &app, dispatchNext);
+                    return;
+                }
+                idleRetiredWorkers = resources.workersRetired;
+                idleRetirementObserved = true;
+                idleRenderConnection = QObject::connect(
+                    &window, &QQuickWindow::afterRendering, &window,
+                    [idleRendered] { idleRendered->store(true, std::memory_order_release); },
+                    Qt::DirectConnection);
+                window.update();
+                QTimer::singleShot(20, &app, dispatchNext);
+                return;
+            }
+        }
+        if (completed == 3 && !idleReconnectRequested) {
+            idleReconnectRequested = true;
+            // Immediately queue the next real pixel-checked request below.
+            source->releaseIdleResources();
+        }
+#endif
         if (rebuildScenario && completed == 4 && !rebuildVerified) {
             if (!rebuildRequested) {
                 rebuildRequested = true;
