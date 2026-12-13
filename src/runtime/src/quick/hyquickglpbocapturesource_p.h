@@ -120,6 +120,9 @@ struct QuickGlPboResourceCounts {
     unsigned buffersDeleted;
     unsigned workersCreated;
     unsigned workersRetired;
+    unsigned compactSame;
+    unsigned compactPatched;
+    unsigned compactOverflow;
 };
 HYREMOTE_QUICK_GL_TEST_EXPORT QuickGlPboResourceCounts quickGlPboResourceCounts();
 

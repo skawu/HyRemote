@@ -17,6 +17,7 @@
 #include <QSGFlatColorMaterial>
 #include <QSGGeometryNode>
 #include <QSGRendererInterface>
+#include <QSurfaceFormat>
 #include <QTimer>
 #include <QThread>
 #include <QtGlobal>
@@ -28,6 +29,7 @@
 #include <iostream>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -46,6 +48,16 @@ QColor colorFor(int phase)
     }
 }
 
+QColor sceneColor(int phase, int quadrant, bool compact)
+{
+    return colorFor((compact ? phase / 3 : phase) + quadrant);
+}
+
+QColor patchColor(int phase)
+{
+    return colorFor(phase / 3 + (phase % 3 == 2 ? 1 : 0));
+}
+
 class RealScene final : public QQuickItem {
 public:
     explicit RealScene(QQuickItem *parent): QQuickItem(parent) {
@@ -53,6 +65,7 @@ public:
         setWidth(kW);
         setHeight(kH);
     }
+    void setCompact(bool compact) { m_compact = compact; }
     void setPhase(int phase) {
         m_phase = phase;
         update();
@@ -69,7 +82,7 @@ protected:
         QSGNode *root = old;
         if (!root) {
             root = new QSGNode;
-            for (int q = 0; q < 4; ++q) {
+            for (int q = 0; q < (m_compact ? 5 : 4); ++q) {
                 auto *rect = new QSGGeometryNode;
                 auto *geo = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 4);
                 geo->setDrawingMode(QSGGeometry::DrawTriangleStrip);
@@ -90,19 +103,29 @@ protected:
             r->geometry()->markVertexDataDirty();
             r->markDirty(QSGNode::DirtyGeometry);
             auto *material = static_cast<QSGFlatColorMaterial *>(r->material());
-            material->setColor(colorFor(m_phase + q));
+            material->setColor(sceneColor(m_phase, q, m_compact));
             r->markDirty(QSGNode::DirtyMaterial);
             rect = rect->nextSibling();
+        }
+        if (m_compact) {
+            auto *patch = static_cast<QSGGeometryNode *>(rect);
+            QSGGeometry::updateRectGeometry(patch->geometry(), QRectF(32, 32, 16, 16));
+            patch->geometry()->markVertexDataDirty();
+            patch->markDirty(QSGNode::DirtyGeometry);
+            static_cast<QSGFlatColorMaterial *>(patch->material())->setColor(patchColor(m_phase));
+            patch->markDirty(QSGNode::DirtyMaterial);
         }
         return root;
     }
 private:
+    bool m_compact = false;
     int m_phase = 0;
     int m_sceneW = kW;
     int m_sceneH = kH;
 };
 
-bool validateFrame(const hyremote::RemoteFrame &frame, int phase, int expectedW, int expectedH)
+bool validateFrame(const hyremote::RemoteFrame &frame, int phase, int expectedW, int expectedH,
+                   bool compact = false)
 {
     if (!hyremote::validateFrame(frame).ok || !frame.storage
         || frame.geometry.size.width != static_cast<std::uint32_t>(expectedW)
@@ -119,6 +142,22 @@ bool validateFrame(const hyremote::RemoteFrame &frame, int phase, int expectedW,
     if (!pixels || !pixels->data || pixels->stride < static_cast<std::size_t>(expectedW) * 4
         || pixels->bytes < pixels->stride * static_cast<std::size_t>(expectedH))
         return false;
+    if (compact) {
+        for (int y = 0; y < expectedH; ++y) {
+            for (int x = 0; x < expectedW; ++x) {
+                const int quadrant = (x >= expectedW / 2 ? 1 : 0) + (y >= expectedH / 2 ? 2 : 0);
+                const QColor expected = (x >= 32 && x < 48 && y >= 32 && y < 48)
+                    ? patchColor(phase) : sceneColor(phase, quadrant, true);
+                const auto *p = reinterpret_cast<const unsigned char *>(
+                    pixels->data + std::size_t(y) * pixels->stride + std::size_t(x * 4));
+                if (std::abs(int(p[0]) - expected.red()) > 15
+                    || std::abs(int(p[1]) - expected.green()) > 15
+                    || std::abs(int(p[2]) - expected.blue()) > 15 || p[3] != 255)
+                    return false;
+            }
+        }
+        return true;
+    }
     for (int q = 0; q < 4; ++q) {
         const int x = (q % 2) ? expectedW * 3 / 4 : expectedW / 4;
         const int y = (q / 2) ? expectedH * 3 / 4 : expectedH / 4;
@@ -432,9 +471,21 @@ int main(int argc, char **argv)
 
     QQuickWindow window;
     app.setQuitOnLastWindowClosed(false);
+#if !defined(HYREMOTE_R4_D3D11) && defined(__linux__) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    const bool compactMode = qEnvironmentVariableIntValue("HYREMOTE_GL_COMPACT_READBACK") == 1;
+    if (compactMode) {
+        auto format = window.format();
+        format.setRenderableType(QSurfaceFormat::OpenGL);
+        format.setVersion(4, 3);
+        window.setFormat(format);
+    }
+#else
+    const bool compactMode = false;
+#endif
     window.resize(kW, kH);
     window.setColor(Qt::black);
     RealScene scene(window.contentItem());
+    scene.setCompact(compactMode);
     scene.setPhase(0);
 
 #if defined(HYREMOTE_R4_D3D11)
@@ -458,11 +509,21 @@ int main(int argc, char **argv)
     int hiddenUnavailableEvents = 0;
     int hiddenTerminalFrames = 0;
     std::set<std::uint64_t> seenRequestIds;
+    std::optional<hyremote::RemoteFrame> previousFrame;
     int currentW = kW;
     int currentH = kH;
     bool resized = false;
 #if !defined(HYREMOTE_R4_D3D11)
     bool pboCleanupWhileWindowAlive = false;
+#if defined(__linux__)
+    bool idleRetirementRequested = false;
+    bool idleRetirementObserved = false;
+    bool idleRetirementVerified = false;
+    bool idleReconnectRequested = false;
+    unsigned idleRetiredWorkers = 0;
+    auto idleRendered = std::make_shared<std::atomic<bool>>(false);
+    QMetaObject::Connection idleRenderConnection;
+#endif
     bool rebuildRequested = false;
     bool rebuildVerified = false;
     int revokedEvents = 0;
@@ -526,7 +587,7 @@ int main(int argc, char **argv)
             ++staleCallbacks;
             return;
         }
-        if (!validateFrame(frame, desired, currentW, currentH)
+        if (!validateFrame(frame, desired, currentW, currentH, compactMode)
             || *frame.requestId != static_cast<hyremote::CaptureRequestId>(100 + desired)) {
             ++errors;
             std::cerr << "R4=FAIL_WRONG_OWNED_PIXELS_OR_FRAME_METADATA phase="
@@ -538,6 +599,21 @@ int main(int argc, char **argv)
             ++errors;
             app.exit(22);
             return;
+        }
+        if (compactMode) {
+            if (previousFrame) {
+                const auto &size = previousFrame->geometry.size;
+                if (!validateFrame(*previousFrame, desired - 1, int(size.width), int(size.height), true)
+                    || ((desired == 1 || desired == 7 || desired == 10)
+                        && frame.storage != previousFrame->storage)
+                    || ((desired == 2 || desired == 8 || desired == 11)
+                        && frame.storage == previousFrame->storage)) {
+                    std::cerr << "R4=FAIL_COMPACT_PREVIOUS_FRAME_OR_IDENTITY\n";
+                    app.exit(21);
+                    return;
+                }
+            }
+            previousFrame = frame;
         }
         ++completed;
         QTimer::singleShot(35, &app, dispatchNext);
@@ -584,12 +660,25 @@ int main(int argc, char **argv)
         fullyStopped = true;
         source->stop();
         QTimer::singleShot(250, &app, [&] {
+#if !defined(HYREMOTE_R4_D3D11)
+                const auto compactCounts = HyRemote::detail::quickGlPboResourceCounts();
+                const bool compactHit = compactCounts.compactSame > 0
+                    && compactCounts.compactPatched > 0 && compactCounts.compactOverflow > 0;
+                std::cout << "R4_COMPACT=" << (compactMode ? (compactHit ? "PASS" : "FAIL") : "OFF")
+                          << " same=" << compactCounts.compactSame
+                          << " patch=" << compactCounts.compactPatched
+                          << " overflow=" << compactCounts.compactOverflow << '\n';
+#endif
                 const bool valid = errors == 0 && staleCallbacks == 0
                     && completed == kPhases && restarts == 2
                     && seenRequestIds.size() == kPhases
                     && hiddenUnavailableEvents == 1 && hiddenTerminalFrames == 1
 #if !defined(HYREMOTE_R4_D3D11)
                     && pboCleanupWhileWindowAlive
+                    && (!compactMode || compactHit)
+#if defined(__linux__)
+                    && idleRetirementVerified && idleReconnectRequested
+#endif
                     && (!rebuildScenario || (rebuildVerified && revokedEvents == 1
                         && revokedFrames == 1 && graphInvalidations.load() > 0
                         && graphInitializations.load() >= 2))
@@ -647,6 +736,54 @@ int main(int argc, char **argv)
 
     dispatchNext = [&] {
 #if !defined(HYREMOTE_R4_D3D11)
+#if defined(__linux__)
+        if (completed == (compactMode ? 4 : 2) && !idleRetirementVerified) {
+            if (!idleRetirementRequested) {
+                idleRetirementRequested = true;
+                source->releaseIdleResources();
+            }
+            const auto resources = HyRemote::detail::quickGlPboResourceCounts();
+            if (idleRetirementObserved) {
+                if (!idleRendered->load(std::memory_order_acquire)) {
+                    QTimer::singleShot(20, &app, dispatchNext);
+                    return;
+                }
+                QObject::disconnect(idleRenderConnection);
+                // Observe an actual rendering callback after retirement.
+                const auto afterRender = HyRemote::detail::quickGlPboResourceCounts();
+                if (afterRender.workersCreated != idleRetiredWorkers
+                    || afterRender.workersRetired != idleRetiredWorkers
+                    || afterRender.buffersCreated != afterRender.buffersDeleted) {
+                    std::cerr << "R4=FAIL_IDLE_RECREATED_WITHOUT_REQUEST\n";
+                    app.exit(25);
+                    return;
+                }
+                idleRetirementVerified = true;
+                std::cout << "R4_IDLE_CONTEXT_RETIREMENT=PASS\n";
+            } else {
+                if (!resources.workersCreated
+                    || resources.workersCreated != resources.workersRetired
+                    || resources.buffersCreated != resources.buffersDeleted) {
+                    QTimer::singleShot(20, &app, dispatchNext);
+                    return;
+                }
+                idleRetiredWorkers = resources.workersRetired;
+                idleRetirementObserved = true;
+                idleRenderConnection = QObject::connect(
+                    &window, &QQuickWindow::afterRendering, &window,
+                    [idleRendered] { idleRendered->store(true, std::memory_order_release); },
+                    Qt::DirectConnection);
+                window.update();
+                QTimer::singleShot(20, &app, dispatchNext);
+                return;
+            }
+        }
+        if (completed == (compactMode ? 5 : 3) && !idleReconnectRequested) {
+            idleReconnectRequested = true;
+            // Immediately queue the next real pixel-checked request below.
+            source->releaseIdleResources();
+        }
+#endif
         if (rebuildScenario && completed == 4 && !rebuildVerified) {
             if (!rebuildRequested) {
                 rebuildRequested = true;

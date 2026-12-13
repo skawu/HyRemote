@@ -84,6 +84,7 @@ std::atomic<unsigned> g_quickGlPboWorkersCreated{0};
 std::atomic<unsigned> g_quickGlPboWorkersRetired{0};
 std::atomic<unsigned> g_quickGlPboBuffersDeleted{0};
 std::atomic<unsigned> g_quickGlPboInvalidations{0};
+std::atomic<unsigned> g_quickGlCompactSame{0}, g_quickGlCompactPatched{0}, g_quickGlCompactOverflow{0};
 // Test-only deterministic fault injection and proof that a foreign Core
 // thread really posted into the still-active Qt GUI event loop.
 std::atomic<unsigned> g_quickGlStopPostRejectBudget{0};
@@ -472,7 +473,8 @@ private:
         // failure and a CPU allocation failure behind the same string.
         const char *mapFailure = nullptr;
         bool compactReady = mappable && m_compactEnabled && job.serial != 0
-            && bytes <= GlCompactReadback::maxFrameBytes && bytes >= 256u * 1024u;
+            && bytes <= GlCompactReadback::maxFrameBytes && bytes >= 256u * 1024u
+            && job.capacity <= GlCompactReadback::maxFrameBytes;
         if (compactReady)
             compactReady = m_compact.initialize(gl, m_context->isOpenGLES());
         if (!compactReady)
@@ -504,7 +506,14 @@ private:
                     deliver(std::move(failure));
                     return;
                 }
-                if (outcome == Outcome::Same) reused = std::move(previous);
+                if (outcome == Outcome::Same) {
+                    reused = std::move(previous);
+                    ++g_quickGlCompactSame;
+                } else if (outcome == Outcome::Patched) {
+                    ++g_quickGlCompactPatched;
+                } else if (outcome == Outcome::Overflow) {
+                    ++g_quickGlCompactOverflow;
+                }
                 if (outcome != Outcome::Patched) owned.reset();
                 // Overflow permits another attempt; a failed GL program or
                 // command does not. Drop auxiliary resources before fallback.
@@ -1596,6 +1605,12 @@ private:
             return s->retireWorker->ready() ? WorkerAdmission::Ready : WorkerAdmission::Pending;
         }
 
+        // Retirement may have completed between the render-work check and
+        // this lock. Never recreate a session on a natural frame alone.
+        if (s->queued.empty() && s->inFlight.empty() && s->converting.empty()
+            && !s->gpuPending && !s->cpuConversionPending)
+            return WorkerAdmission::Pending;
+
         auto shared = std::make_unique<QOpenGLContext>();
         shared->setFormat(renderCtx->format());
         shared->setShareContext(renderCtx);
@@ -1690,8 +1705,21 @@ private:
     {
         if (!state.idleRelease.pending() || !state.retireWorker)
             return;
-        if (state.gpuPending || state.cpuConversionPending || !state.queued.empty())
+        if (state.gpuPending || state.cpuConversionPending || !state.queued.empty()
+            || !state.inFlight.empty() || !state.converting.empty())
             return;
+#if defined(__linux__)
+        // On Linux the idle PBO release alone retains a current shared GL
+        // context and its driver-owned resources. The existing worker exit
+        // already drops every slot, deletes the PBO, calls doneCurrent and
+        // destroys the context on its owner thread. Reconnect requests may
+        // queue while that exit runs; the finished handler preserves queued.
+        state.idleRelease.take();
+        if (!state.workerStopRequested) {
+            state.workerStopRequested = true;
+            state.retireWorker->requestStop();
+        }
+#else
         // #790 review (P1): the edge is consumed first so a concurrently
         // deferred hook re-latch survives, then re-latched when the nonthrowing
         // submission is rejected — a failed submission must not lose the
@@ -1699,6 +1727,7 @@ private:
         state.idleRelease.take();
         if (!state.retireWorker->requestIdleRelease())
             state.idleRelease.latch();
+#endif
     }
 
     template<bool InjectStorageAllocationFailure = false>
@@ -2464,7 +2493,8 @@ unsigned quickGlPboInvalidationCount()
 QuickGlPboResourceCounts quickGlPboResourceCounts()
 {
     return {g_quickGlPboBuffersCreated.load(), g_quickGlPboBuffersDeleted.load(),
-            g_quickGlPboWorkersCreated.load(), g_quickGlPboWorkersRetired.load()};
+            g_quickGlPboWorkersCreated.load(), g_quickGlPboWorkersRetired.load(),
+            g_quickGlCompactSame.load(), g_quickGlCompactPatched.load(), g_quickGlCompactOverflow.load()};
 }
 
 void quickGlPboRejectNextStopPostForTest(unsigned count) noexcept
@@ -2771,6 +2801,20 @@ GlPboCaptureSource::idleSubmissionRejectionProbeForTest()
     state.retireWorker = std::move(worker);
     out.ran = true;
 
+#if defined(__linux__)
+    state.gpuPending = true;
+    state.idleRelease.latch();
+    maybeQueueIdleRelease(state);
+    out.rejectedKeepsEdge = state.idleRelease.pending() && !state.workerStopRequested;
+    state.gpuPending = false;
+    state.queued.push_back({107, hyremote::Clock::now()});
+    maybeQueueIdleRelease(state);
+    out.rejectedKeepsEdge = out.rejectedKeepsEdge
+        && state.idleRelease.pending() && !state.workerStopRequested;
+    state.queued.clear();
+    maybeQueueIdleRelease(state);
+    out.acceptedConsumesEdge = !state.idleRelease.pending() && state.workerStopRequested;
+#else
     state.retireWorker->setEnqueueRejectionsForTest(1);
     state.idleRelease.latch();
     maybeQueueIdleRelease(state);
@@ -2779,6 +2823,7 @@ GlPboCaptureSource::idleSubmissionRejectionProbeForTest()
     state.retireWorker->setEnqueueRejectionsForTest(0);
     maybeQueueIdleRelease(state);
     out.acceptedConsumesEdge = !state.idleRelease.pending();
+#endif
 
     out.ok = out.rejectedKeepsEdge && out.acceptedConsumesEdge;
     out.detail = out.ok ? "PASS"

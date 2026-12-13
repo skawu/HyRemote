@@ -12,7 +12,7 @@ namespace HyRemote::detail {
 // A failed synchronization prohibits reusing either input in another context.
 class GlCompactReadback final {
 public:
-    enum class Outcome { Full, Same, Patched, Unsafe };
+    enum class Outcome { Full, Same, Patched, Overflow, Unsafe };
     static constexpr std::size_t maxRecords = 512;
     static constexpr std::size_t recordBytes = 257 * sizeof(std::uint32_t);
     static constexpr std::size_t outputBytes = sizeof(std::uint32_t) + maxRecords * recordBytes;
@@ -144,7 +144,9 @@ public:
                 if (gl->glUnmapBuffer(ssbo) && gl->glGetError() == 0) {
                     if (!count) {
                         result = Outcome::Same;
-                    } else if (count <= cap) {
+                    } else if (count > cap) {
+                        result = Outcome::Overflow;
+                    } else {
                         const std::size_t length = sizeof(count) + count * recordBytes;
                         mapped = gl->glMapBufferRange(ssbo, 0, length, 1);
                         if (mapped) {
