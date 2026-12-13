@@ -3,6 +3,7 @@
 // NOT RELEASE QUALIFIED. Reads only a non-multisampled default framebuffer
 // before swap; other window targets retain the public Qt fallback.
 #include "quick/hyquickglpbocapturesource_p.h"
+#include "quick/hyquickglcompactreadback_p.h"
 #include "quick/hyquickcapturecapability_p.h"
 #include "quick/hyquickglpbomappolicy_p.h"
 #include "quick/hyquickreadbacktiming_p.h"
@@ -181,6 +182,8 @@ struct GlRetireJob {
     // worker that owns the GL context which created the PBO name.
     bool idleRelease = false;
     std::weak_ptr<const hyremote::FrameStorage> previousStorage{};
+    std::uint64_t serial = 0, previousSerial = 0;
+    std::size_t capacity = 0;
 };
 
 struct GlRetireResult {
@@ -190,15 +193,18 @@ struct GlRetireResult {
     std::shared_ptr<std::byte> pixels; // null on reuse or failure
     const char *failure = nullptr;
     std::shared_ptr<const hyremote::FrameStorage> reusedStorage{};
+    GLuint nextPbo = 0;
+    std::size_t nextCapacity = 0;
+    bool retireSession = false;
 };
 
 class GlRetireWorker final : public QThread {
 public:
     GlRetireWorker(QOpenGLContext *context, QOffscreenSurface *surface,
                    std::function<void(GlRetireResult &&)> onResult,
-                   std::function<void()> onReady = {})
+                   std::function<void()> onReady = {}, bool compactAllowed = false)
         : m_context(context), m_surface(surface), m_onResult(std::move(onResult)),
-          m_onReady(std::move(onReady))
+          m_onReady(std::move(onReady)), m_compactAllowed(compactAllowed)
     {
     }
 
@@ -294,6 +300,15 @@ protected:
         }
         auto *gl = m_context->extraFunctions();
         gl->initializeOpenGLFunctions();
+#if defined(__linux__) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const auto format = m_context->format();
+        const auto major = format.majorVersion(), minor = format.minorVersion();
+        const bool compute = m_context->isOpenGLES()
+            ? (major > 3 || (major == 3 && minor >= 1))
+            : (major > 4 || (major == 4 && minor >= 3));
+        m_compactEnabled = m_compactAllowed && compute
+            && qEnvironmentVariableIntValue("HYREMOTE_GL_COMPACT_READBACK") == 1;
+#endif
         m_ready.store(true, std::memory_order_release);
         if (m_onReady)
             m_onReady();
@@ -313,6 +328,7 @@ protected:
             }
             retireOne(gl, std::move(job));
         }
+        releaseCompact(gl);
         m_readbackBuffers.reset();
         m_ready.store(false, std::memory_order_release);
         const GLuint buffer = m_ownedBuffer.exchange(0, std::memory_order_acq_rel);
@@ -333,6 +349,7 @@ private:
     void idleRelease(QOpenGLExtraFunctions *gl)
     {
         m_compareCooldown = 0;
+        releaseCompact(gl);
         m_readbackBuffers.reset();
         const GLuint buffer = m_takeIdleBuffer ? m_takeIdleBuffer() : 0;
         if (!buffer)
@@ -344,6 +361,67 @@ private:
         }
         gl->glDeleteBuffers(1, &buffer);
         ++g_quickGlPboBuffersDeleted;
+    }
+
+    void releaseCompact(QOpenGLExtraFunctions *gl)
+    {
+        m_compact.reset(gl);
+        if (m_referencePbo) {
+            gl->glDeleteBuffers(1, &m_referencePbo);
+            ++g_quickGlPboBuffersDeleted;
+        }
+        m_referencePbo = 0;
+        m_referenceCapacity = 0;
+        m_referenceSerial = 0;
+    }
+
+    // Swap only after the worker has finished every GPU read. The source's
+    // conversion slot is still occupied; onRetireResult installs the next
+    // writable name under State::mutex before allowing another submission.
+    void rotateCompact(QOpenGLExtraFunctions *gl, const GlRetireJob &job,
+                       GlRetireResult &result)
+    {
+        GLuint next = m_referencePbo;
+        std::size_t capacity = m_referenceCapacity;
+        if (!next) {
+            GLint oldPack = 0;
+            gl->glGetIntegerv(kPackBinding, &oldPack);
+            gl->glGenBuffers(1, &next);
+            if (!next)
+                return;
+            gl->glBindBuffer(kPackTarget, next); // create shared object
+            gl->glBindBuffer(kPackTarget, static_cast<GLuint>(oldPack));
+            const bool created = gl->glGetError() == GL_NO_ERROR;
+            auto fence = created ? gl->glFenceSync(kFenceGpu, 0) : nullptr;
+            bool complete = false;
+            if (fence) {
+                gl->glFlush();
+                for (int poll = 0; poll < 20 && !m_abort.load(std::memory_order_acquire); ++poll) {
+                    const auto status = gl->glClientWaitSync(fence, 0, 5'000'000ULL);
+                    if (status == kAlready || status == kSatisfied) { complete = true; break; }
+                    if (status != kTimedOut) break;
+                }
+                gl->glDeleteSync(fence);
+            }
+            if (!complete || gl->glGetError() != GL_NO_ERROR) {
+                gl->glDeleteBuffers(1, &next);
+                m_compactEnabled = false;
+                releaseCompact(gl);
+                return;
+            }
+            ++g_quickGlPboBuffersCreated;
+            capacity = 0; // render callback allocates the backing store
+        }
+        m_referencePbo = job.pbo;
+        m_referenceCapacity = job.capacity;
+        m_referenceSerial = job.serial;
+        m_referenceWidth = job.width;
+        m_referenceHeight = job.height;
+        m_referenceDpr = job.dpr;
+        m_referenceEpoch = job.contextEpoch;
+        m_ownedBuffer.store(next, std::memory_order_release);
+        result.nextPbo = next;
+        result.nextCapacity = capacity;
     }
 
     void retireOne(QOpenGLExtraFunctions *gl, GlRetireJob job)
@@ -393,9 +471,46 @@ private:
         // reason used to hide a geometry-admission defect, a driver map
         // failure and a CPU allocation failure behind the same string.
         const char *mapFailure = nullptr;
+        bool compactReady = mappable && m_compactEnabled && job.serial != 0
+            && bytes <= GlCompactReadback::maxFrameBytes && bytes >= 256u * 1024u;
+        if (compactReady)
+            compactReady = m_compact.initialize(gl, m_context->isOpenGLES());
+        if (!compactReady && m_referencePbo)
+            releaseCompact(gl);
+        if (compactReady && m_referencePbo && job.previousSerial != 0
+            && job.previousSerial == m_referenceSerial
+            && job.contextEpoch == m_referenceEpoch && job.width == m_referenceWidth
+            && job.height == m_referenceHeight && job.dpr == m_referenceDpr) {
+            auto previous = job.previousStorage.lock();
+            std::optional<hyremote::PlaneView> plane;
+            if (previous) {
+                try { plane = previous->mapRead(0); } catch (...) {}
+            }
+            const std::size_t row = static_cast<std::size_t>(readbackWidth) * 4u;
+            if (plane && plane->data && plane->stride == row && plane->bytes == bytes) {
+                using Outcome = GlCompactReadback::Outcome;
+                const auto outcome = m_compact.extract(gl, m_referencePbo, job.pbo,
+                    readbackWidth, readbackHeight,
+                    [&](const std::byte *payload, std::size_t length) noexcept {
+                        owned = m_readbackBuffers.acquire(bytes);
+                        return owned && reconstructGlChangedTiles(owned.get(), bytes,
+                            plane->data, plane->bytes, readbackWidth, readbackHeight, payload, length);
+                    }, [&] { return m_abort.load(std::memory_order_acquire); });
+                if (outcome == Outcome::Unsafe) {
+                    if (job.fence) gl->glDeleteSync(job.fence);
+                    job.fence = nullptr;
+                    GlRetireResult failure{std::move(job), nullptr, "GL compact comparison did not retire"};
+                    failure.retireSession = true;
+                    deliver(std::move(failure));
+                    return;
+                }
+                if (outcome == Outcome::Same) reused = std::move(previous);
+                if (outcome != Outcome::Patched) owned.reset();
+            }
+        }
         if (!mappable) {
             mapFailure = "GL capture geometry cannot become an owned CPU frame";
-        } else {
+        } else if (!owned && !reused) {
             GLint oldPack = 0;
             gl->glGetIntegerv(kPackBinding, &oldPack);
             gl->glBindBuffer(kPackTarget, job.pbo);
@@ -445,8 +560,11 @@ private:
             gl->glDeleteSync(job.fence);
         job.fence = nullptr;
         const bool mappedOk = (owned || reused) && mapFailure == nullptr;
-        deliver(GlRetireResult{std::move(job), mappedOk ? std::move(owned) : nullptr,
-                               mapFailure, mappedOk ? std::move(reused) : nullptr});
+        GlRetireResult result{std::move(job), mappedOk ? std::move(owned) : nullptr,
+                               mapFailure, mappedOk ? std::move(reused) : nullptr};
+        if (mappedOk && compactReady && !m_abort.load(std::memory_order_acquire))
+            rotateCompact(gl, result.job, result);
+        deliver(std::move(result));
     }
 
     void failQueued(const char *reason)
@@ -489,6 +607,14 @@ private:
     std::atomic<int> m_testDelayMs{0};
     unsigned m_compareCooldown = 0; // retire worker thread only
     GlReadbackBuffers m_readbackBuffers;
+    const bool m_compactAllowed;
+    bool m_compactEnabled = false;
+    GlCompactReadback m_compact;
+    GLuint m_referencePbo = 0;
+    std::size_t m_referenceCapacity = 0;
+    std::uint64_t m_referenceSerial = 0, m_referenceEpoch = 0;
+    int m_referenceWidth = 0, m_referenceHeight = 0;
+    float m_referenceDpr = 0;
 };
 
 class GlPboCaptureSource final : public hyremote::CaptureSource
@@ -565,6 +691,8 @@ public:
         bool cpuConversionPending = false;
         std::vector<hyremote::CaptureRequest> converting;
         std::weak_ptr<const hyremote::FrameStorage> lastReadbackStorage;
+        std::uint64_t readbackSerial = 0, lastReadbackSerial = 0;
+        bool compactDisabled = false;
         int pixelWidth = 0;
         int pixelHeight = 0;
         float dpr = 1.0f;
@@ -736,6 +864,7 @@ public:
         s->dispatcher = new QObject;
         s->workerStopRequested = false;
         s->workerFailed = false;
+        s->compactDisabled = false;
         s->idleRelease.clear();
         s->onFrame = std::move(frameHandler);
         s->onEvent = std::move(eventHandler);
@@ -1408,7 +1537,7 @@ private:
         const std::shared_ptr<std::byte> &raw,
         const std::shared_ptr<const hyremote::FrameStorage> &reused,
         int width, int height, float dpr,
-        hyremote::TimePoint renderTime)
+        hyremote::TimePoint renderTime, std::uint64_t serial = 0)
     {
         // Pool worker only: GlRetireResult pixels are already top-down. The
         // row normalization work is attributed to the retire worker scope;
@@ -1426,8 +1555,10 @@ private:
                 return; // stop/restart revoked the work
             s->cpuConversionPending = false;
             requests.swap(s->converting); // timeout may already have retired IDs
-            if (!requests.empty() && storage && !s->idleRelease.pending())
+            if (!requests.empty() && storage && !s->idleRelease.pending()) {
                 s->lastReadbackStorage = storage;
+                s->lastReadbackSerial = serial;
+            }
         }
         if (!requests.empty()) {
             if (storage)
@@ -1473,7 +1604,7 @@ private:
                 postToDispatcher(s, [s, generation] {
                     requestFallbackRenderIfNoNormalFrame(s, s->window, generation);
                 });
-            });
+            }, !s->compactDisabled);
         // #790: the worker owns deletion in the share group that created the
         // name. This hook runs on the worker thread and only hands out the PBO
         // when no accepted request can still use it.
@@ -1588,6 +1719,17 @@ private:
                 || s->contextEpoch != result.job.contextEpoch) {
                 return;
             }
+            if (result.nextPbo) {
+                s->pbo = result.nextPbo;
+                s->pboCapacityBytes = result.nextCapacity;
+            }
+            if (result.retireSession && s->retireWorker) {
+                // A compute fence did not retire. Do not submit to either
+                // PBO again. The existing async worker exit deletes both.
+                s->compactDisabled = true;
+                s->workerStopRequested = true;
+                s->retireWorker->requestStop();
+            }
             s->gpuPending = false;
             // Keep the conversion slot reserved until finishCpuConversion()
             // has adopted the CPU buffer AND claimed the requests belonging
@@ -1632,7 +1774,7 @@ private:
             finishCpuConversion<InjectStorageAllocationFailure>(s, result.job.generation, result.job.contextEpoch,
                                 result.pixels, result.reusedStorage,
                                 result.job.width, result.job.height,
-                                result.job.dpr, result.job.renderTime);
+                                result.job.dpr, result.job.renderTime, result.job.serial);
         } else if (!revoked.empty()) {
             reportUnavailable(s, result.job.generation, std::move(revoked),
                               result.failure ? result.failure : "GL PBO retire failed");
@@ -1876,6 +2018,9 @@ private:
                                 job.generation = s->generation;
                                 job.contextEpoch = s->contextEpoch;
                                 job.previousStorage = s->lastReadbackStorage;
+                                job.serial = ++s->readbackSerial;
+                                job.previousSerial = s->lastReadbackSerial;
+                                job.capacity = s->pboCapacityBytes;
                                 if (!worker->enqueue(std::move(job))) {
                                     // #790 review (P1): a rejected submission
                                     // must not strand gpuPending forever; fail
