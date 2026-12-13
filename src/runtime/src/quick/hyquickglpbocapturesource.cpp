@@ -475,7 +475,7 @@ private:
             && bytes <= GlCompactReadback::maxFrameBytes && bytes >= 256u * 1024u;
         if (compactReady)
             compactReady = m_compact.initialize(gl, m_context->isOpenGLES());
-        if (!compactReady && m_referencePbo)
+        if (!compactReady)
             releaseCompact(gl);
         if (compactReady && m_referencePbo && job.previousSerial != 0
             && job.previousSerial == m_referenceSerial
@@ -506,6 +506,12 @@ private:
                 }
                 if (outcome == Outcome::Same) reused = std::move(previous);
                 if (outcome != Outcome::Patched) owned.reset();
+                // Overflow permits another attempt; a failed GL program or
+                // command does not. Drop auxiliary resources before fallback.
+                if (!m_compact.initialize(gl, m_context->isOpenGLES())) {
+                    compactReady = false;
+                    releaseCompact(gl);
+                }
             }
         }
         if (!mappable) {

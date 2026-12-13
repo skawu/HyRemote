@@ -21,10 +21,10 @@ public:
     template<class Gl>
     bool initialize(Gl *gl, bool es)
     {
-        if (m_program)
-            return true;
         if (m_failed)
             return false;
+        if (m_program)
+            return true;
         int bindings = 0, blocks = 0, invocations = 0, localX = 0, groups = 0;
         std::int64_t blockBytes = 0;
         gl->glGetIntegerv(0x90DD, &bindings); // MAX_SHADER_STORAGE_BUFFER_BINDINGS
