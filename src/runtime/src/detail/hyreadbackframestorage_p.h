@@ -4,6 +4,7 @@
 // Shared Qt5.15+ / Qt6 readback CPU-plane normalization.
 // The graphics provider owns any GPU resource and only passes CPU bytes.
 // No Qt, OS, driver or GPU API types enter this contract.
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -249,6 +250,67 @@ inline bool matchesBottomUpReadback(
     } catch (...) {
         return false;
     }
+}
+
+// Compact GL change records: native uint32 count, then count records of
+// {bottom-up tile index, 16x16 packed RGBA pixels}. The caller must own
+// a disjoint writable destination and a matching immutable reference frame.
+inline bool reconstructGlChangedTiles(
+    std::byte *destination, std::size_t destinationBytes,
+    const std::byte *previous, std::size_t previousBytes,
+    std::size_t width, std::size_t height,
+    const std::byte *payload, std::size_t payloadBytes) noexcept
+{
+    constexpr std::size_t tile = 16;
+    constexpr std::size_t recordBytes = sizeof(std::uint32_t) + tile * tile * 4;
+    constexpr std::size_t maxRecords = 512;
+    if (!destination || !previous || destination == previous || !payload
+        || !width || !height || payloadBytes < sizeof(std::uint32_t)
+        || width > std::numeric_limits<std::uint32_t>::max() / height
+        || width > std::numeric_limits<std::size_t>::max() / 4)
+        return false;
+    const std::size_t rowBytes = width * 4;
+    if (height > static_cast<std::size_t>(std::numeric_limits<std::ptrdiff_t>::max()) / rowBytes)
+        return false;
+    const std::size_t frameBytes = rowBytes * height;
+    if (destinationBytes != frameBytes || previousBytes != frameBytes)
+        return false;
+    std::uint32_t count = 0;
+    std::memcpy(&count, payload, sizeof(count));
+    const std::size_t tilesX = 1 + (width - 1) / tile;
+    const std::size_t tilesY = 1 + (height - 1) / tile;
+    const std::size_t totalTiles = tilesX * tilesY;
+    if (!count || count > maxRecords || count > totalTiles
+        || payloadBytes != sizeof(count) + count * recordBytes)
+        return false;
+
+    // Reject malformed payloads before touching the destination. Atomic
+    // GPU reservations may arrive in any order, but each tile is unique.
+    std::array<std::uint32_t, maxRecords> indices{};
+    for (std::size_t i = 0; i < count; ++i) {
+        std::memcpy(&indices[i], payload + sizeof(count) + i * recordBytes,
+                    sizeof(indices[i]));
+        if (indices[i] >= totalTiles)
+            return false;
+    }
+    auto sorted = indices;
+    std::sort(sorted.begin(), sorted.begin() + count);
+    if (std::adjacent_find(sorted.begin(), sorted.begin() + count) != sorted.begin() + count)
+        return false;
+
+    std::memcpy(destination, previous, frameBytes);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t x = (indices[i] % tilesX) * tile;
+        const std::size_t y = (indices[i] / tilesX) * tile;
+        const std::size_t columns = std::min(tile, width - x);
+        const std::size_t rows = std::min(tile, height - y);
+        const auto *pixels = payload + sizeof(count) + i * recordBytes + sizeof(std::uint32_t);
+        for (std::size_t row = 0; row < rows; ++row) {
+            std::memcpy(destination + (height - 1 - y - row) * rowBytes + x * 4,
+                        pixels + row * tile * 4, columns * 4);
+        }
+    }
+    return true;
 }
 
 // D3D11 Map/Unmap must stay on Qt's render thread, but the CPU destination
