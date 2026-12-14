@@ -86,6 +86,8 @@ std::atomic<unsigned> g_quickGlPboBuffersDeleted{0};
 std::atomic<unsigned> g_quickGlPboInvalidations{0};
 std::atomic<unsigned> g_quickGlCompactSame{0}, g_quickGlCompactPatched{0}, g_quickGlCompactOverflow{0};
 std::atomic<unsigned> g_quickGlCompactCpuSlotsTrimmed{0};
+std::atomic<unsigned> g_quickGlCpuCompareCalls{0};
+std::atomic<unsigned> g_quickGlCompactCpuCompareSkippedByGpu{0};
 // Test-only deterministic fault injection and proof that a foreign Core
 // thread really posted into the still-active Qt GUI event loop.
 std::atomic<unsigned> g_quickGlStopPostRejectBudget{0};
@@ -473,6 +475,7 @@ private:
         // reason used to hide a geometry-admission defect, a driver map
         // failure and a CPU allocation failure behind the same string.
         const char *mapFailure = nullptr;
+        bool gpuConfirmedDifferent = false;
         bool compactReady = mappable && m_compactEnabled && job.serial != 0
             && bytes <= GlCompactReadback::maxFrameBytes && bytes >= 256u * 1024u
             && job.capacity <= GlCompactReadback::maxFrameBytes;
@@ -516,6 +519,11 @@ private:
                     ++g_quickGlCompactPatched;
                 } else if (outcome == Outcome::Overflow) {
                     ++g_quickGlCompactOverflow;
+                    gpuConfirmedDifferent = true;
+                    ++g_quickGlCompactCpuCompareSkippedByGpu;
+                } else if (outcome == Outcome::ChangedFallback) {
+                    gpuConfirmedDifferent = true;
+                    ++g_quickGlCompactCpuCompareSkippedByGpu;
                 }
                 if (outcome != Outcome::Patched) owned.reset();
                 // Overflow permits another attempt; a failed GL program or
@@ -547,12 +555,15 @@ private:
                 HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
                 if (m_compareCooldown > 0) {
                     --m_compareCooldown;
-                } else if (auto previous = job.previousStorage.lock()) {
-                    if (matchesBottomUpReadback(mapped, bytes, rowBytes,
-                                                readbackHeight, *previous))
-                        reused = std::move(previous);
-                    else
-                        m_compareCooldown = 3;
+                } else if (!gpuConfirmedDifferent) {
+                    if (auto previous = job.previousStorage.lock()) {
+                        ++g_quickGlCpuCompareCalls;
+                        if (matchesBottomUpReadback(mapped, bytes, rowBytes,
+                                                    readbackHeight, *previous))
+                            reused = std::move(previous);
+                        else
+                            m_compareCooldown = 3;
+                    }
                 }
                 if (!reused) {
                     owned = m_readbackBuffers.acquire(bytes);
@@ -2499,6 +2510,7 @@ QuickGlPboResourceCounts quickGlPboResourceCounts()
             g_quickGlPboWorkersCreated.load(), g_quickGlPboWorkersRetired.load(),
             g_quickGlCompactSame.load(), g_quickGlCompactPatched.load(), g_quickGlCompactOverflow.load(),
             g_quickGlCompactCpuSlotsTrimmed.load(),
+            g_quickGlCpuCompareCalls.load(), g_quickGlCompactCpuCompareSkippedByGpu.load(),
             g_glCompactProgramsCreated.load(), g_glCompactProgramsDeleted.load(),
             g_glCompactBuffersCreated.load(), g_glCompactBuffersDeleted.load(),
 #if defined(__linux__)

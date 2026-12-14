@@ -124,6 +124,8 @@ struct QuickGlPboResourceCounts {
     unsigned compactPatched;
     unsigned compactOverflow;
     unsigned compactCpuSlotsTrimmed;
+    unsigned cpuCompareCalls;
+    unsigned compactCpuCompareSkippedByGpu;
     unsigned compactProgramsCreated;
     unsigned compactProgramsDeleted;
     unsigned compactBuffersCreated;

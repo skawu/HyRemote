@@ -255,6 +255,8 @@ jobs:
               assert result["final_pixel_size"] == expected_size, result
               assert result["compact_same"] > 0 and result["compact_patched"] > 0 and result["compact_overflow"] > 0, result
               assert result["compact_cpu_slots_trimmed"] > 0, result
+              assert result["compact_cpu_compare_skipped_by_gpu"] > 0, result
+              assert result["overflow_cpu_compare_verified"] is True, result
               assert result["compact_programs_created"] > 0
               assert result["compact_programs_created"] == result["compact_programs_deleted"], result
               assert result["compact_ssbo_created"] > 0

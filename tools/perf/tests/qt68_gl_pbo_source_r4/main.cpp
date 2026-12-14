@@ -527,6 +527,7 @@ int main(int argc, char **argv)
     int hiddenTerminalFrames = 0;
     std::set<std::uint64_t> seenRequestIds;
     std::optional<hyremote::RemoteFrame> previousFrame;
+    bool overflowCpuCompareVerified = false;
     int currentW = initialW;
     int currentH = initialH;
     bool resized = false;
@@ -631,6 +632,18 @@ int main(int argc, char **argv)
                 }
             }
             previousFrame = frame;
+            if (compactMode && desired == 3) {
+                const auto counts = HyRemote::detail::quickGlPboResourceCounts();
+                overflowCpuCompareVerified = counts.cpuCompareCalls == 0
+                    && counts.compactCpuCompareSkippedByGpu > 0;
+                if (!overflowCpuCompareVerified) {
+                    std::cerr << "R4=FAIL_OVERFLOW_REPEATED_CPU_COMPARE calls="
+                              << counts.cpuCompareCalls << " skipped="
+                              << counts.compactCpuCompareSkippedByGpu << '\n';
+                    app.exit(21);
+                    return;
+                }
+            }
         }
         ++completed;
         QTimer::singleShot(35, &app, dispatchNext);
@@ -685,12 +698,15 @@ int main(int argc, char **argv)
                 const auto compactCounts = HyRemote::detail::quickGlPboResourceCounts();
                 const bool compactHit = compactCounts.compactSame > 0
                     && compactCounts.compactPatched > 0 && compactCounts.compactOverflow > 0
-                    && compactCounts.compactCpuSlotsTrimmed > 0;
+                    && compactCounts.compactCpuSlotsTrimmed > 0
+                    && compactCounts.compactCpuCompareSkippedByGpu > 0;
                 std::cout << "R4_COMPACT=" << (compactMode ? (compactHit ? "PASS" : "FAIL") : "OFF")
                           << " same=" << compactCounts.compactSame
                           << " patch=" << compactCounts.compactPatched
                           << " overflow=" << compactCounts.compactOverflow
-                          << " trimmed_cpu_slots=" << compactCounts.compactCpuSlotsTrimmed << '\n';
+                          << " trimmed_cpu_slots=" << compactCounts.compactCpuSlotsTrimmed
+                          << " cpu_compare_calls=" << compactCounts.cpuCompareCalls
+                          << " cpu_compare_skipped_by_gpu=" << compactCounts.compactCpuCompareSkippedByGpu << '\n';
                 const bool compactResourcesRetired = !compactMode
                     || (compactCounts.buffersCreated == compactCounts.buffersDeleted
                         && compactCounts.workersCreated == compactCounts.workersRetired
@@ -713,6 +729,7 @@ int main(int argc, char **argv)
 #if !defined(HYREMOTE_R4_D3D11)
                     && pboCleanupWhileWindowAlive
                     && (!compactMode || compactHit)
+                    && (!compactMode || overflowCpuCompareVerified)
                     && compactResourcesRetired
 #if defined(__linux__)
                     && idleRetirementVerified && idleReconnectRequested
@@ -768,6 +785,9 @@ int main(int argc, char **argv)
                     << "\"compact_patched\":" << compactCounts.compactPatched << ","
                     << "\"compact_overflow\":" << compactCounts.compactOverflow << ","
                     << "\"compact_cpu_slots_trimmed\":" << compactCounts.compactCpuSlotsTrimmed << ","
+                    << "\"compact_cpu_compare_calls\":" << compactCounts.cpuCompareCalls << ","
+                    << "\"compact_cpu_compare_skipped_by_gpu\":" << compactCounts.compactCpuCompareSkippedByGpu << ","
+                    << "\"overflow_cpu_compare_verified\":" << (overflowCpuCompareVerified ? "true" : "false") << ","
                     << "\"compact_programs_created\":" << compactCounts.compactProgramsCreated << ","
                     << "\"compact_programs_deleted\":" << compactCounts.compactProgramsDeleted << ","
                     << "\"compact_ssbo_created\":" << compactCounts.compactBuffersCreated << ","

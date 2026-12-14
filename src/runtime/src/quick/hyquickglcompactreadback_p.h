@@ -18,7 +18,7 @@ inline std::atomic<unsigned> g_glCompactBuffersDeleted{0};
 // A failed synchronization prohibits reusing either input in another context.
 class GlCompactReadback final {
 public:
-    enum class Outcome { Full, Same, Patched, Overflow, Unsafe };
+    enum class Outcome { Full, Same, Patched, ChangedFallback, Overflow, Unsafe };
     static constexpr std::size_t maxRecords = 512;
     static constexpr std::size_t recordBytes = 257 * sizeof(std::uint32_t);
     static constexpr std::size_t outputBytes = sizeof(std::uint32_t) + maxRecords * recordBytes;
@@ -145,6 +145,7 @@ public:
             return Outcome::Unsafe;
         }
         Outcome result = Outcome::Full;
+        bool changedConfirmed = false;
         if (prepared && dispatchOk) {
             std::uint32_t count = 0;
             auto *mapped = gl->glMapBufferRange(ssbo, 0, sizeof(count), 1);
@@ -153,18 +154,22 @@ public:
                 if (gl->glUnmapBuffer(ssbo) && gl->glGetError() == 0) {
                     if (!count) {
                         result = Outcome::Same;
-                    } else if (count > cap) {
-                        result = Outcome::Overflow;
                     } else {
-                        const std::size_t length = sizeof(count) + count * recordBytes;
+                        changedConfirmed = true;
+                        if (count > cap) {
+                            result = Outcome::Overflow;
+                        } else {
+                            result = Outcome::ChangedFallback;
+                            const std::size_t length = sizeof(count) + count * recordBytes;
                         mapped = gl->glMapBufferRange(ssbo, 0, length, 1);
-                        if (mapped) {
-                            std::uint32_t confirmed = 0;
-                            std::memcpy(&confirmed, mapped, sizeof(confirmed));
-                            const bool applied = confirmed == count
-                                && apply(static_cast<const std::byte *>(mapped), length);
-                            if (gl->glUnmapBuffer(ssbo) && gl->glGetError() == 0 && applied)
-                                result = Outcome::Patched;
+                            if (mapped) {
+                                std::uint32_t confirmed = 0;
+                                std::memcpy(&confirmed, mapped, sizeof(confirmed));
+                                const bool applied = confirmed == count
+                                    && apply(static_cast<const std::byte *>(mapped), length);
+                                if (gl->glUnmapBuffer(ssbo) && gl->glGetError() == 0 && applied)
+                                    result = Outcome::Patched;
+                            }
                         }
                     }
                 }
@@ -173,7 +178,7 @@ public:
         gl->glBindBuffer(ssbo, 0);
         if (!prepared || !dispatchOk || gl->glGetError()) {
             m_failed = true;
-            return Outcome::Full;
+            return changedConfirmed ? Outcome::ChangedFallback : Outcome::Full;
         }
         return result;
     }
