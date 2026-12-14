@@ -60,26 +60,6 @@ def describe(values):
     }
 
 
-def decode_jsonl(text, allow_truncated_final_line=False):
-    """Decode JSONL, optionally ignoring only an unterminated malformed final write.
-
-    The Generic/RFB harness intentionally terminates the host after capturing
-    its final image. A signal can interrupt the last append; earlier malformed
-    records must still fail the audit.
-    """
-    lines = text.splitlines()
-    ignored = 0
-    if text and not text.endswith(("\n", "\r")) and lines:
-        try:
-            json.loads(lines[-1])
-        except json.JSONDecodeError:
-            if not allow_truncated_final_line:
-                raise
-            lines.pop()
-            ignored = 1
-    return [json.loads(line) for line in lines if line.strip()], ignored
-
-
 def analyze(records):
     requests = collections.defaultdict(lambda: collections.defaultdict(list))
     activity = collections.defaultdict(list)
@@ -406,23 +386,6 @@ def self_test():
     assert mixed["intervals"]["capture_request_to_socket_queue"]["n"] == 1
     assert mixed["intervals"]["rfb_encode_to_socket_queue"]["p50_ms"] == 5.0
 
-    # Only a malformed, unterminated final write may be ignored when the
-    # harness has explicitly declared that it terminates the host process.
-    decoded, ignored = decode_jsonl('{"schema":3,"type":"frame_step"}\n{"schema":3,"type":', True)
-    assert len(decoded) == 1 and ignored == 1
-    try:
-        decode_jsonl('{"schema":3,"type":"frame_step"}\n{"schema":3,"type":', False)
-    except json.JSONDecodeError:
-        pass
-    else:
-        raise AssertionError("strict JSONL mode accepted a truncated final record")
-    try:
-        decode_jsonl('{"schema":3,"type":\n{"schema":3,"type":"frame_step"}\n', True)
-    except json.JSONDecodeError:
-        pass
-    else:
-        raise AssertionError("a malformed non-final JSONL record was ignored")
-
     # Reversed JSONL order cannot alter the unique viewer pairing.
     reversed_order = analyze([
         point("rfb_socket_queued", 8_000_000, request=6, viewer=2, update=9),
@@ -478,20 +441,15 @@ def main():
     parser.add_argument("--input", type=Path, help="HYREMOTE_FRAME_TRACE_FILE JSONL")
     parser.add_argument("--output", type=Path, help="optional summary JSON")
     parser.add_argument("--self-test", action="store_true")
-    parser.add_argument("--allow-truncated-final-line", action="store_true",
-                        help="ignore only one malformed final JSONL write without a line terminator")
     args = parser.parse_args()
     if args.self_test:
         self_test()
         return
     if not args.input:
         parser.error("--input is required unless --self-test")
-    decoded, truncated_final_line_ignored = decode_jsonl(
-        args.input.read_text(encoding="utf-8"),
-        allow_truncated_final_line=args.allow_truncated_final_line,
-    )
-    result = analyze(decoded)
-    result["truncated_final_line_ignored"] = truncated_final_line_ignored
+    with args.input.open("r", encoding="utf-8") as stream:
+        records = (json.loads(line) for line in stream if line.strip())
+        result = analyze(records)
     output = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
