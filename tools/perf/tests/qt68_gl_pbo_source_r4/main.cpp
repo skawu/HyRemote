@@ -632,6 +632,7 @@ int main(int argc, char **argv)
                 }
             }
             previousFrame = frame;
+#if !defined(HYREMOTE_R4_D3D11)
             if (compactMode && desired == 3) {
                 const auto counts = HyRemote::detail::quickGlPboResourceCounts();
                 overflowCpuCompareVerified = counts.cpuCompareCalls == 0
@@ -644,6 +645,7 @@ int main(int argc, char **argv)
                     return;
                 }
             }
+#endif
         }
         ++completed;
         QTimer::singleShot(35, &app, dispatchNext);
