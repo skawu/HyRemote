@@ -58,9 +58,9 @@ def repair_terminated_trace_tail():
     if not trace_path.is_file():
         return
     data = trace_path.read_bytes()
-    if not data or data.endswith(b"\\n"):
+    if not data or data.endswith(b"\n"):
         return
-    last_newline = data.rfind(b"\\n")
+    last_newline = data.rfind(b"\n")
     tail = data[last_newline + 1:]
     try:
         json.loads(tail.decode("utf-8"))
@@ -71,7 +71,7 @@ def repair_terminated_trace_tail():
         print(f"R4_FRAME_TRACE_TRUNCATED_FINAL_BYTES={len(tail)}")
     else:
         with trace_path.open("ab") as stream:
-            stream.write(b"\\n")
+            stream.write(b"\n")
         print("R4_FRAME_TRACE_FINAL_LINE_TERMINATED=1")
 
 
