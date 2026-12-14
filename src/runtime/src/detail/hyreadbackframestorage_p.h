@@ -6,6 +6,7 @@
 // No Qt, OS, driver or GPU API types enter this contract.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -25,6 +26,8 @@ namespace HyRemote::detail {
 
 #if defined(__linux__)
 inline constexpr std::size_t kMappedFrameMinimumBytes = 1024u * 1024u;
+inline std::atomic<std::size_t> g_glReadbackMappedBytesAllocated{0};
+inline std::atomic<std::size_t> g_glReadbackMappedBytesFreed{0};
 #endif
 
 // Keep large Linux GL readback pixels out of the host's ordinary heap.
@@ -54,8 +57,10 @@ inline std::shared_ptr<std::byte> allocateGlReadbackPixels(std::size_t bytes) no
                 ::munmap(address, mappedBytes);
                 return {};
             }
+            g_glReadbackMappedBytesAllocated.fetch_add(mappedBytes, std::memory_order_relaxed);
             auto release = [mappedBytes](std::byte *data) noexcept {
-                ::munmap(data, mappedBytes);
+                if (::munmap(data, mappedBytes) == 0)
+                    g_glReadbackMappedBytesFreed.fetch_add(mappedBytes, std::memory_order_relaxed);
             };
             std::unique_ptr<std::byte, decltype(release)> mapping(
                 static_cast<std::byte *>(address), release);

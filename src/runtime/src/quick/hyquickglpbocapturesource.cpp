@@ -2498,7 +2498,15 @@ QuickGlPboResourceCounts quickGlPboResourceCounts()
     return {g_quickGlPboBuffersCreated.load(), g_quickGlPboBuffersDeleted.load(),
             g_quickGlPboWorkersCreated.load(), g_quickGlPboWorkersRetired.load(),
             g_quickGlCompactSame.load(), g_quickGlCompactPatched.load(), g_quickGlCompactOverflow.load(),
-            g_quickGlCompactCpuSlotsTrimmed.load()};
+            g_quickGlCompactCpuSlotsTrimmed.load(),
+            g_glCompactProgramsCreated.load(), g_glCompactProgramsDeleted.load(),
+            g_glCompactBuffersCreated.load(), g_glCompactBuffersDeleted.load(),
+#if defined(__linux__)
+            g_glReadbackMappedBytesAllocated.load(), g_glReadbackMappedBytesFreed.load()
+#else
+            0, 0
+#endif
+            };
 }
 
 void quickGlPboRejectNextStopPostForTest(unsigned count) noexcept

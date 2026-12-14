@@ -675,6 +675,10 @@ int main(int argc, char **argv)
 
     finishCase = [&] {
         fullyStopped = true;
+        // The fixture has completed every callback. Drop its last retained
+        // immutable frame before checking that the worker released every
+        // large mmap-backed CPU frame during stop.
+        previousFrame.reset();
         source->stop();
         QTimer::singleShot(250, &app, [&] {
 #if !defined(HYREMOTE_R4_D3D11)
@@ -687,6 +691,20 @@ int main(int argc, char **argv)
                           << " patch=" << compactCounts.compactPatched
                           << " overflow=" << compactCounts.compactOverflow
                           << " trimmed_cpu_slots=" << compactCounts.compactCpuSlotsTrimmed << '\n';
+                const bool compactResourcesRetired = !compactMode
+                    || (compactCounts.buffersCreated == compactCounts.buffersDeleted
+                        && compactCounts.workersCreated == compactCounts.workersRetired
+                        && compactCounts.compactProgramsCreated == compactCounts.compactProgramsDeleted
+                        && compactCounts.compactBuffersCreated == compactCounts.compactBuffersDeleted
+                        && compactCounts.mappedCpuBytesAllocated == compactCounts.mappedCpuBytesFreed);
+                std::cout << "R4_COMPACT_RESOURCES="
+                          << (compactMode ? (compactResourcesRetired ? "PASS" : "FAIL") : "OFF")
+                          << " pbo=" << compactCounts.buffersCreated << '/' << compactCounts.buffersDeleted
+                          << " workers=" << compactCounts.workersCreated << '/' << compactCounts.workersRetired
+                          << " programs=" << compactCounts.compactProgramsCreated << '/' << compactCounts.compactProgramsDeleted
+                          << " ssbo=" << compactCounts.compactBuffersCreated << '/' << compactCounts.compactBuffersDeleted
+                          << " mapped_cpu_bytes=" << compactCounts.mappedCpuBytesAllocated << '/'
+                          << compactCounts.mappedCpuBytesFreed << '\n';
 #endif
                 const bool valid = errors == 0 && staleCallbacks == 0
                     && completed == kPhases && restarts == 2
@@ -695,6 +713,7 @@ int main(int argc, char **argv)
 #if !defined(HYREMOTE_R4_D3D11)
                     && pboCleanupWhileWindowAlive
                     && (!compactMode || compactHit)
+                    && compactResourcesRetired
 #if defined(__linux__)
                     && idleRetirementVerified && idleReconnectRequested
 #endif
@@ -749,6 +768,12 @@ int main(int argc, char **argv)
                     << "\"compact_patched\":" << compactCounts.compactPatched << ","
                     << "\"compact_overflow\":" << compactCounts.compactOverflow << ","
                     << "\"compact_cpu_slots_trimmed\":" << compactCounts.compactCpuSlotsTrimmed << ","
+                    << "\"compact_programs_created\":" << compactCounts.compactProgramsCreated << ","
+                    << "\"compact_programs_deleted\":" << compactCounts.compactProgramsDeleted << ","
+                    << "\"compact_ssbo_created\":" << compactCounts.compactBuffersCreated << ","
+                    << "\"compact_ssbo_deleted\":" << compactCounts.compactBuffersDeleted << ","
+                    << "\"mapped_cpu_bytes_allocated\":" << compactCounts.mappedCpuBytesAllocated << ","
+                    << "\"mapped_cpu_bytes_freed\":" << compactCounts.mappedCpuBytesFreed << ","
 #endif
                     << "\"errors\":" << errors << ","
                     << "\"qualified_for_product\":false"
@@ -778,7 +803,9 @@ int main(int argc, char **argv)
                 const auto afterRender = HyRemote::detail::quickGlPboResourceCounts();
                 if (afterRender.workersCreated != idleRetiredWorkers
                     || afterRender.workersRetired != idleRetiredWorkers
-                    || afterRender.buffersCreated != afterRender.buffersDeleted) {
+                    || afterRender.buffersCreated != afterRender.buffersDeleted
+                    || afterRender.compactProgramsCreated != afterRender.compactProgramsDeleted
+                    || afterRender.compactBuffersCreated != afterRender.compactBuffersDeleted) {
                     std::cerr << "R4=FAIL_IDLE_RECREATED_WITHOUT_REQUEST\n";
                     app.exit(25);
                     return;

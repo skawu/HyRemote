@@ -255,6 +255,12 @@ jobs:
               assert result["final_pixel_size"] == expected_size, result
               assert result["compact_same"] > 0 and result["compact_patched"] > 0 and result["compact_overflow"] > 0, result
               assert result["compact_cpu_slots_trimmed"] > 0, result
+              assert result["compact_programs_created"] > 0
+              assert result["compact_programs_created"] == result["compact_programs_deleted"], result
+              assert result["compact_ssbo_created"] > 0
+              assert result["compact_ssbo_created"] == result["compact_ssbo_deleted"], result
+              assert result["mapped_cpu_bytes_allocated"] > 0
+              assert result["mapped_cpu_bytes_allocated"] == result["mapped_cpu_bytes_freed"], result
               for scenario, verdict in (("window-destroy", "R4_LIFECYCLE=PASS_WINDOW_DESTROY"),
                                         ("quit-active", "R4_LIFECYCLE=PASS_QUIT_ACTIVE"),
                                         ("quit-concurrent", "R4_LIFECYCLE=PASS_QUIT_CONCURRENT"),

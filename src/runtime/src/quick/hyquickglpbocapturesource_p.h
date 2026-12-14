@@ -124,6 +124,12 @@ struct QuickGlPboResourceCounts {
     unsigned compactPatched;
     unsigned compactOverflow;
     unsigned compactCpuSlotsTrimmed;
+    unsigned compactProgramsCreated;
+    unsigned compactProgramsDeleted;
+    unsigned compactBuffersCreated;
+    unsigned compactBuffersDeleted;
+    std::size_t mappedCpuBytesAllocated;
+    std::size_t mappedCpuBytesFreed;
 };
 HYREMOTE_QUICK_GL_TEST_EXPORT QuickGlPboResourceCounts quickGlPboResourceCounts();
 

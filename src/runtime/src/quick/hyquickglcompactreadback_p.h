@@ -1,11 +1,17 @@
 #ifndef HYQUICKGLCOMPACTREADBACK_P_H
 #define HYQUICKGLCOMPACTREADBACK_P_H
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 
 namespace HyRemote::detail {
+
+inline std::atomic<unsigned> g_glCompactProgramsCreated{0};
+inline std::atomic<unsigned> g_glCompactProgramsDeleted{0};
+inline std::atomic<unsigned> g_glCompactBuffersCreated{0};
+inline std::atomic<unsigned> g_glCompactBuffersDeleted{0};
 
 // Only called on the private retirement context, after the capture fence.
 // The caller owns both distinct PBOs and their reference-frame identity.
@@ -52,6 +58,7 @@ public:
         if (ok) {
             m_program = gl->glCreateProgram();
             if (m_program) {
+                g_glCompactProgramsCreated.fetch_add(1, std::memory_order_relaxed);
                 gl->glAttachShader(m_program, shaderName);
                 gl->glLinkProgram(m_program);
                 gl->glGetProgramiv(m_program, 0x8B82, &ok);
@@ -66,6 +73,8 @@ public:
             m_tilesX = gl->glGetUniformLocation(m_program, "tilesX");
             m_cap = gl->glGetUniformLocation(m_program, "cap");
             gl->glGenBuffers(1, &m_output);
+            if (m_output)
+                g_glCompactBuffersCreated.fetch_add(1, std::memory_order_relaxed);
             gl->glBindBuffer(ssbo, m_output);
             gl->glBufferData(ssbo, outputBytes, nullptr, 0x88E9); // DYNAMIC_COPY
             gl->glBindBuffer(ssbo, 0);
@@ -172,8 +181,14 @@ public:
     template<class Gl>
     void reset(Gl *gl)
     {
-        if (m_output) gl->glDeleteBuffers(1, &m_output);
-        if (m_program) gl->glDeleteProgram(m_program);
+        if (m_output) {
+            gl->glDeleteBuffers(1, &m_output);
+            g_glCompactBuffersDeleted.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (m_program) {
+            gl->glDeleteProgram(m_program);
+            g_glCompactProgramsDeleted.fetch_add(1, std::memory_order_relaxed);
+        }
         m_output = m_program = 0;
     }
 
