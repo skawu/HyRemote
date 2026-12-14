@@ -248,6 +248,13 @@ jobs:
           for loop in ("basic", "threaded"):
               compact = Path(f"tmp/r4-source/{loop}-compact.jsonl").read_text()
               assert "R4_COMPACT=PASS" in compact and "R4_VERDICT=PASS_SCOPED_CAPTURE_SOURCE" in compact, compact
+              rows = [x.partition("=")[2] for x in compact.splitlines() if x.startswith("R4_RESULT_JSON=")]
+              assert len(rows) == 1, rows
+              result = json.loads(rows[0])
+              expected_size = [800, 450] if loop == "threaded" else [1920, 1080]
+              assert result["final_pixel_size"] == expected_size, result
+              assert result["compact_same"] > 0 and result["compact_patched"] > 0 and result["compact_overflow"] > 0, result
+              assert result["compact_cpu_slots_trimmed"] > 0, result
               for scenario, verdict in (("window-destroy", "R4_LIFECYCLE=PASS_WINDOW_DESTROY"),
                                         ("quit-active", "R4_LIFECYCLE=PASS_QUIT_ACTIVE"),
                                         ("quit-concurrent", "R4_LIFECYCLE=PASS_QUIT_CONCURRENT"),

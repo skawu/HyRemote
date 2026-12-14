@@ -123,6 +123,7 @@ struct QuickGlPboResourceCounts {
     unsigned compactSame;
     unsigned compactPatched;
     unsigned compactOverflow;
+    unsigned compactCpuSlotsTrimmed;
 };
 HYREMOTE_QUICK_GL_TEST_EXPORT QuickGlPboResourceCounts quickGlPboResourceCounts();
 

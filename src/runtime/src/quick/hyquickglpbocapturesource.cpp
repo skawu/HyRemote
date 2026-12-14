@@ -85,6 +85,7 @@ std::atomic<unsigned> g_quickGlPboWorkersRetired{0};
 std::atomic<unsigned> g_quickGlPboBuffersDeleted{0};
 std::atomic<unsigned> g_quickGlPboInvalidations{0};
 std::atomic<unsigned> g_quickGlCompactSame{0}, g_quickGlCompactPatched{0}, g_quickGlCompactOverflow{0};
+std::atomic<unsigned> g_quickGlCompactCpuSlotsTrimmed{0};
 // Test-only deterministic fault injection and proof that a foreign Core
 // thread really posted into the still-active Qt GUI event loop.
 std::atomic<unsigned> g_quickGlStopPostRejectBudget{0};
@@ -509,6 +510,8 @@ private:
                 if (outcome == Outcome::Same) {
                     reused = std::move(previous);
                     ++g_quickGlCompactSame;
+                    g_quickGlCompactCpuSlotsTrimmed.fetch_add(
+                        m_readbackBuffers.trimUnused(), std::memory_order_relaxed);
                 } else if (outcome == Outcome::Patched) {
                     ++g_quickGlCompactPatched;
                 } else if (outcome == Outcome::Overflow) {
@@ -2494,7 +2497,8 @@ QuickGlPboResourceCounts quickGlPboResourceCounts()
 {
     return {g_quickGlPboBuffersCreated.load(), g_quickGlPboBuffersDeleted.load(),
             g_quickGlPboWorkersCreated.load(), g_quickGlPboWorkersRetired.load(),
-            g_quickGlCompactSame.load(), g_quickGlCompactPatched.load(), g_quickGlCompactOverflow.load()};
+            g_quickGlCompactSame.load(), g_quickGlCompactPatched.load(), g_quickGlCompactOverflow.load(),
+            g_quickGlCompactCpuSlotsTrimmed.load()};
 }
 
 void quickGlPboRejectNextStopPostForTest(unsigned count) noexcept

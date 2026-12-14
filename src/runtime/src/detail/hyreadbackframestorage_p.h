@@ -100,15 +100,20 @@ public:
         return allocateGlReadbackPixels(bytes);
     }
 
-    void trimUnused() noexcept
+    unsigned trimUnused() noexcept
     {
+        unsigned released = 0;
 #if defined(__linux__)
         // Static capture has already proven equality with a published frame.
         // Do not retain the additional dynamic working set when it is unused.
-        for (auto &slot : m_slots)
-            if (slot && slot.use_count() == 1)
+        for (auto &slot : m_slots) {
+            if (slot && slot.use_count() == 1) {
                 slot.reset();
+                ++released;
+            }
+        }
 #endif
+        return released;
     }
 
     void reset() noexcept

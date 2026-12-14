@@ -37,6 +37,7 @@
 
 namespace {
 constexpr int kW = 640, kH = 360, kPhases = 12;
+constexpr int kCompactW = 1920, kCompactH = 1080;
 constexpr int kResizedW = 800, kResizedH = 450;
 
 QColor colorFor(int phase)
@@ -50,11 +51,24 @@ QColor colorFor(int phase)
 
 QColor sceneColor(int phase, int quadrant, bool compact)
 {
-    return colorFor((compact ? phase / 3 : phase) + quadrant);
+    if (!compact)
+        return colorFor(phase + quadrant);
+    // The first four frames deliberately produce: full, one-tile patch,
+    // full-screen overflow, then an unchanged frame. The final Same frame
+    // must trim the now-unowned large CPU slot.
+    if (phase < 2)
+        return colorFor(quadrant);
+    if (phase < 6)
+        return colorFor(1 + quadrant);
+    return colorFor(phase / 3 + quadrant);
 }
 
 QColor patchColor(int phase)
 {
+    if (phase == 0) return colorFor(0);
+    if (phase == 1) return colorFor(1);
+    if (phase <= 4) return colorFor(2);
+    if (phase == 5) return colorFor(0);
     return colorFor(phase / 3 + (phase % 3 == 2 ? 1 : 0));
 }
 
@@ -482,10 +496,13 @@ int main(int argc, char **argv)
 #else
     const bool compactMode = false;
 #endif
-    window.resize(kW, kH);
+    const int initialW = compactMode ? kCompactW : kW;
+    const int initialH = compactMode ? kCompactH : kH;
+    window.resize(initialW, initialH);
     window.setColor(Qt::black);
     RealScene scene(window.contentItem());
     scene.setCompact(compactMode);
+    scene.setSceneSize(initialW, initialH);
     scene.setPhase(0);
 
 #if defined(HYREMOTE_R4_D3D11)
@@ -510,8 +527,8 @@ int main(int argc, char **argv)
     int hiddenTerminalFrames = 0;
     std::set<std::uint64_t> seenRequestIds;
     std::optional<hyremote::RemoteFrame> previousFrame;
-    int currentW = kW;
-    int currentH = kH;
+    int currentW = initialW;
+    int currentH = initialH;
     bool resized = false;
 #if !defined(HYREMOTE_R4_D3D11)
     bool pboCleanupWhileWindowAlive = false;
@@ -604,9 +621,9 @@ int main(int argc, char **argv)
             if (previousFrame) {
                 const auto &size = previousFrame->geometry.size;
                 if (!validateFrame(*previousFrame, desired - 1, int(size.width), int(size.height), true)
-                    || ((desired == 1 || desired == 7 || desired == 10)
+                    || ((desired == 3 || desired == 7 || desired == 10)
                         && frame.storage != previousFrame->storage)
-                    || ((desired == 2 || desired == 8 || desired == 11)
+                    || ((desired == 1 || desired == 2 || desired == 8 || desired == 11)
                         && frame.storage == previousFrame->storage)) {
                     std::cerr << "R4=FAIL_COMPACT_PREVIOUS_FRAME_OR_IDENTITY\n";
                     app.exit(21);
@@ -663,11 +680,13 @@ int main(int argc, char **argv)
 #if !defined(HYREMOTE_R4_D3D11)
                 const auto compactCounts = HyRemote::detail::quickGlPboResourceCounts();
                 const bool compactHit = compactCounts.compactSame > 0
-                    && compactCounts.compactPatched > 0 && compactCounts.compactOverflow > 0;
+                    && compactCounts.compactPatched > 0 && compactCounts.compactOverflow > 0
+                    && compactCounts.compactCpuSlotsTrimmed > 0;
                 std::cout << "R4_COMPACT=" << (compactMode ? (compactHit ? "PASS" : "FAIL") : "OFF")
                           << " same=" << compactCounts.compactSame
                           << " patch=" << compactCounts.compactPatched
-                          << " overflow=" << compactCounts.compactOverflow << '\n';
+                          << " overflow=" << compactCounts.compactOverflow
+                          << " trimmed_cpu_slots=" << compactCounts.compactCpuSlotsTrimmed << '\n';
 #endif
                 const bool valid = errors == 0 && staleCallbacks == 0
                     && completed == kPhases && restarts == 2
@@ -724,6 +743,12 @@ int main(int argc, char **argv)
                     << "\","
                     << "\"graph_initializations\":" << graphInitializations.load() << ","
                     << "\"graph_invalidations\":" << graphInvalidations.load() << ","
+#endif
+#if !defined(HYREMOTE_R4_D3D11)
+                    << "\"compact_same\":" << compactCounts.compactSame << ","
+                    << "\"compact_patched\":" << compactCounts.compactPatched << ","
+                    << "\"compact_overflow\":" << compactCounts.compactOverflow << ","
+                    << "\"compact_cpu_slots_trimmed\":" << compactCounts.compactCpuSlotsTrimmed << ","
 #endif
                     << "\"errors\":" << errors << ","
                     << "\"qualified_for_product\":false"
