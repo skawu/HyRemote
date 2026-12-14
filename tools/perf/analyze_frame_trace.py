@@ -408,16 +408,16 @@ def self_test():
 
     # Only a malformed, unterminated final write may be ignored when the
     # harness has explicitly declared that it terminates the host process.
-    decoded, ignored = decode_jsonl('{"schema":3,"type":"frame_step"}\\n{"schema":3,"type":', True)
+    decoded, ignored = decode_jsonl('{"schema":3,"type":"frame_step"}\n{"schema":3,"type":', True)
     assert len(decoded) == 1 and ignored == 1
     try:
-        decode_jsonl('{"schema":3,"type":"frame_step"}\\n{"schema":3,"type":', False)
+        decode_jsonl('{"schema":3,"type":"frame_step"}\n{"schema":3,"type":', False)
     except json.JSONDecodeError:
         pass
     else:
         raise AssertionError("strict JSONL mode accepted a truncated final record")
     try:
-        decode_jsonl('{"schema":3,"type":\\n{"schema":3,"type":"frame_step"}\\n', True)
+        decode_jsonl('{"schema":3,"type":\n{"schema":3,"type":"frame_step"}\n', True)
     except json.JSONDecodeError:
         pass
     else:
