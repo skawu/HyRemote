@@ -151,32 +151,38 @@ public:
             auto *mapped = gl->glMapBufferRange(ssbo, 0, sizeof(count), 1);
             if (mapped) {
                 std::memcpy(&count, mapped, sizeof(count));
-                if (gl->glUnmapBuffer(ssbo) && gl->glGetError() == 0) {
-                    if (!count) {
-                        result = Outcome::Same;
+                const bool countUnmapped = gl->glUnmapBuffer(ssbo) != 0;
+                const bool countMapError = gl->glGetError() != 0;
+                if (!countUnmapped || countMapError) {
+                    m_failed = true;
+                } else if (!count) {
+                    result = Outcome::Same;
+                } else {
+                    changedConfirmed = true;
+                    if (count > cap) {
+                        result = Outcome::Overflow;
                     } else {
-                        changedConfirmed = true;
-                        if (count > cap) {
-                            result = Outcome::Overflow;
-                        } else {
-                            result = Outcome::ChangedFallback;
-                            const std::size_t length = sizeof(count) + count * recordBytes;
+                        result = Outcome::ChangedFallback;
+                        const std::size_t length = sizeof(count) + count * recordBytes;
                         mapped = gl->glMapBufferRange(ssbo, 0, length, 1);
-                            if (mapped) {
-                                std::uint32_t confirmed = 0;
-                                std::memcpy(&confirmed, mapped, sizeof(confirmed));
-                                const bool applied = confirmed == count
-                                    && apply(static_cast<const std::byte *>(mapped), length);
-                                if (gl->glUnmapBuffer(ssbo) && gl->glGetError() == 0 && applied)
-                                    result = Outcome::Patched;
-                            }
+                        if (mapped) {
+                            std::uint32_t confirmed = 0;
+                            std::memcpy(&confirmed, mapped, sizeof(confirmed));
+                            const bool applied = confirmed == count
+                                && apply(static_cast<const std::byte *>(mapped), length);
+                            const bool payloadUnmapped = gl->glUnmapBuffer(ssbo) != 0;
+                            const bool payloadMapError = gl->glGetError() != 0;
+                            if (!payloadUnmapped || payloadMapError)
+                                m_failed = true;
+                            else if (applied)
+                                result = Outcome::Patched;
                         }
                     }
                 }
             }
         }
         gl->glBindBuffer(ssbo, 0);
-        if (!prepared || !dispatchOk || gl->glGetError()) {
+        if (!prepared || !dispatchOk || gl->glGetError() || m_failed) {
             m_failed = true;
             return changedConfirmed ? Outcome::ChangedFallback : Outcome::Full;
         }
