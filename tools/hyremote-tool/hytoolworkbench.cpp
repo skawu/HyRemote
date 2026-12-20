@@ -16,6 +16,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QStandardPaths>
+#include <QStringList>
 
 #include <array>
 #include <cstdio>
@@ -323,6 +324,177 @@ QVariantMap HyToolWorkbench::routeStatuses() const
     return statuses;
 }
 
+// Only explicit declarations and observations from the selected Kit enter
+// this decision. In particular, the Tool's own Qt and compiler are irrelevant.
+void HyToolWorkbench::setApplicationConditions(const QVariantMap &conditions)
+{
+    QVariantMap next;
+    const auto field = [&](const char *key, const QStringList &allowed) {
+        const auto name = QString::fromLatin1(key);
+        const auto value = conditions.value(name).toString();
+        next.insert(name, allowed.contains(value) ? value : QStringLiteral("unknown"));
+    };
+    field("platform", {QStringLiteral("windows-x64"), QStringLiteral("other")});
+    field("application", {QStringLiteral("widgets"), QStringLiteral("quick")});
+    field("compiler", {QStringLiteral("msvc2019"), QStringLiteral("msvc2022"), QStringLiteral("other")});
+    field("build", {QStringLiteral("qmake"), QStringLiteral("cmake")});
+    field("source", {QStringLiteral("editable"), QStringLiteral("unchanged")});
+    field("quickStyle", {QStringLiteral("cpp"), QStringLiteral("qml")});
+    field("platformEntry", {QStringLiteral("required"), QStringLiteral("not-required")});
+    field("acquisition", {QStringLiteral("installed"), QStringLiteral("build-sdk"), QStringLiteral("source")});
+    if (next == m_applicationConditions)
+        return;
+    m_applicationConditions = next;
+    m_selectedIntegrationRoute.clear();
+    // A report is evidence for the previous task, not an implicit inspection
+    // of the new conditions or acquisition method.
+    m_report = HySdkInspector::Report{};
+    emit inspectionChanged();
+    emit connectionChanged();
+}
+
+QVariantMap HyToolWorkbench::integrationDecision() const
+{
+    const bool chinese = m_language == ToolLanguage::Chinese;
+    const auto condition = [this](const char *key) {
+        return m_applicationConditions.value(QString::fromLatin1(key), QStringLiteral("unknown")).toString();
+    };
+    const auto check = [this](const QString &id) {
+        for (const auto &item : m_report.checks)
+            if (item.id == id)
+                return item.result;
+        return HySdkInspector::Result::NotRun;
+    };
+    using Result = HySdkInspector::Result;
+    QStringList candidates, recommended;
+    QString reason;
+    QString state = QStringLiteral("NEEDS_CONDITIONS");
+    const auto build = condition("build");
+    const auto app = condition("application");
+    const auto source = condition("source");
+    const auto acquisition = condition("acquisition");
+    const auto version = m_report.kitVersion;
+    const auto arch = m_report.kitArch.toLower().remove(QLatin1Char('_')).remove(QLatin1Char('-'));
+    const bool qt5 = version == QStringLiteral("5.15.2");
+    const bool qt6 = version == QStringLiteral("6.8.3");
+    if (condition("platform") == QStringLiteral("other")
+        || condition("compiler") == QStringLiteral("other")) {
+        state = QStringLiteral("REFERENCE_ONLY");
+        reason = localized(chinese, "This target is outside the verified reference combinations.",
+                           "此目标不属于现有已验证参考组合。");
+    } else if (condition("platform") != QStringLiteral("windows-x64")
+        || app == QStringLiteral("unknown") || build == QStringLiteral("unknown")
+        || source == QStringLiteral("unknown") || condition("compiler") == QStringLiteral("unknown")) {
+        reason = localized(chinese, "Confirm the target platform, application, compiler, build system and source access.",
+                           "请确认目标平台、应用类型、编译器、构建方式及业务源码修改条件。");
+    } else if (check(QStringLiteral("kit")) != Result::PassObserved) {
+        reason = localized(chinese, "Select the actual Qt Kit and inspect its metadata before choosing a route.",
+                           "请先选择应用实际使用的 Qt Kit 并核对其元数据。");
+    } else if (!qt5 && !qt6) {
+        state = QStringLiteral("REFERENCE_ONLY");
+        reason = localized(chinese, "This Qt version has no verified reference route in this workbench.",
+                           "当前工作台没有此 Qt 版本的已验证参考路线。");
+    } else if ((arch != QStringLiteral("x8664") && arch != QStringLiteral("amd64") && arch != QStringLiteral("x64"))
+        || (qt5 && (build != QStringLiteral("qmake") || condition("compiler") != QStringLiteral("msvc2019")))
+        || (qt6 && (build != QStringLiteral("cmake") || condition("compiler") != QStringLiteral("msvc2022")))) {
+        state = QStringLiteral("CONFLICT");
+        reason = localized(chinese, "The declared build system, compiler or architecture does not match the reference Kit.",
+                           "声明的构建方式、编译器或架构与参考 Kit 不一致。");
+    } else if (qt5 && (app != QStringLiteral("widgets") || source != QStringLiteral("editable")
+                     || acquisition == QStringLiteral("source"))) {
+        state = QStringLiteral("REFERENCE_ONLY");
+        reason = localized(chinese, "Qt 5.15.2 uses the installed qmake C++ Widgets route; the other routes are not qualified.",
+                           "Qt 5.15.2 采用 qmake 安装 SDK 的 C++ Widgets 路线，其余路线未取得资格。");
+    } else {
+        state = QStringLiteral("ROUTES_AVAILABLE");
+        if (qt5) {
+            candidates << QStringLiteral("cpp");
+            recommended = candidates;
+        } else if (source == QStringLiteral("editable")) {
+            candidates << QStringLiteral("cpp") << QStringLiteral("generic");
+            if (app == QStringLiteral("quick")) {
+                candidates << QStringLiteral("qml");
+                const auto style = condition("quickStyle");
+                if (style != QStringLiteral("qml")) recommended << QStringLiteral("cpp");
+                if (style != QStringLiteral("cpp")) recommended << QStringLiteral("qml");
+            } else {
+                recommended << QStringLiteral("cpp");
+            }
+        } else {
+            candidates << QStringLiteral("generic");
+            if (condition("platformEntry") == QStringLiteral("required")) {
+                candidates << QStringLiteral("qpa");
+                recommended << QStringLiteral("qpa");
+            } else {
+                recommended << QStringLiteral("generic");
+            }
+        }
+        reason = localized(chinese, "These routes fit the declared application and observed Kit metadata; build and ABI are not verified.",
+                           "这些路线符合声明的应用条件与已观察的 Kit 元数据；尚未验证实际构建及 ABI。");
+    }
+
+    const auto selected = candidates.contains(m_selectedIntegrationRoute)
+        ? m_selectedIntegrationRoute : QString{};
+    QString preparation = QStringLiteral("NOT_SELECTED");
+    QString preparationReason;
+    if (!selected.isEmpty()) {
+        if (acquisition == QStringLiteral("unknown")) {
+            preparation = QStringLiteral("NEEDS_ACQUISITION");
+        } else if (acquisition != QStringLiteral("installed")) {
+            preparation = QStringLiteral("GUIDANCE_ONLY");
+            preparationReason = localized(chinese, "Prepare the SDK and complete a real consumer build; no install check is claimed.",
+                                           "请准备 SDK 并完成真实应用构建；当前不声明安装核对通过。");
+        } else {
+            const bool qmakeLayout = check(QStringLiteral("cmake-package")) == Result::NotApplicable;
+            const QStringList required = qt5
+                ? QStringList{QStringLiteral("kit-binaries"), selected}
+                : QStringList{QStringLiteral("kit-binaries"), QStringLiteral("manifest"),
+                              QStringLiteral("version-match"), QStringLiteral("arch-match"),
+                              QStringLiteral("cmake-package"), selected};
+            auto requiredChecks = required;
+            if (selected == QStringLiteral("qpa")) requiredChecks << QStringLiteral("qpa-exact");
+            bool missing = false, unknown = false;
+            for (const auto &id : requiredChecks) {
+                const auto result = check(id);
+                missing |= result == Result::FailObserved || result == Result::NotApplicable;
+                unknown |= result == Result::UnknownSource || result == Result::NotRun;
+            }
+            if (m_sdkRoot.isEmpty() || m_report.checks.isEmpty()) {
+                preparation = QStringLiteral("NOT_INSPECTED");
+            } else if ((qt5 && !qmakeLayout) || (qt6 && qmakeLayout)
+                       || check(QStringLiteral("version-match")) == Result::FailObserved
+                       || check(QStringLiteral("arch-match")) == Result::FailObserved) {
+                preparation = QStringLiteral("CONFLICT");
+            } else if (missing) {
+                preparation = QStringLiteral("STATIC_MISSING");
+            } else if (unknown) {
+                preparation = QStringLiteral("UNKNOWN_SOURCE");
+            } else {
+                preparation = QStringLiteral("FILES_OBSERVED");
+                preparationReason = qt5
+                    ? localized(chinese, "Required qmake files are present. SDK build identity and ABI remain unknown.",
+                                "已观察到必要 qmake 文件；SDK 构建来源及 ABI 仍未知。")
+                    : localized(chinese, "Required files for the selected route are present. Build, deployment and runtime are not verified.",
+                                "已观察到所选路线必要文件；尚未验证实际构建、部署及运行。");
+            }
+        }
+    }
+    return {{QStringLiteral("state"), state}, {QStringLiteral("reason"), reason},
+            {QStringLiteral("candidates"), candidates}, {QStringLiteral("recommended"), recommended},
+            {QStringLiteral("selected"), selected}, {QStringLiteral("preparation"), preparation},
+            {QStringLiteral("preparationReason"), preparationReason}};
+}
+
+void HyToolWorkbench::selectIntegrationRoute(const QString &route)
+{
+    const auto candidates = integrationDecision().value(QStringLiteral("candidates")).toStringList();
+    const auto selected = candidates.contains(route) ? route : QString{};
+    if (selected == m_selectedIntegrationRoute)
+        return;
+    m_selectedIntegrationRoute = selected;
+    emit inspectionChanged();
+}
+
 QString HyToolWorkbench::sdkSummary() const
 {
     return QString::fromUtf8(QJsonDocument(m_report.summaryObject()).toJson(QJsonDocument::Compact));
@@ -365,8 +537,10 @@ void HyToolWorkbench::setSdkRoot(const QString &root)
     if (m_sdkRoot == root)
         return;
     m_sdkRoot = root;
+    m_selectedIntegrationRoute.clear();
     m_report = HySdkInspector::Report{};
     emit inspectionChanged();
+    emit connectionChanged();
 }
 
 void HyToolWorkbench::setKitRoot(const QString &root)
@@ -374,8 +548,10 @@ void HyToolWorkbench::setKitRoot(const QString &root)
     if (m_kitRoot == root)
         return;
     m_kitRoot = root;
+    m_selectedIntegrationRoute.clear();
     m_report = HySdkInspector::Report{};
     emit inspectionChanged();
+    emit connectionChanged();
 }
 
 void HyToolWorkbench::selectDirectory(const QUrl &folder, bool sdk)
@@ -393,7 +569,12 @@ void HyToolWorkbench::selectDirectory(const QUrl &folder, bool sdk)
 
 void HyToolWorkbench::inspectSelectedPaths()
 {
-    m_report = HySdkInspector::inspect(m_sdkRoot, m_kitRoot);
+    const auto acquisition = m_applicationConditions.value(QStringLiteral("acquisition")).toString();
+    m_report = HySdkInspector::inspect(
+        acquisition == QStringLiteral("build-sdk") || acquisition == QStringLiteral("source")
+            ? QString{} : m_sdkRoot, m_kitRoot);
+    if (!integrationDecision().value(QStringLiteral("candidates")).toStringList().contains(m_selectedIntegrationRoute))
+        m_selectedIntegrationRoute.clear();
     emit inspectionChanged();
     emit connectionChanged();
 }
@@ -1166,6 +1347,57 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
              && !m_client.remoteControlEnabled()
              && languageToken == language()
              && !guidance(QStringLiteral("cpp")).isEmpty();
+
+    // Reuse the actual inspector fixture; no additional test executable or
+    // simulated Kit selection. A decision never upgrades static evidence.
+    {
+        const auto savedReport = m_report;
+        const auto savedConditions = m_applicationConditions;
+        const auto savedSelection = m_selectedIntegrationRoute;
+        QVariantMap conditions{
+            {QStringLiteral("platform"), QStringLiteral("windows-x64")},
+            {QStringLiteral("application"), QStringLiteral("quick")},
+            {QStringLiteral("compiler"), QStringLiteral("msvc2022")},
+            {QStringLiteral("build"), QStringLiteral("cmake")},
+            {QStringLiteral("source"), QStringLiteral("editable")},
+            {QStringLiteral("quickStyle"), QStringLiteral("qml")},
+            {QStringLiteral("acquisition"), QStringLiteral("installed")}};
+        setApplicationConditions(conditions);
+        ok = ok && integrationDecision().value(QStringLiteral("recommended")).toStringList().isEmpty();
+        inspectSelectedPaths();
+        ok = ok && integrationDecision().value(QStringLiteral("recommended")).toStringList()
+                       == QStringList{QStringLiteral("qml")};
+        selectIntegrationRoute(QStringLiteral("qml"));
+        ok = ok && integrationDecision().value(QStringLiteral("preparation")).toString()
+                       == QStringLiteral("FILES_OBSERVED");
+        // An unrelated missing QML payload does not invalidate a C++ route.
+        m_report = missingPayload;
+        selectIntegrationRoute(QStringLiteral("cpp"));
+        ok = ok && integrationDecision().value(QStringLiteral("preparation")).toString()
+                       == QStringLiteral("FILES_OBSERVED");
+        selectIntegrationRoute(QStringLiteral("qml"));
+        ok = ok && integrationDecision().value(QStringLiteral("preparation")).toString()
+                       == QStringLiteral("STATIC_MISSING");
+        conditions.insert(QStringLiteral("source"), QStringLiteral("unchanged"));
+        conditions.insert(QStringLiteral("platformEntry"), QStringLiteral("required"));
+        setApplicationConditions(conditions);
+        ok = ok && integrationDecision().value(QStringLiteral("selected")).toString().isEmpty()
+                && m_report.checks.isEmpty();
+        inspectSelectedPaths();
+        ok = ok && integrationDecision().value(QStringLiteral("recommended")).toStringList()
+                       == QStringList{QStringLiteral("qpa")};
+        selectIntegrationRoute(QStringLiteral("qml"));
+        ok = ok && integrationDecision().value(QStringLiteral("selected")).toString().isEmpty();
+        conditions.insert(QStringLiteral("build"), QStringLiteral("qmake"));
+        setApplicationConditions(conditions);
+        inspectSelectedPaths();
+        ok = ok && integrationDecision().value(QStringLiteral("state")).toString()
+                       == QStringLiteral("CONFLICT");
+        m_report = savedReport;
+        m_applicationConditions = savedConditions;
+        m_selectedIntegrationRoute = savedSelection;
+        emit inspectionChanged();
+    }
 
     const int sdkOk = checkResult(m_report, QStringLiteral("manifest"), HySdkInspector::Result::PassObserved)
         && checkResult(m_report, QStringLiteral("kit"), HySdkInspector::Result::PassObserved)

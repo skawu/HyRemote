@@ -34,6 +34,8 @@ public:
     Q_PROPERTY(QVariantList checks READ checks NOTIFY inspectionChanged)
     Q_PROPERTY(QVariantList routes READ routes NOTIFY inspectionChanged)
     Q_PROPERTY(QVariantMap routeStatuses READ routeStatuses NOTIFY inspectionChanged)
+    Q_PROPERTY(QVariantMap applicationConditions READ applicationConditions NOTIFY inspectionChanged)
+    Q_PROPERTY(QVariantMap integrationDecision READ integrationDecision NOTIFY inspectionChanged)
     Q_PROPERTY(QString sdkSummary READ sdkSummary NOTIFY inspectionChanged)
     Q_PROPERTY(QString connectionState READ connectionState NOTIFY connectionChanged)
     Q_PROPERTY(bool connectionPending READ connectionPending NOTIFY connectionChanged)
@@ -62,6 +64,8 @@ public:
     QVariantList checks() const { return m_report.checkList(m_language == ToolLanguage::Chinese); }
     QVariantList routes() const;
     QVariantMap routeStatuses() const;
+    QVariantMap applicationConditions() const { return m_applicationConditions; }
+    QVariantMap integrationDecision() const;
     QString sdkSummary() const;
     QString connectionState() const;
     bool connectionPending() const { return m_client.state() == RfbClient::State::Connecting
@@ -84,6 +88,8 @@ public:
     Q_INVOKABLE void setKitRoot(const QString &root);
     Q_INVOKABLE void selectDirectory(const QUrl &folder, bool sdk);
     Q_INVOKABLE void inspectSelectedPaths();
+    Q_INVOKABLE void setApplicationConditions(const QVariantMap &conditions);
+    Q_INVOKABLE void selectIntegrationRoute(const QString &route);
     Q_INVOKABLE void setLanguagePreference(const QString &token);
     Q_INVOKABLE QString guidance(const QString &route) const;
     Q_INVOKABLE QString routeStatus(const QString &route) const;
@@ -144,4 +150,6 @@ private:
     QString m_sdkRoot;
     QString m_kitRoot;
     HySdkInspector::Report m_report;
+    QVariantMap m_applicationConditions;
+    QString m_selectedIntegrationRoute;
 };
