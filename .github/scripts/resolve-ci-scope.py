@@ -248,6 +248,16 @@ QT5_UNREACHABLE_PREFIXES = (
     "docs/",
 )
 
+# Exact workbench files enter target_sources/QML_FILES only in the Qt 6 branch of tools/hyremote-tool/CMakeLists.txt.
+# Keep shared Tool sources, build wiring and unknown files out of this allowlist so they still select Qt 5.
+QT6_ONLY_TOOL_FILES = {
+    "tools/hyremote-tool/HyToolWorkbench.qml",
+    "tools/hyremote-tool/hysdkinspector.cpp",
+    "tools/hyremote-tool/hysdkinspector.h",
+    "tools/hyremote-tool/hytoolworkbench.cpp",
+    "tools/hyremote-tool/hytoolworkbench.h",
+}
+
 # VNC Authentication and the private-security surfaces behind it. The ordinary product matrix is security-off, so a
 # green ordinary run is not evidence that these still build or pass: a diff that can invalidate this path has to make
 # the product job request security explicitly. This is deliberately the narrow set of files that actually control
@@ -446,7 +456,10 @@ def resolve(event: str, changed: list[str], draft: bool = False,
     # The Qt 5 lane is required only when the diff can reach the layer it builds. The full gate stays full by
     # definition, for the same reason as the frontend selection above.
     qt5_scope = bool(ordered) and (
-        full_gate or any(not path.startswith(QT5_UNREACHABLE_PREFIXES) for path in changed)
+        full_gate or any(
+            path not in QT6_ONLY_TOOL_FILES and not path.startswith(QT5_UNREACHABLE_PREFIXES)
+            for path in changed
+        )
     )
 
     # Fast pull requests keep runtime/product correctness tests but move clean SDK/deploy sub-builds to the PRs
@@ -594,6 +607,16 @@ def self_test() -> int:
          {"product": "true", "qt5_scope": "false"}),
         ("brand asset PR selects no Qt lane", "pull_request", ["logo/hyremote-app.ico"], False,
          {"product": "false", "qt5_scope": "false"}),
+        ("Qt6 Workbench sources skip Qt5, keep Qt6 and installed Tool evidence", "pull_request",
+         ["tools/hyremote-tool/HyToolWorkbench.qml", "tools/hyremote-tool/hysdkinspector.cpp",
+          "tools/hyremote-tool/hysdkinspector.h", "tools/hyremote-tool/hytoolworkbench.cpp",
+          "tools/hyremote-tool/hytoolworkbench.h"], False,
+         {"product": "true", "qt5_scope": "false", "tool_installed_evidence": "true"}),
+        ("mixed Workbench and shared Tool source keeps Qt5", "pull_request",
+         ["tools/hyremote-tool/hytoolworkbench.cpp", "tools/hyremote-tool/main.cpp"], False,
+         {"product": "true", "qt5_scope": "true"}),
+        ("unknown Tool file keeps Qt5", "pull_request", ["tools/hyremote-tool/new-tool-code.cpp"], False,
+         {"product": "true", "qt5_scope": "true"}),
         ("shared runtime PR keeps the Qt5 lane", "pull_request", ["src/runtime/src/detail/hyhostpaths.cpp"], False,
          {"product": "true", "qt5_scope": "true"}),
         ("cmake PR keeps the Qt5 lane", "pull_request", ["cmake/HyRemoteBuild.cmake"], False,
