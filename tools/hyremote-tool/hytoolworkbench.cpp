@@ -459,6 +459,7 @@ QVariantMap HyToolWorkbench::integrationDecision() const
     const auto build = condition("build");
     const auto app = condition("application");
     const auto source = condition("source");
+    const auto platformEntry = condition("platformEntry");
     const auto acquisition = condition("acquisition");
     const auto version = m_report.kitVersion;
     const auto arch = m_report.kitArch.toLower().remove(QLatin1Char('_')).remove(QLatin1Char('-'));
@@ -492,6 +493,9 @@ QVariantMap HyToolWorkbench::integrationDecision() const
         state = QStringLiteral("REFERENCE_ONLY");
         reason = localized(chinese, "Qt 5.15.2 uses the installed qmake C++ Widgets route; the other routes are not qualified.",
                            "Qt 5.15.2 采用 qmake 安装 SDK 的 C++ Widgets 路线，其余路线未取得资格。");
+    } else if (qt6 && source == QStringLiteral("unchanged") && platformEntry == QStringLiteral("unknown")) {
+        reason = localized(chinese, "Confirm whether the application needs a platform entry before choosing a route.",
+                           "请先确认应用是否需要平台入口，再选择接入路线。");
     } else {
         state = QStringLiteral("ROUTES_AVAILABLE");
         if (qt5) {
@@ -509,7 +513,7 @@ QVariantMap HyToolWorkbench::integrationDecision() const
             }
         } else {
             candidates << QStringLiteral("generic");
-            if (condition("platformEntry") == QStringLiteral("required")) {
+            if (platformEntry == QStringLiteral("required")) {
                 candidates << QStringLiteral("qpa");
                 recommended << QStringLiteral("qpa");
             } else {
@@ -1551,6 +1555,22 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 && guidance(QStringLiteral("qml")).contains(QStringLiteral("-DHYREMOTE_BUILD_QML_API=ON"));
         conditions.insert(QStringLiteral("acquisition"), QStringLiteral("installed"));
         conditions.insert(QStringLiteral("source"), QStringLiteral("unchanged"));
+        setApplicationConditions(conditions);
+        inspectSelectedPaths();
+        selectIntegrationRoute(QStringLiteral("generic"));
+        const auto unknownEntry = integrationDecision();
+        ok = ok && unknownEntry.value(QStringLiteral("state")).toString() == QStringLiteral("NEEDS_CONDITIONS")
+                && unknownEntry.value(QStringLiteral("candidates")).toStringList().isEmpty()
+                && unknownEntry.value(QStringLiteral("recommended")).toStringList().isEmpty()
+                && unknownEntry.value(QStringLiteral("selected")).toString().isEmpty();
+        conditions.insert(QStringLiteral("platformEntry"), QStringLiteral("not-required"));
+        setApplicationConditions(conditions);
+        inspectSelectedPaths();
+        selectIntegrationRoute(QStringLiteral("generic"));
+        const auto noEntry = integrationDecision();
+        ok = ok && noEntry.value(QStringLiteral("recommended")).toStringList()
+                       == QStringList{QStringLiteral("generic")}
+                && noEntry.value(QStringLiteral("selected")).toString() == QStringLiteral("generic");
         conditions.insert(QStringLiteral("platformEntry"), QStringLiteral("required"));
         setApplicationConditions(conditions);
         ok = ok && integrationDecision().value(QStringLiteral("selected")).toString().isEmpty()
