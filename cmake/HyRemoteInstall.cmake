@@ -91,20 +91,37 @@ if(TARGET hyremote-generic-plugin)
     hyremote_target_artifact_name(hyremote-generic-plugin HYREMOTE_PACKAGE_GENERIC_PLUGIN_FILENAME)
 endif()
 
-# Runtime already validates the source claim against Git and embeds that
-# result in the binary. Reuse it rather than resolving an install identity
-# separately (which loses the explicit source claim for Git-less archives).
-# Core-only installations retain exact-checkout detection and never infer
-# the enclosing repository or accept an unvalidated cache value.
+# Reuse the actual Runtime target's build definitions. Keep packaging
+# attribution in this module so changing it does not touch native backend
+# source selection or the standalone capture CI paths.
 set(_hyremote_manifest_source_sha "unknown")
 set(_hyremote_manifest_source_origin "unknown")
+set(_hyremote_manifest_runtime_test_exports "NOT_APPLICABLE")
 if(TARGET hyremote-remoteaccess)
-    get_property(_hyremote_runtime_source_sha TARGET hyremote-remoteaccess PROPERTY HYREMOTE_RUNTIME_SOURCE_SHA)
-    get_property(_hyremote_runtime_source_origin TARGET hyremote-remoteaccess PROPERTY HYREMOTE_RUNTIME_SOURCE_ORIGIN)
-    if(NOT _hyremote_runtime_source_sha STREQUAL ""
-       AND _hyremote_runtime_source_origin MATCHES "^(git|supplied|unknown)$")
-        set(_hyremote_manifest_source_sha "${_hyremote_runtime_source_sha}")
-        set(_hyremote_manifest_source_origin "${_hyremote_runtime_source_origin}")
+    set(_hyremote_manifest_runtime_test_exports "UNKNOWN")
+    get_target_property(_hyremote_runtime_definitions hyremote-remoteaccess COMPILE_DEFINITIONS)
+    set(_hyremote_runtime_sha_defs "${_hyremote_runtime_definitions}")
+    set(_hyremote_runtime_origin_defs "${_hyremote_runtime_definitions}")
+    set(_hyremote_runtime_test_defs "${_hyremote_runtime_definitions}")
+    list(FILTER _hyremote_runtime_sha_defs INCLUDE REGEX "^HYREMOTE_DIAGNOSTIC_SOURCE_SHA=")
+    list(FILTER _hyremote_runtime_origin_defs INCLUDE REGEX "^HYREMOTE_DIAGNOSTIC_SOURCE_ORIGIN=")
+    list(FILTER _hyremote_runtime_test_defs INCLUDE REGEX "HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS")
+    list(LENGTH _hyremote_runtime_sha_defs _hyremote_runtime_sha_count)
+    list(LENGTH _hyremote_runtime_origin_defs _hyremote_runtime_origin_count)
+    if(_hyremote_runtime_sha_count EQUAL 1 AND _hyremote_runtime_origin_count EQUAL 1
+       AND _hyremote_runtime_sha_defs MATCHES "^HYREMOTE_DIAGNOSTIC_SOURCE_SHA=\"([A-Fa-f0-9]+|unknown)\"$")
+        set(_hyremote_runtime_source_sha "${CMAKE_MATCH_1}")
+        if(_hyremote_runtime_origin_defs MATCHES "^HYREMOTE_DIAGNOSTIC_SOURCE_ORIGIN=\"(git|supplied|unknown)\"$")
+            set(_hyremote_manifest_source_sha "${_hyremote_runtime_source_sha}")
+            set(_hyremote_manifest_source_origin "${CMAKE_MATCH_1}")
+            if(NOT _hyremote_runtime_test_defs)
+                set(_hyremote_manifest_runtime_test_exports "OFF")
+            endif()
+        endif()
+    endif()
+    if(_hyremote_runtime_test_defs STREQUAL "$<BUILD_INTERFACE:HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS=1>"
+       OR _hyremote_runtime_test_defs STREQUAL "HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS=1")
+        set(_hyremote_manifest_runtime_test_exports "ON")
     endif()
 else()
     execute_process(
@@ -148,16 +165,6 @@ if(_hyremote_manifest_qt_version STREQUAL "")
     set(_hyremote_manifest_qt_version "unknown")
 endif()
 
-# Keep test-enabled Runtime installs distinguishable from ordinary SDK builds.
-# This describes target configuration, not a symbol audit or release decision.
-set(_hyremote_manifest_runtime_test_exports "NOT_APPLICABLE")
-if(TARGET hyremote-remoteaccess)
-    get_property(_hyremote_manifest_runtime_test_exports TARGET hyremote-remoteaccess
-        PROPERTY HYREMOTE_PRIVATE_TEST_EXPORTS_CONFIGURED)
-    if(NOT _hyremote_manifest_runtime_test_exports MATCHES "^(ON|OFF)$")
-        set(_hyremote_manifest_runtime_test_exports "UNKNOWN")
-    endif()
-endif()
 
 set(_hyremote_manifest_file "${CMAKE_CURRENT_BINARY_DIR}/HYREMOTE-MANIFEST-$<CONFIG>.txt")
 file(GENERATE OUTPUT "${_hyremote_manifest_file}" CONTENT
