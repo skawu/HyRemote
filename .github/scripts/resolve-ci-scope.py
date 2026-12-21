@@ -353,17 +353,24 @@ def decision_for(lane: str) -> str:
 
 def changed_paths(event: str, base: str, head: str) -> list[str]:
     if event == "pull_request":
-        return subprocess.check_output(
-            ["git", "diff", "--name-only", f"{base}...{head}"], text=True
-        ).splitlines()
-    if event == "push":
+        revision_range = f"{base}...{head}"
+    elif event == "push":
         if not base or not head:
             raise ValueError("post-merge changed-path classification requires before and head SHAs")
         if set(base) == {"0"}:
             base = f"{head}~1"
-        return subprocess.check_output(["git", "diff", "--name-only", f"{base}..{head}"], text=True).splitlines()
-    # Explicit manual FULL_GATE selects every product capability regardless of diff.
-    return []
+        revision_range = f"{base}..{head}"
+    else:
+        # Explicit manual FULL_GATE selects every product capability regardless of diff.
+        return []
+
+    # A rename can affect both source and destination capabilities. Treat it as
+    # a deletion plus an addition, and read literal paths instead of Git's
+    # quoted representation for non-ASCII characters, tabs or newlines.
+    paths = subprocess.check_output(
+        ["git", "diff", "--name-only", "--no-renames", "-z", revision_range, "--"]
+    )
+    return [os.fsdecode(path) for path in paths.split(b"\0") if path]
 
 
 def resolve(event: str, changed: list[str], draft: bool = False,
@@ -617,6 +624,12 @@ def self_test() -> int:
          {"product": "true", "qt5_scope": "true"}),
         ("unknown Tool file keeps Qt5", "pull_request", ["tools/hyremote-tool/new-tool-code.cpp"], False,
          {"product": "true", "qt5_scope": "true"}),
+        ("moving a shared Tool source into Workbench keeps Qt5 and installed Tool evidence", "pull_request",
+         ["tools/hyremote-tool/hytoolworkbench.cpp", "tools/hyremote-tool/hycommon.cpp"], False,
+         {"product": "true", "qt5_scope": "true", "tool_installed_evidence": "true"}),
+        ("non-ASCII QML path keeps QML and installed QML evidence, not Qt5", "pull_request",
+         ["src/integrations/qml/采集.qml"], False,
+         {"product": "true", "qt5_scope": "false", "integrations": "qml", "qml_evidence": "true"}),
         ("shared runtime PR keeps the Qt5 lane", "pull_request", ["src/runtime/src/detail/hyhostpaths.cpp"], False,
          {"product": "true", "qt5_scope": "true"}),
         ("cmake PR keeps the Qt5 lane", "pull_request", ["cmake/HyRemoteBuild.cmake"], False,
