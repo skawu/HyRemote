@@ -973,12 +973,18 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     int dialogFailed = 0;
     const auto textFits = [root](const QString &name) {
         QQuickItem *area = findItem(root, name);
-        if (!area || !area->isVisible() || area->width() <= 0 || area->height() <= 0)
-            return false;
-        const qreal contentHeight = area->property("contentHeight").toReal();
-        const qreal padding = area->property("topPadding").toReal()
-                            + area->property("bottomPadding").toReal();
-        return contentHeight + padding <= area->height() + 1;
+        polishAncestors(area);
+        const qreal contentHeight = area ? area->property("contentHeight").toReal() : 0;
+        const qreal padding = area ? area->property("topPadding").toReal()
+                                     + area->property("bottomPadding").toReal() : 0;
+        const bool fits = area && area->isVisible() && area->width() > 0 && area->height() > 0
+            && contentHeight + padding <= area->height() + 1;
+        if (!fits) {
+            std::fprintf(stdout, "TOOL_WORKBENCH_TEXT name=%s visible=%d width=%.1f height=%.1f required=%.1f\n",
+                         qPrintable(name), area && area->isVisible(), area ? area->width() : 0.0,
+                         area ? area->height() : 0.0, contentHeight + padding);
+        }
+        return fits;
     };
     const auto checkLayout = [&](int width, int height, const QString &lang) {
         setLanguagePreference(lang);
@@ -1345,14 +1351,19 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     setKitRoot(QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-arch-mismatch"));
     inspectSelectedPaths();
     const QVariantMap archMismatch = inspectionSummary();
+    const QString mismatchWarning = mismatchWarningText();
+    const auto cppRoute = HyToolWorkbench::routeInfo(QStringLiteral("cpp"));
+    const QString cppRouteTitle = QString::fromUtf8(
+        m_language == ToolLanguage::Chinese ? cppRoute.zhTitle : cppRoute.title);
     ok = ok && checkResult(m_report, QStringLiteral("version-match"), HySdkInspector::Result::PassObserved)
              && checkResult(m_report, QStringLiteral("kit-binaries"), HySdkInspector::Result::PassObserved)
              && checkResult(m_report, QStringLiteral("arch-match"), HySdkInspector::Result::FailObserved)
              && archMismatch.value(QStringLiteral("status")).toString() == QStringLiteral("MISMATCH")
              && archMismatch.value(QStringLiteral("reason")).toString() == HySdkInspector::localizedText(
                     QStringLiteral("Declared architectures differ."), m_language == ToolLanguage::Chinese)
-             && !mismatchWarningText().isEmpty()
-             && guidance(QStringLiteral("cpp")).startsWith(mismatchWarningText());
+             && !mismatchWarning.isEmpty()
+             && guidance(QStringLiteral("cpp")).startsWith(
+                    cppRouteTitle + QStringLiteral("\n\n") + mismatchWarning);
 
     const HySdkInspector::Report noArch = HySdkInspector::inspect(
         sdkRoot, QFileInfo(kitRoot).absolutePath() + QStringLiteral("/kit-no-arch"));
