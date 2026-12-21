@@ -35,9 +35,15 @@ set(HyRemote_QT_MAJOR "@HYREMOTE_PACKAGE_QT_MAJOR@")
 if(@HYREMOTE_PACKAGE_WITH_REMOTE_ACCESS@)
     if("@HYREMOTE_PACKAGE_QT_MAJOR@" STREQUAL "5")
         if(TARGET Qt6::Core)
-            message(FATAL_ERROR
-                "HyRemote package major mismatch: this SDK was built for Qt5 but the consumer "
-                "already selected Qt6; mixing Qt majors would link an incompatible ABI")
+            # A previous lookup of this Qt5 SDK may have installed our
+            # export-name alias. Only a real Qt6 selection is a mismatch.
+            get_target_property(_hyremote_qt6_core_alias Qt6::Core ALIASED_TARGET)
+            if(NOT _hyremote_qt6_core_alias STREQUAL "Qt5::Core")
+                message(FATAL_ERROR
+                    "HyRemote package major mismatch: this SDK was built for Qt5 but the consumer "
+                    "already selected Qt6; mixing Qt majors would link an incompatible ABI")
+            endif()
+            unset(_hyremote_qt6_core_alias)
         endif()
         find_dependency(Qt5 5.15 COMPONENTS Core Network Gui Widgets)
         # The exported target names are Qt-major neutral inside HyRemote. Aliasing the Qt5 imported

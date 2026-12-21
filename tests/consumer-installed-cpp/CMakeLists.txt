@@ -16,6 +16,9 @@ endif()
 # Qt choice. Selecting Qt6 before `find_package(HyRemote)` lets a system Qt6
 # masquerade as the consumer's runtime even when the SDK is Qt5.
 find_package(HyRemote CONFIG REQUIRED)
+# Independent application modules may each acquire the installed SDK. The
+# second lookup must accept the first lookup's Qt5 export-name aliases.
+find_package(HyRemote CONFIG REQUIRED)
 if(HyRemote_QT_MAJOR STREQUAL "5")
     set(_hyremote_consumer_qt Qt5)
     find_package(Qt5 5.15 REQUIRED COMPONENTS Core Gui Widgets)
