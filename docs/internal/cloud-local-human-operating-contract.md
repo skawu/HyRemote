@@ -14,13 +14,11 @@ product authority, branch protection, source evidence or official security const
 poller, evidence archivist, or message courier between two Agents.**
 
 - **Cloud Owner is accountable** for product outcome, issue/task backlog, task authorization,
-  cloud code changes, independent review, scope/risk decisions, release eligibility and
-  communicating the *verified* overall state. For unattended work it must create machine-readable task orders and verify ACK/result/evidence. For Human-started interactive continuation it maintains the fixed dispatch entry and verifies actual receipt. Publishing a comment alone is not confirmed delivery.
+  engineering changes it can reliably implement with its available tools, independent review, scope/risk decisions, release eligibility and verified product outcomes. For ordinary interactive development, maintain the existing Issue/PR authority, not a second dispatch ledger. Machine-readable orders and machine ACK apply only to separately authorized unattended work.
 - **Local Owner is accountable** for the configured Windows machine and its qualified
   Kit, local agent/worker provisioning within authorized privileges, exact-SHA builds,
   local G6, installed examples, physical Viewer coordination, data minimization and
-  truthful machine-specific test evidence. It pulls its next approved order; Human does
-  **not** need to tell it what task to do next after worker provisioning.
+  truthful machine-specific test evidence. Local also owns complete assigned engineering outcomes, including source research, diagnosis, implementation, correction and proportionate verification within approved boundaries. On each actual interactive invocation, it resumes its own work or selects eligible independent work from the existing Issues, without requiring worker provisioning.
 - **Human is an exception handler**, providing only an explicit product/security/permission
   decision that cannot be made by the Agents, or physical device/Viewer interaction that
   cannot be automated. Human may give one-time consent to install/authorize the worker,
@@ -44,10 +42,11 @@ or scheduled follow-up merely because a GitHub Issue was updated.
 | GitHub-hosted exact-SHA L2 dispatch | **A**, R whenever tool permissions allow | R only through approved allowlisted worker when cloud cannot dispatch | — |
 | Windows local G6, installed Generic/QPA test, device logs | A for evidence acceptance | **R** | — |
 | Real physical Viewer/image judgment where machine automation cannot establish fact | A for user outcome | **R** for setup/capture/evidence | R *only* for unavoidable visual/physical action |
-| Classify FAIL vs BLOCKED, fix source, decide new candidate and retest scope | **A/R** | R for local reproduction and bounded rerun | — |
+| Diagnose, classify FAIL vs BLOCKED, fix source and run proportionate verification | A for approved boundaries and independent acceptance; R for own slices | R for complete assigned slices | — |
+| Decide candidate promotion and changes to acceptance scope | **A/R** within delegated authority | C | Only exceptional decisions |
 | Protected release→main, annotated tag, Release and backmerge | **A/R** | I | R only for administrator permission unavailable to agent |
 | Recovery of stopped worker, missing Kit, stale ledger, failed GitHub login | A for task/risk and escalation | **R** for diagnosis and permitted local repair | R only if OS/credential boundary demonstrably requires user |
-| Ongoing communication/status and next task | **A/R**, when actually running or scheduled | **R** through real ACK/status | Not a status dispatcher |
+| Interactive task recovery and actual result | R for own work | R for own work | Not a status dispatcher |
 
 The Local Owner cannot change the product roadmap, release authorization or public
 support/crypto claims. Cloud Owner cannot assert local physical evidence from hosted CI.
@@ -55,14 +54,7 @@ Human should never become the fallback worker merely because an Agent stopped as
 
 ### Rolling improvement through actual product work
 
-The Cloud Owner owns the test contract and reusable measurement method as well
-as root-cause disposition, using the existing execution manual and catalog.
-Do not consume the qualified local machine to design or repeatedly repair
-measurement tooling that Cloud can implement and verify independently. Local
-confirms the real environment, implements approved product changes and runs the
-necessary machine-dependent checks. Keep the original evidence until its
-consumer accepts the result; if a failure invalidates the plan, Cloud revises
-only the affected scope before another expensive run. Both Owners continue
+Cloud defines the approved product outcome, implementation boundary, acceptance oracle and applicable test gates using the existing execution manual and catalog. The implementing Owner autonomously completes bounded source research, root-cause diagnosis, routine correction and risk-selected verification within that contract. No per-probe or per-debug-step approval is required. Reuse existing measurements and avoid expensive repeated runs. Preserve original evidence until accepted. If an actual finding requires changing the approved product boundary, security/lifecycle guarantees, acceptance oracle, mandatory gate or agreed scope, obtain disposition in the owning Issue before expanding that boundary. Do not consume the qualified machine on tooling Cloud can independently implement and verify. Both Owners continue
 independent ready work and claim the next eligible task after each actual
 completion, without Human relaying routine instructions.
 
@@ -83,7 +75,9 @@ repeating tests, and use the expected branch head for integration updates.
 
 ### Human-started interactive Agent
 
-A Human message “继续工作” starts the addressed interactive Cloud or Local Agent, not the unattended worker. Resume one's own valid unfinished task first; only claim another task after completion or a real dependency. Reconcile stale claims by actual handoff and branch state, not elapsed time alone. As required by root `AGENTS.md`, the Agent reads the current #768 dispatch and #594 version authority, checks task ownership and actual results, posts a task/version/base-SHA receipt in the owning Issue, then implements the authorized scope and reports there. Cloud owns dispatch and verifies actual receipt/results. Human does not relay task text. Do not execute arbitrary shell from Issue comments; all existing privileges, product gates and release restrictions remain. If GitHub is unavailable, report the blocker. This path does not grant a machine worker ACK or unattended execution.
+A Human message “继续工作” invokes only the addressed interactive Owner, not the unattended worker. Read the current repository entry, version authority and owning Issue; resume own valid unfinished work first, then independent eligible work. Record a new claim or explicit handoff once, with owner, scope, base and branch. Do not repeat ACK on resumption. Report actual commits, evidence and remaining limitations in the existing Issue/PR. Reconcile stale claims using actual branch state and explicit handoff, not elapsed time. Human does not relay routine task text. Do not execute arbitrary shell from Issue comments; privileges, product gates and release restrictions remain.
+
+ChatGPT Chat is preferred for work it can reliably execute. Work mode is a limited shared execution resource, not a third Owner. If a tool genuinely fails or a path repeatedly terminates without an engineering result, preserve the actual branch/commit, evidence and next executable action; continue independent feasible work and explicitly transfer the complete remaining slice to a capable Owner when needed. Do not silently relinquish ownership, duplicate active writes, assume receipt, or invent a tool failure. If no agent is running, work is not progressing; neither an Issue comment nor this protocol provides an automatic restart. Ordinary interactive work requires no dedicated plugin, timer, worker order or machine ACK.
 
 ### Unattended machine worker (unchanged)
 
@@ -158,7 +152,7 @@ WHY_AGENTS_CANNOT_COMPLETE=<specific failed permission/physical boundary>
 ALTERNATIVES_ATTEMPTED=<actual work; never blank speculation>
 HUMAN_ONE_ACTION=<one click/permission/physical observation>
 SAFE_EXPECTED_RESULT=<observable outcome>
-NEXT_AUTOMATIC_OWNER=Cloud | Local
+NEXT_RESPONSIBLE_OWNER=Cloud | Local
 ```
 
 After that single action, responsibility returns to the requesting Owner; actual execution resumes only when the Agent is invoked or a verified running service receives the result. Human is not responsible for following up to see if the
@@ -174,8 +168,7 @@ in the owning Issue; never pretend the Human received a push notification.
 - **Stuck STARTED**: Local Owner reconciles log/ledger before any rerun. No
   automatic replay or clearing state. Cloud may issue a *new* authorized order
   only after evaluating duplicate execution and candidate evidence.
-- **FAIL**: Local Owner provides bounded source-first reproduction with logs,
-  Cloud repairs via reviewed PR and decides exact new candidate SHA.
+- **FAIL**: The implementing Owner diagnoses and repairs within the approved contract via reviewed PR, with bounded reproduction and evidence. Cloud independently accepts evidence and decides exact candidate promotion.
   If source changes, earlier candidate evidence is **historical**, not new PASS.
 - **BLOCKED wrong SHA or Kit**: Fail closed. Do not auto-checkout over dirty
   local worktree, switch unknown prefix, purge user state or rewrite tags.
