@@ -318,27 +318,24 @@ QVariantList HyToolWorkbench::routes() const
         const bool applicable = candidates.contains(routeId);
         if (applicable) {
             if (cpp && build == QStringLiteral("qmake")) {
-                const auto qmakeStart = deploy.indexOf(QStringLiteral("Qt 5.15 / qmake"));
-                if (qmakeStart >= 0)
-                    deploy = deploy.mid(qmakeStart);
-                item.insert(QStringLiteral("prerequisites"), localized(chinese,
+                item.insert(QStringLiteral("prerequisites"), warning + localized(chinese,
                     "Qt 5.15.2 MSVC2019 x64 Widgets; qmake installed SDK, Limited. ABI and loaded library still require a real consumer.",
                     "Qt 5.15.2 MSVC2019 x64 Widgets；qmake 安装 SDK，Limited。ABI 和实际加载库仍须通过真实应用确认。"));
-                if (acquisition == QStringLiteral("installed") || acquisition == QStringLiteral("build-sdk")) {
-                    const auto appStart = deploy.indexOf(chinese ? QStringLiteral("在应用 .pro 中：") : QStringLiteral("In the application .pro:"));
-                    if (appStart >= 0)
-                        deploy = deploy.mid(appStart);
+                item.insert(QStringLiteral("call"), localized(chinese,
+                    "#include <HyRemote/RemoteAccess.h>\n// Keep remote alive for the lifetime of the application window.\nHyRemote::RemoteAccess remote(&window);\nremote.setPort(5921);\nremote.start();",
+                    "#include <HyRemote/RemoteAccess.h>\n// remote 的生命周期须覆盖应用窗口使用期间。\nHyRemote::RemoteAccess remote(&window);\nremote.setPort(5921);\nremote.start();"));
+                deploy = localized(chinese,
+                    "Set HYREMOTE_PREFIX in the application build environment to the actual installed prefix. In the existing application .pro:\n",
+                    "在应用构建环境中将 HYREMOTE_PREFIX 设置为实际安装前缀。在现有应用 .pro 中：\n")
+                    + QStringLiteral("QT += widgets\nHYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)\nisEmpty(HYREMOTE_PREFIX): error(\"HYREMOTE_PREFIX must point at the installed HyRemote prefix\")\ninclude($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)\n")
+                    + localized(chinese,
+                        "\nBuild with the same Kit. Deploy lib/HyRemoteRemoteAccess.dll beside the executable and the matching Qt runtime/plugins. Start from the deployment directory.",
+                        "\n使用同一 Kit 构建。将 lib/HyRemoteRemoteAccess.dll 放在可执行文件旁，按应用原流程部署匹配的 Qt 运行库和插件，从部署目录启动。");
+                if (acquisition == QStringLiteral("build-sdk")) {
                     deploy.prepend(localized(chinese,
-                        "Set HYREMOTE_PREFIX in the application build environment to the selected installed prefix.\n",
-                        "在应用构建环境中将 HYREMOTE_PREFIX 设置为所选 SDK 安装前缀。\n"));
-                    deploy.replace(QStringLiteral("include($HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)"),
-                        QStringLiteral("isEmpty(HYREMOTE_PREFIX): error(\"HYREMOTE_PREFIX must point at the installed HyRemote prefix\")\ninclude($HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)"));
-                    if (acquisition == QStringLiteral("build-sdk")) {
-                        deploy.prepend(localized(chinese,
-                            "In the application's configured x64 MSVC/Qt command prompt, create the SDK build directory first; substitute the actual paths:\n",
-                            "在应用 Kit 已配置的 x64 MSVC/Qt 命令提示符中执行；先创建 SDK 构建目录并替换实际路径：\n")
-                            + QStringLiteral("set \"HYREMOTE_PREFIX=<SDK_INSTALL_PREFIX>\"\ncd /d \"<SDK_BUILD_DIR>\"\nqmake \"<HYREMOTE_SOURCE>\\hyremote.pro\" CONFIG+=release CONFIG-=debug\nnmake\nnmake install\n\n"));
-                    }
+                        "Use the application's x64 MSVC/Qt command prompt with Qt Gui private development headers; the consuming app does not need private headers. Create the SDK build directory and substitute actual paths:\n",
+                        "使用应用 Kit 对应的 x64 MSVC/Qt 命令提示符，构建 SDK 需要 Qt Gui private 开发头，消费应用不需要。先创建 SDK 构建目录并替换实际路径：\n")
+                        + QStringLiteral("set \"HYREMOTE_PREFIX=<SDK_INSTALL_PREFIX>\"\ncd /d \"<SDK_BUILD_DIR>\"\nqmake \"<HYREMOTE_SOURCE>\\hyremote.pro\" CONFIG+=release CONFIG-=debug\nnmake\nnmake install\n\n"));
                 }
             } else if (build == QStringLiteral("cmake")) {
                 if (cpp) {
@@ -1557,6 +1554,33 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         inspectSelectedPaths();
         ok = ok && integrationDecision().value(QStringLiteral("state")).toString()
                        == QStringLiteral("CONFLICT");
+        // Real qmake-layout fixture, with no CMake manifest or inferred ABI.
+        const auto savedSdk = m_sdkRoot;
+        const auto savedKit = m_kitRoot;
+        conditions.insert(QStringLiteral("application"), QStringLiteral("widgets"));
+        conditions.insert(QStringLiteral("compiler"), QStringLiteral("msvc2019"));
+        conditions.insert(QStringLiteral("source"), QStringLiteral("editable"));
+        setApplicationConditions(conditions);
+        setSdkRoot(qmakeRoot);
+        setKitRoot(qmakeKit);
+        inspectSelectedPaths();
+        selectIntegrationRoute(QStringLiteral("cpp"));
+        const auto qmakeGuidance = guidance(QStringLiteral("cpp"));
+        ok = ok && integrationDecision().value(QStringLiteral("recommended")).toStringList()
+                       == QStringList{QStringLiteral("cpp")}
+                && integrationDecision().value(QStringLiteral("preparation")).toString()
+                       == QStringLiteral("FILES_OBSERVED")
+                && qmakeGuidance.contains(QStringLiteral("HYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)"))
+                && qmakeGuidance.contains(QStringLiteral("include($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)"))
+                && !qmakeGuidance.contains(QStringLiteral("find_package(HyRemote"))
+                && !qmakeGuidance.contains(QStringLiteral("nmake install"));
+        conditions.insert(QStringLiteral("acquisition"), QStringLiteral("build-sdk"));
+        setApplicationConditions(conditions);
+        inspectSelectedPaths();
+        ok = ok && guidance(QStringLiteral("cpp")).contains(QStringLiteral("nmake install"))
+                && !guidance(QStringLiteral("cpp")).contains(QStringLiteral("find_package(HyRemote"));
+        m_sdkRoot = savedSdk;
+        m_kitRoot = savedKit;
         m_report = savedReport;
         m_applicationConditions = savedConditions;
         m_selectedIntegrationRoute = savedSelection;

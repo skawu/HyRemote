@@ -242,7 +242,7 @@ ApplicationWindow {
         ActionButton { text: task.actionText; onClicked: task.activated() }
     }
 
-    component RoutePanel: ScrollPage {
+    component RoutePanel: ColumnLayout {
         property int routeIndex: 0
         property var route: hyWorkbench.routes[routeIndex]
         SectionTitle { Layout.fillWidth: true; text: route.title }
@@ -670,7 +670,7 @@ ApplicationWindow {
                     id: routeStack
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.preferredHeight: Math.max(320, Math.min(470, root.height - 250))
+                    Layout.preferredHeight: children[currentIndex].implicitHeight
                     currentIndex: root.currentRoute
                     RoutePanel { objectName: "hyRoutePanel_cpp"; routeIndex: 0; visible: root.currentRoute === 0 }
                     RoutePanel { objectName: "hyRoutePanel_qml"; routeIndex: 1; visible: root.currentRoute === 1 }
@@ -776,6 +776,15 @@ ApplicationWindow {
                     columns: 2
                     rowSpacing: 4
                     columnSpacing: 16
+                    BodyText {
+                        Layout.columnSpan: 2
+                        Layout.fillWidth: true
+                        text: hyWorkbench.connected && hyWorkbench.frameWidth > 0
+                            ? root.label("Verified: an actual frame has been received.", "验证结果：已接收到真实画面。")
+                            : hyWorkbench.connected
+                                ? root.label("Connected; waiting for the first frame.", "已连接，正在等待首帧画面。")
+                                : root.label("No current frame verification result.", "当前没有画面验证结果。")
+                    }
                     BodyText { text: root.tr("stage") + ": " + hyWorkbench.stageText; objectName: "hyStageText" }
                     BodyText { Layout.fillWidth: true; text: root.tr("failure") + ": " + hyWorkbench.failureText; objectName: "hyFailureText" }
                     BodyText { Layout.columnSpan: 2; Layout.fillWidth: true; text: root.tr("nextStep") + ": " + hyWorkbench.nextStep; objectName: "hyNextStepText" }
