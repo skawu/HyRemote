@@ -7,6 +7,7 @@ on:
       - src/runtime/CMakeLists.txt
       - src/runtime/src/quick/hyquicktarget.cpp
       - src/runtime/src/quick/hyquickglpbocapturesource*
+      - src/runtime/src/quick/hyquickglcompactreadback_p.h
       - src/runtime/src/quick/hyquickd3d11stagingcapturesource*
       - src/runtime/src/quick/hyquickcapturebackend_p.h
       - src/runtime/src/detail/hyreadbackframestorage_p.h
@@ -235,11 +236,33 @@ jobs:
               if [ "$scenario" = stop-retry-live ]; then args+=(--stop-retry-live); fi
               timeout 60s xvfb-run -a -s '-screen 0 1920x1080x24 +extension GLX' ./build-r4-gl-source/hyremote-qt68-gl-pbo-source-r4 "${args[@]}" | tee "tmp/r4-source/$loop-$scenario.jsonl" || status=1
             done
+            # Same built fixture, only two new risk-selected runs. The actual
+            # compact-path hit counters are mandatory, not just pixel fallback.
+            args=()
+            if [ "$loop" = threaded ]; then args+=(--resize); fi
+            HYREMOTE_GL_COMPACT_READBACK=1 timeout 60s xvfb-run -a -s '-screen 0 1920x1080x24 +extension GLX' ./build-r4-gl-source/hyremote-qt68-gl-pbo-source-r4 "${args[@]}" | tee "tmp/r4-source/$loop-compact.jsonl" || status=1
           done
           python - <<'PY'
           import json
           from pathlib import Path
           for loop in ("basic", "threaded"):
+              compact = Path(f"tmp/r4-source/{loop}-compact.jsonl").read_text()
+              assert "R4_COMPACT=PASS" in compact and "R4_VERDICT=PASS_SCOPED_CAPTURE_SOURCE" in compact, compact
+              rows = [x.partition("=")[2] for x in compact.splitlines() if x.startswith("R4_RESULT_JSON=")]
+              assert len(rows) == 1, rows
+              result = json.loads(rows[0])
+              expected_size = [800, 450] if loop == "threaded" else [1920, 1080]
+              assert result["final_pixel_size"] == expected_size, result
+              assert result["compact_same"] > 0 and result["compact_patched"] > 0 and result["compact_overflow"] > 0, result
+              assert result["compact_cpu_slots_trimmed"] > 0, result
+              assert result["compact_cpu_compare_skipped_by_gpu"] > 0, result
+              assert result["overflow_cpu_compare_verified"] is True, result
+              assert result["compact_programs_created"] > 0
+              assert result["compact_programs_created"] == result["compact_programs_deleted"], result
+              assert result["compact_ssbo_created"] > 0
+              assert result["compact_ssbo_created"] == result["compact_ssbo_deleted"], result
+              assert result["mapped_cpu_bytes_allocated"] > 0
+              assert result["mapped_cpu_bytes_allocated"] == result["mapped_cpu_bytes_freed"], result
               for scenario, verdict in (("window-destroy", "R4_LIFECYCLE=PASS_WINDOW_DESTROY"),
                                         ("quit-active", "R4_LIFECYCLE=PASS_QUIT_ACTIVE"),
                                         ("quit-concurrent", "R4_LIFECYCLE=PASS_QUIT_CONCURRENT"),

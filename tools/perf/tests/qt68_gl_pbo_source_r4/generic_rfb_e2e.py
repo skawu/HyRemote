@@ -49,6 +49,32 @@ def sample(path):
         return rgb.size, rgb.getpixel((8, 8)), rgb.getpixel((rgb.width - 9, rgb.height - 9))
 
 
+def repair_terminated_trace_tail():
+    """Remove only the final interrupted JSONL append after the host has exited."""
+    trace_name = os.environ.get("HYREMOTE_FRAME_TRACE_FILE")
+    if not trace_name:
+        return
+    trace_path = Path(trace_name)
+    if not trace_path.is_file():
+        return
+    data = trace_path.read_bytes()
+    if not data or data.endswith(b"\n"):
+        return
+    last_newline = data.rfind(b"\n")
+    tail = data[last_newline + 1:]
+    try:
+        json.loads(tail.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        if last_newline < 0:
+            raise RuntimeError("frame trace contains no complete JSONL record before interrupted tail")
+        trace_path.write_bytes(data[:last_newline + 1])
+        print(f"R4_FRAME_TRACE_TRUNCATED_FINAL_BYTES={len(tail)}")
+    else:
+        with trace_path.open("ab") as stream:
+            stream.write(b"\n")
+        print("R4_FRAME_TRACE_FINAL_LINE_TERMINATED=1")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", required=True, type=Path)
@@ -212,6 +238,10 @@ def main():
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait(timeout=5)
+                # The host is now fully exited. Repair only a single
+                # interrupted final append; the strict analyzer still rejects
+                # malformed complete/interior records.
+                repair_terminated_trace_tail()
 
 
 if __name__ == "__main__":
