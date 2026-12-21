@@ -21,6 +21,9 @@ HyRemote 有意保持安装产品精简：**一个共享 Runtime**、可选前�
 
 安装 SDK 与用户 Qt 安装分离。HyRemote 不要求把文件复制到 Qt SDK 树。
 
+
+CMake 安装根的 `HYREMOTE-MANIFEST.txt` 中，`RUNTIME_PRIVATE_TEST_EXPORTS_CONFIGURED` 标明本次 Runtime 构建是否启用内部测试导出（`ON`／`OFF`）；没有 Runtime 时为 `NOT_APPLICABLE`，无法确认时为 `UNKNOWN`。该字段只描述构建设置，不替代实际库符号核验或发布资格。旧清单以及未生成该字段的安装方式不能由缺失推断 `OFF`。
+
 ## 共享 Runtime
 
 正常 Runtime 制品：

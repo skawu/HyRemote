@@ -164,6 +164,9 @@ if(HYREMOTE_BUILD_TESTS)
     target_compile_definitions(hyremote-remoteaccess
         PUBLIC $<BUILD_INTERFACE:HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS=1>
     )
+    set_property(TARGET hyremote-remoteaccess PROPERTY HYREMOTE_PRIVATE_TEST_EXPORTS_CONFIGURED ON)
+else()
+    set_property(TARGET hyremote-remoteaccess PROPERTY HYREMOTE_PRIVATE_TEST_EXPORTS_CONFIGURED OFF)
 endif()
 
 if(HYREMOTE_WITH_VNC)
