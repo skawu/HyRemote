@@ -812,6 +812,49 @@ void testAdoptReadbackStorageNoSecondFullFrame()
         CHECK(!matchesBottomUpReadback(bottomUp, 24, 12, 2, *baseline));
     }
 
+    // Compact GPU records are bottom-up, including partial edge tiles.
+    // Preserve the prior immutable top-down frame; malformed payloads must
+    // leave the fresh destination untouched so the caller can fall back.
+    {
+        using HyRemote::detail::reconstructGlChangedTiles;
+        constexpr std::size_t w = 17, h = 17, bytes = w * h * 4;
+        constexpr std::size_t record = 4 + 16 * 16 * 4;
+        std::array<std::byte, bytes> previous{}, dest{}, expected{};
+        for (std::size_t i = 0; i < bytes; ++i)
+            previous[i] = std::byte(static_cast<unsigned char>(i));
+        expected = previous;
+        std::array<std::byte, 4 + 2 * record> payload{};
+        const std::uint32_t count = 2, edge = 3, first = 0;
+        std::memcpy(payload.data(), &count, 4);
+        std::memcpy(payload.data() + 4, &edge, 4);
+        std::memcpy(payload.data() + 4 + record, &first, 4);
+        std::memset(payload.data() + 8, 0x37, record - 4);
+        std::memset(payload.data() + 8 + record, 0x37, record - 4);
+        std::memset(expected.data() + 16 * 4, 0x37, 4);
+        for (std::size_t y = 1; y < h; ++y)
+            std::memset(expected.data() + y * w * 4, 0x37, 16 * 4);
+        const auto original = previous;
+        const auto apply = [&](std::size_t length) {
+            return reconstructGlChangedTiles(dest.data(), dest.size(),
+                previous.data(), previous.size(), w, h, payload.data(), length);
+        };
+        CHECK(apply(payload.size()));
+        CHECK(dest == expected && previous == original);
+        dest.fill(std::byte{0xA5});
+        const auto untouched = dest;
+        CHECK(!apply(payload.size() - 1) && dest == untouched);
+        const std::uint32_t invalid = 4, overflow = 513, empty = 0;
+        std::memcpy(payload.data() + 4, &first, 4); // duplicate tile
+        CHECK(!apply(payload.size()) && dest == untouched);
+        std::memcpy(payload.data() + 4, &invalid, 4);
+        CHECK(!apply(payload.size()) && dest == untouched);
+        std::memcpy(payload.data(), &overflow, 4);
+        CHECK(!apply(payload.size()) && dest == untouched);
+        std::memcpy(payload.data(), &empty, 4);
+        CHECK(!apply(4) && dest == untouched);
+        CHECK(previous == original);
+    }
+
     // Large Linux frames retain independent mappings only while needed.
     using HyRemote::detail::allocateGlReadbackPixels;
     CHECK(!allocateGlReadbackPixels(0));
