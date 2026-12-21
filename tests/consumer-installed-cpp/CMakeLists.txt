@@ -15,6 +15,13 @@ endif()
 # Acquire the package first so its own Qt-major identity drives the consumer's
 # Qt choice. Selecting Qt6 before `find_package(HyRemote)` lets a system Qt6
 # masquerade as the consumer's runtime even when the SDK is Qt5.
+# An unsupported component probed by an optional integration must not load
+# the package or claim an installed prefix before normal consumption.
+find_package(HyRemote CONFIG QUIET COMPONENTS UnsupportedConsumerFixture)
+get_property(_hyremote_claimed_prefix GLOBAL PROPERTY HYREMOTE_INSTALLED_PACKAGE_PREFIX)
+if(HyRemote_FOUND OR TARGET HyRemote::RemoteAccess OR _hyremote_claimed_prefix)
+    message(FATAL_ERROR "Unsupported HyRemote component probe changed SDK acquisition state")
+endif()
 find_package(HyRemote CONFIG REQUIRED)
 # Independent application modules may each acquire the installed SDK. The
 # second lookup must accept the first lookup's Qt5 export-name aliases.
