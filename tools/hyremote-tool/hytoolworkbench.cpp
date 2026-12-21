@@ -297,6 +297,8 @@ QVariantList HyToolWorkbench::routes() const
     const bool chinese = m_language == ToolLanguage::Chinese;
     const QString warning = mismatchWarningText();
     QVariantList list;
+    const auto decision = integrationDecision();
+    const auto candidates = decision.value(QStringLiteral("candidates")).toStringList();
     for (const RouteInfo &info : std::array<RouteInfo, 4>{
              HyToolWorkbench::routeInfo(QStringLiteral("cpp")),
              HyToolWorkbench::routeInfo(QStringLiteral("qml")),
@@ -312,9 +314,8 @@ QVariantList HyToolWorkbench::routes() const
         const auto build = m_applicationConditions.value(QStringLiteral("build")).toString();
         const auto acquisition = m_applicationConditions.value(QStringLiteral("acquisition")).toString();
         const bool cpp = item.value(QStringLiteral("id")).toString() == QStringLiteral("cpp");
-        const auto decision = integrationDecision();
-        const bool applicable = decision.value(QStringLiteral("candidates")).toStringList().contains(
-            item.value(QStringLiteral("id")).toString());
+        const auto routeId = item.value(QStringLiteral("id")).toString();
+        const bool applicable = candidates.contains(routeId);
         if (applicable) {
             if (cpp && build == QStringLiteral("qmake")) {
                 const auto qmakeStart = deploy.indexOf(QStringLiteral("Qt 5.15 / qmake"));
@@ -323,13 +324,21 @@ QVariantList HyToolWorkbench::routes() const
                 item.insert(QStringLiteral("prerequisites"), localized(chinese,
                     "Qt 5.15.2 MSVC2019 x64 Widgets; qmake installed SDK, Limited. ABI and loaded library still require a real consumer.",
                     "Qt 5.15.2 MSVC2019 x64 Widgets；qmake 安装 SDK，Limited。ABI 和实际加载库仍须通过真实应用确认。"));
-                if (acquisition == QStringLiteral("installed")) {
+                if (acquisition == QStringLiteral("installed") || acquisition == QStringLiteral("build-sdk")) {
                     const auto appStart = deploy.indexOf(chinese ? QStringLiteral("在应用 .pro 中：") : QStringLiteral("In the application .pro:"));
                     if (appStart >= 0)
                         deploy = deploy.mid(appStart);
                     deploy.prepend(localized(chinese,
                         "Set HYREMOTE_PREFIX in the application build environment to the selected installed prefix.\n",
                         "在应用构建环境中将 HYREMOTE_PREFIX 设置为所选 SDK 安装前缀。\n"));
+                    deploy.replace(QStringLiteral("include($HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)"),
+                        QStringLiteral("isEmpty(HYREMOTE_PREFIX): error(\"HYREMOTE_PREFIX must point at the installed HyRemote prefix\")\ninclude($HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)"));
+                    if (acquisition == QStringLiteral("build-sdk")) {
+                        deploy.prepend(localized(chinese,
+                            "In the application's configured x64 MSVC/Qt command prompt, create the SDK build directory first; substitute the actual paths:\n",
+                            "在应用 Kit 已配置的 x64 MSVC/Qt 命令提示符中执行；先创建 SDK 构建目录并替换实际路径：\n")
+                            + QStringLiteral("set \"HYREMOTE_PREFIX=<SDK_INSTALL_PREFIX>\"\ncd /d \"<SDK_BUILD_DIR>\"\nqmake \"<HYREMOTE_SOURCE>\\hyremote.pro\" CONFIG+=release CONFIG-=debug\nnmake\nnmake install\n\n"));
+                    }
                 }
             } else if (build == QStringLiteral("cmake")) {
                 if (cpp) {
@@ -345,22 +354,43 @@ QVariantList HyToolWorkbench::routes() const
                             "#include <HyRemote/RemoteAccess.h>\n// window 是应用的 QQuickWindow*；保持 remote 生命周期。\nHyRemote::RemoteAccess remote(window);\nremote.setPort(5921);\nremote.start();"));
                     }
                 }
+                QString payloadOption = QStringLiteral("-DHYREMOTE_BUILD_CPP_API=ON");
+                if (routeId == QStringLiteral("qml"))
+                    payloadOption += QStringLiteral(" -DHYREMOTE_BUILD_QML_API=ON");
+                else if (routeId == QStringLiteral("generic"))
+                    payloadOption += QStringLiteral(" -DHYREMOTE_WITH_GENERIC_PLUGIN=ON");
+                else if (routeId == QStringLiteral("qpa"))
+                    payloadOption += QStringLiteral(" -DHYREMOTE_WITH_QPA_PROXY=ON");
+                // The helper deploys payloads; it is not a replacement for
+                // installing the application target itself.
+                if (!deploy.contains(QStringLiteral("install(TARGETS MyApp")))
+                    deploy.replace(QStringLiteral("hyremote_deploy(TARGET MyApp"),
+                        QStringLiteral("install(TARGETS MyApp RUNTIME DESTINATION bin)\nhyremote_deploy(TARGET MyApp"));
                 if (acquisition == QStringLiteral("source")) {
                     deploy.replace(QStringLiteral("find_package(HyRemote CONFIG REQUIRED)"),
                                    QStringLiteral("add_subdirectory(third_party/HyRemote EXCLUDE_FROM_ALL)"));
                     deploy.prepend(localized(chinese,
                         "Place the HyRemote source at the chosen path. Do not also find an installed HyRemote instance.\n",
-                        "将 HyRemote 源码置于所选目录；不要同时查找另一份安装 SDK。\n"));
+                        "将 HyRemote 源码置于所选目录；不要同时查找另一份安装 SDK。\n")
+                        + localized(chinese, "Configure the application with these CMake options:\n",
+                                             "配置应用时启用以下 CMake 选项：\n")
+                        + payloadOption + QStringLiteral("\n\n"));
                 } else {
                     deploy.prepend(localized(chinese,
                         "Set CMAKE_PREFIX_PATH to the matching installed SDK prefix. MyApp is your existing CMake target.\n",
                         "将 CMAKE_PREFIX_PATH 指向对应安装 SDK 前缀；MyApp 为现有 CMake target。\n"));
                     if (acquisition == QStringLiteral("build-sdk")) {
                         deploy.prepend(localized(chinese,
-                            "Build and install the public HyRemote source with the application Kit and the required route payload; see the SDK installation guide.\n",
-                            "使用应用实际 Kit 和所需接入载荷构建、安装公开 HyRemote 源码；参见 SDK 安装指南。\n"));
+                            "In the configured application MSVC x64 environment, replace the paths with the actual source, SDK build, Kit and install prefix:\n",
+                            "在应用已配置的 MSVC x64 环境中执行，将占位符替换为实际源码、SDK 构建目录、Kit 和安装前缀：\n")
+                            + QStringLiteral("cmake -S \"<HYREMOTE_SOURCE>\" -B \"<SDK_BUILD_DIR>\" -G Ninja -DCMAKE_BUILD_TYPE=Release \"-DCMAKE_PREFIX_PATH=<APP_QT_KIT>\" \"-DCMAKE_INSTALL_PREFIX=<SDK_INSTALL_PREFIX>\" ")
+                            + payloadOption + QStringLiteral("\ncmake --build \"<SDK_BUILD_DIR>\" --parallel\ncmake --install \"<SDK_BUILD_DIR>\"\n\n"));
                     }
                 }
+                deploy += localized(chinese,
+                    "\nBuild the application using its existing Kit; retain its existing install rule if present rather than adding a duplicate. Install the configured application into the deployment directory, then launch it there.\n",
+                    "\n使用应用现有 Kit 构建；若已有 install 规则，请保留而非重复添加。将配置后的应用安装至部署目录，再从该目录启动。\n")
+                    + QStringLiteral("cmake --build \"<APP_BUILD_DIR>\" --config Release\ncmake --install \"<APP_BUILD_DIR>\" --config Release --prefix \"<APP_DEPLOY_DIR>\"");
             }
         } else if (!m_applicationConditions.isEmpty()) {
             item.insert(QStringLiteral("prerequisites"), localized(chinese,
@@ -514,10 +544,24 @@ QVariantMap HyToolWorkbench::integrationDecision() const
             auto requiredChecks = required;
             if (selected == QStringLiteral("qpa")) requiredChecks << QStringLiteral("qpa-exact");
             bool missing = false, unknown = false;
+            QString missingReason, unknownReason;
             for (const auto &id : requiredChecks) {
                 const auto result = check(id);
-                missing |= result == Result::FailObserved || result == Result::NotApplicable;
-                unknown |= result == Result::UnknownSource || result == Result::NotRun;
+                const bool failed = result == Result::FailObserved || result == Result::NotApplicable;
+                const bool uncertain = result == Result::UnknownSource || result == Result::NotRun;
+                missing |= failed;
+                unknown |= uncertain;
+                if (!failed && !uncertain)
+                    continue;
+                for (const auto &item : m_report.checks) {
+                    if (item.id != id)
+                        continue;
+                    auto &message = failed ? missingReason : unknownReason;
+                    if (message.isEmpty())
+                        message = HySdkInspector::localizedText(item.reason, chinese)
+                            + QStringLiteral(" ") + HySdkInspector::localizedText(item.nextStep, chinese);
+                    break;
+                }
             }
             if (m_sdkRoot.isEmpty() || m_report.checks.isEmpty()) {
                 preparation = QStringLiteral("NOT_INSPECTED");
@@ -527,8 +571,10 @@ QVariantMap HyToolWorkbench::integrationDecision() const
                 preparation = QStringLiteral("CONFLICT");
             } else if (missing) {
                 preparation = QStringLiteral("STATIC_MISSING");
+                preparationReason = missingReason;
             } else if (unknown) {
                 preparation = QStringLiteral("UNKNOWN_SOURCE");
+                preparationReason = unknownReason;
             } else {
                 preparation = QStringLiteral("FILES_OBSERVED");
                 preparationReason = qt5
@@ -538,6 +584,26 @@ QVariantMap HyToolWorkbench::integrationDecision() const
                                 "已观察到所选路线必要文件；尚未验证实际构建、部署及运行。");
             }
         }
+    }
+    if (preparationReason.isEmpty()) {
+        if (preparation == QStringLiteral("CONFLICT"))
+            preparationReason = localized(chinese, "Selected SDK layout, version or architecture conflicts with the route. Select the matching installation and inspect again.",
+                                                   "所选 SDK 布局、版本或架构与路线冲突。请更换匹配的安装目录并重新检查。");
+        else if (preparation == QStringLiteral("STATIC_MISSING"))
+            preparationReason = localized(chinese, "Required payload is missing or disabled. Prepare an SDK with the selected route enabled.",
+                                                   "必要载荷缺失或未启用。请准备包含所选路线的 SDK。");
+        else if (preparation == QStringLiteral("UNKNOWN_SOURCE"))
+            preparationReason = localized(chinese, "Required evidence is unavailable. Verify the SDK source and Kit before continuing.",
+                                                   "缺少必要证据。继续前请核对 SDK 来源与 Kit。");
+        else if (preparation == QStringLiteral("NOT_INSPECTED"))
+            preparationReason = localized(chinese, "Select the installed SDK and inspect it in Prepare SDK.",
+                                                   "请在准备 SDK 步骤中选择安装目录并检查。");
+        else if (preparation == QStringLiteral("NEEDS_ACQUISITION"))
+            preparationReason = localized(chinese, "Choose how to obtain the SDK in Prepare SDK.",
+                                                   "请在准备 SDK 步骤中选择获取方式。");
+        else
+            preparationReason = localized(chinese, "Select an applicable route to see the preparation result.",
+                                                   "选择适用路线后查看其准备状态。");
     }
     return {{QStringLiteral("state"), state}, {QStringLiteral("reason"), reason},
             {QStringLiteral("candidates"), candidates}, {QStringLiteral("recommended"), recommended},
@@ -845,6 +911,10 @@ void HyToolWorkbench::saveDiagnostics()
         QMessageBox::warning(nullptr, localized(chinese, "Save failed", "保存失败"),
             localized(chinese, "Could not save the report. Check local file permissions.",
                       "无法保存报告；请检查本机文件权限。"));
+    } else {
+        const bool chinese = m_language == ToolLanguage::Chinese;
+        QMessageBox::information(nullptr, localized(chinese, "Report saved", "报告已保存"),
+            localized(chinese, "The redacted connection report was saved.", "已保存脱敏连接报告。"));
     }
 }
 
@@ -1455,7 +1525,23 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                        == QStringLiteral("FILES_OBSERVED");
         selectIntegrationRoute(QStringLiteral("qml"));
         ok = ok && integrationDecision().value(QStringLiteral("preparation")).toString()
-                       == QStringLiteral("STATIC_MISSING");
+                       == QStringLiteral("STATIC_MISSING")
+                && !integrationDecision().value(QStringLiteral("preparationReason")).toString().isEmpty();
+        conditions.insert(QStringLiteral("acquisition"), QStringLiteral("source"));
+        setApplicationConditions(conditions);
+        inspectSelectedPaths();
+        selectIntegrationRoute(QStringLiteral("qml"));
+        ok = ok && integrationDecision().value(QStringLiteral("preparation")).toString()
+                       == QStringLiteral("GUIDANCE_ONLY")
+                && guidance(QStringLiteral("qml")).contains(QStringLiteral("add_subdirectory("))
+                && guidance(QStringLiteral("qml")).contains(QStringLiteral("-DHYREMOTE_BUILD_QML_API=ON"))
+                && !guidance(QStringLiteral("qml")).contains(QStringLiteral("find_package(HyRemote"));
+        conditions.insert(QStringLiteral("acquisition"), QStringLiteral("build-sdk"));
+        setApplicationConditions(conditions);
+        inspectSelectedPaths();
+        ok = ok && guidance(QStringLiteral("qml")).contains(QStringLiteral("cmake --install"))
+                && guidance(QStringLiteral("qml")).contains(QStringLiteral("-DHYREMOTE_BUILD_QML_API=ON"));
+        conditions.insert(QStringLiteral("acquisition"), QStringLiteral("installed"));
         conditions.insert(QStringLiteral("source"), QStringLiteral("unchanged"));
         conditions.insert(QStringLiteral("platformEntry"), QStringLiteral("required"));
         setApplicationConditions(conditions);

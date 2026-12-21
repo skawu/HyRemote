@@ -582,11 +582,11 @@ ApplicationWindow {
                     }
                 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#c9c9c9" }
-                SectionTitle { Layout.fillWidth: true; text: root.tr("checks") }
+                SectionTitle { Layout.fillWidth: true; visible: hyWorkbench.applicationConditions.acquisition !== "source" && hyWorkbench.applicationConditions.acquisition !== "build-sdk"; text: root.tr("checks") }
                 BodyText {
                     objectName: "hyEnvironmentEmpty"
                     Layout.fillWidth: true
-                    visible: hyWorkbench.checks.length === 0
+                    visible: hyWorkbench.checks.length === 0 && hyWorkbench.applicationConditions.acquisition !== "source" && hyWorkbench.applicationConditions.acquisition !== "build-sdk"
                     text: root.tr("emptyChecks")
                 }
                 BodyText {
@@ -662,7 +662,9 @@ ApplicationWindow {
                 BodyText {
                     objectName: "hyIntegrationStatusText"
                     Layout.fillWidth: true
-                    text: root.decision.preparationReason || root.label("Real application build and deployment have not been verified.", "尚未验证真实应用构建与部署。")
+                    text: root.decision.selected === hyWorkbench.routes[root.currentRoute].id
+                        ? root.decision.preparationReason
+                        : root.label("Select this route if applicable to see its preparation result.", "若当前路线适用，请选择后查看准备状态。")
                 }
                 StackLayout {
                     id: routeStack
@@ -696,6 +698,14 @@ ApplicationWindow {
                             if (root.integrationStep < 2) {
                                 hyWorkbench.inspectSelectedPaths()
                                 root.integrationStep++
+                                if (root.integrationStep === 2 && root.decision.recommended.length === 1) {
+                                    const suggested = root.decision.recommended[0]
+                                    for (let i = 0; i < hyWorkbench.routes.length; ++i)
+                                        if (hyWorkbench.routes[i].id === suggested) {
+                                            root.currentRoute = i
+                                            break
+                                        }
+                                }
                             } else {
                                 root.currentPage = 2
                                 hostField.forceActiveFocus()
@@ -803,6 +813,10 @@ ApplicationWindow {
                 BodyText { Layout.fillWidth: true; text: root.tr("next") + ": " + hyWorkbench.inspectionSummary.nextStep }
                 BodyText { Layout.fillWidth: true; text: root.tr("stage") + ": " + hyWorkbench.stageText + " · " + hyWorkbench.failureText }
                 BodyText { Layout.fillWidth: true; text: root.tr("nextStep") + ": " + hyWorkbench.nextStep }
+                BodyText {
+                    Layout.fillWidth: true
+                    text: root.label("Copy or save the redacted connection report. SDK inspection is a separate local observation shown in the technical details.", "复制或保存脱敏连接报告；SDK 核对属于独立本机观察，可在技术详情查看。")
+                }
                 Basic.CheckBox { text: root.label("Technical report details", "技术报告详情"); checked: root.diagnosticsDetails; onToggled: root.diagnosticsDetails = checked }
                 SectionTitle { Layout.fillWidth: true; visible: root.diagnosticsDetails; text: root.tr("diagnosticsPreview") }
                 BodyText { Layout.fillWidth: true; text: root.tr("masked") }
