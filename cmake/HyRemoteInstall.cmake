@@ -91,27 +91,40 @@ if(TARGET hyremote-generic-plugin)
     hyremote_target_artifact_name(hyremote-generic-plugin HYREMOTE_PACKAGE_GENERIC_PLUGIN_FILENAME)
 endif()
 
-# One canonical human-readable install manifest for every CMake install entry point. The source
-# identity uses the same fail-closed rule as Runtime build diagnostics: an enclosing consumer repository
-# is never accepted as HyRemote's source SHA. file(GENERATE) keeps BUILD_TYPE truthful for both single-
-# and multi-config generators, then install() places the exact same file at the install root.
+# Runtime already validates the source claim against Git and embeds that
+# result in the binary. Reuse it rather than resolving an install identity
+# separately (which loses the explicit source claim for Git-less archives).
+# Core-only installations retain exact-checkout detection and never infer
+# the enclosing repository or accept an unvalidated cache value.
 set(_hyremote_manifest_source_sha "unknown")
-execute_process(
-    COMMAND git -C "${PROJECT_SOURCE_DIR}" rev-parse --show-toplevel
-    RESULT_VARIABLE _hyremote_manifest_root_rc
-    OUTPUT_VARIABLE _hyremote_manifest_git_root
-    ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(_hyremote_manifest_root_rc EQUAL 0 AND NOT _hyremote_manifest_git_root STREQUAL "")
-    file(REAL_PATH "${PROJECT_SOURCE_DIR}" _hyremote_manifest_source_root)
-    file(REAL_PATH "${_hyremote_manifest_git_root}" _hyremote_manifest_git_root)
-    if(_hyremote_manifest_source_root STREQUAL _hyremote_manifest_git_root)
-        execute_process(
-            COMMAND git -C "${PROJECT_SOURCE_DIR}" rev-parse HEAD
-            RESULT_VARIABLE _hyremote_manifest_git_rc
-            OUTPUT_VARIABLE _hyremote_manifest_git_out
-            ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
-        if(_hyremote_manifest_git_rc EQUAL 0 AND NOT _hyremote_manifest_git_out STREQUAL "")
-            set(_hyremote_manifest_source_sha "${_hyremote_manifest_git_out}")
+set(_hyremote_manifest_source_origin "unknown")
+if(TARGET hyremote-remoteaccess)
+    get_property(_hyremote_runtime_source_sha TARGET hyremote-remoteaccess PROPERTY HYREMOTE_RUNTIME_SOURCE_SHA)
+    get_property(_hyremote_runtime_source_origin TARGET hyremote-remoteaccess PROPERTY HYREMOTE_RUNTIME_SOURCE_ORIGIN)
+    if(NOT _hyremote_runtime_source_sha STREQUAL ""
+       AND _hyremote_runtime_source_origin MATCHES "^(git|supplied|unknown)$")
+        set(_hyremote_manifest_source_sha "${_hyremote_runtime_source_sha}")
+        set(_hyremote_manifest_source_origin "${_hyremote_runtime_source_origin}")
+    endif()
+else()
+    execute_process(
+        COMMAND git -C "${PROJECT_SOURCE_DIR}" rev-parse --show-toplevel
+        RESULT_VARIABLE _hyremote_manifest_root_rc
+        OUTPUT_VARIABLE _hyremote_manifest_git_root
+        ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(_hyremote_manifest_root_rc EQUAL 0 AND NOT _hyremote_manifest_git_root STREQUAL "")
+        file(REAL_PATH "${PROJECT_SOURCE_DIR}" _hyremote_manifest_source_root)
+        file(REAL_PATH "${_hyremote_manifest_git_root}" _hyremote_manifest_git_root)
+        if(_hyremote_manifest_source_root STREQUAL _hyremote_manifest_git_root)
+            execute_process(
+                COMMAND git -C "${PROJECT_SOURCE_DIR}" rev-parse HEAD
+                RESULT_VARIABLE _hyremote_manifest_git_rc
+                OUTPUT_VARIABLE _hyremote_manifest_git_out
+                ERROR_QUIET OUTPUT_STRIP_TRAILING_WHITESPACE)
+            if(_hyremote_manifest_git_rc EQUAL 0 AND NOT _hyremote_manifest_git_out STREQUAL "")
+                set(_hyremote_manifest_source_sha "${_hyremote_manifest_git_out}")
+                set(_hyremote_manifest_source_origin "git")
+            endif()
         endif()
     endif()
 endif()
@@ -148,7 +161,7 @@ endif()
 
 set(_hyremote_manifest_file "${CMAKE_CURRENT_BINARY_DIR}/HYREMOTE-MANIFEST-$<CONFIG>.txt")
 file(GENERATE OUTPUT "${_hyremote_manifest_file}" CONTENT
-"SOURCE_SHA=${_hyremote_manifest_source_sha}\nOS=${_hyremote_manifest_os}\nARCH=${_hyremote_manifest_arch}\nQT_VERSION=${_hyremote_manifest_qt_version}\nBUILD_TYPE=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unknown>\nRUNTIME_PRIVATE_TEST_EXPORTS_CONFIGURED=${_hyremote_manifest_runtime_test_exports}\nCPP=${_hyremote_manifest_cpp}\nQML=${HYREMOTE_PACKAGE_WITH_QML}\nGENERIC=${HYREMOTE_PACKAGE_WITH_GENERIC}\nQPA=${HYREMOTE_PACKAGE_WITH_QPA}\nLISTENER_DEFAULT=0.0.0.0:${HYREMOTE_DEFAULT_PORT}\nAUTHENTICATION_ENABLED=OFF\nAUTHENTICATION_PROFILE=none\nTRANSPORT_ENCRYPTION_ENABLED=OFF\nTRANSPORT_ENCRYPTION_PROFILE=none\nREMOTE_INPUT_DEFAULT=OFF\nTRANSPORT_SECURITY_CAPABILITY=${HYREMOTE_TRANSPORT_SECURITY_AVAILABLE}\n")
+"SOURCE_SHA=${_hyremote_manifest_source_sha}\nSOURCE_ORIGIN=${_hyremote_manifest_source_origin}\nOS=${_hyremote_manifest_os}\nARCH=${_hyremote_manifest_arch}\nQT_VERSION=${_hyremote_manifest_qt_version}\nBUILD_TYPE=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unknown>\nRUNTIME_PRIVATE_TEST_EXPORTS_CONFIGURED=${_hyremote_manifest_runtime_test_exports}\nCPP=${_hyremote_manifest_cpp}\nQML=${HYREMOTE_PACKAGE_WITH_QML}\nGENERIC=${HYREMOTE_PACKAGE_WITH_GENERIC}\nQPA=${HYREMOTE_PACKAGE_WITH_QPA}\nLISTENER_DEFAULT=0.0.0.0:${HYREMOTE_DEFAULT_PORT}\nAUTHENTICATION_ENABLED=OFF\nAUTHENTICATION_PROFILE=none\nTRANSPORT_ENCRYPTION_ENABLED=OFF\nTRANSPORT_ENCRYPTION_PROFILE=none\nREMOTE_INPUT_DEFAULT=OFF\nTRANSPORT_SECURITY_CAPABILITY=${HYREMOTE_TRANSPORT_SECURITY_AVAILABLE}\n")
 install(FILES "${_hyremote_manifest_file}" DESTINATION "." RENAME "HYREMOTE-MANIFEST.txt")
 
 # HyRemoteTool is a product executable installed by this source build, not an external source consumer.

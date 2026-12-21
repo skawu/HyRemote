@@ -129,6 +129,9 @@ target_compile_definitions(hyremote-remoteaccess PRIVATE
     HYREMOTE_DIAGNOSTIC_ARCH="${_hyremote_diagnostic_arch}"
     HYREMOTE_DIAGNOSTIC_BUILD_TYPE="$<CONFIG>"
 )
+# The install manifest must use the same validated source identity as this binary.
+set_property(TARGET hyremote-remoteaccess PROPERTY HYREMOTE_RUNTIME_SOURCE_SHA "${_hyremote_diagnostic_source_sha}")
+set_property(TARGET hyremote-remoteaccess PROPERTY HYREMOTE_RUNTIME_SOURCE_ORIGIN "${_hyremote_diagnostic_source_origin}")
 unset(_hyremote_diagnostic_arch)
 unset(_hyremote_diagnostic_git_out)
 unset(_hyremote_diagnostic_git_rc)
