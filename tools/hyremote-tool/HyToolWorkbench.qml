@@ -17,6 +17,7 @@ ApplicationWindow {
     property alias currentPage: desktopNavigation.currentIndex
     property alias currentRoute: routeTabs.currentIndex
     property int integrationStep: 0
+    property bool diagnosticsDetails: false
     readonly property var decision: hyWorkbench.integrationDecision
     function label(en, zh) { return hyWorkbench.language === "zh" ? zh : en }
     function openIntegration(step) { integrationStep = step; currentPage = 1 }
@@ -319,8 +320,15 @@ ApplicationWindow {
                             currentIndex = before
                     }
                 }
-                ActionButton { text: root.tr("help"); onClicked: helpDialog.open() }
-                ActionButton { objectName: "hyLegacyButton"; text: root.tr("legacy"); onClicked: legacyDialog.open() }
+                ActionButton {
+                    text: root.tr("help")
+                    onClicked: helpMenu.open()
+                    Menu {
+                        id: helpMenu
+                        MenuItem { text: root.tr("help"); onTriggered: helpDialog.open() }
+                        MenuItem { objectName: "hyLegacyButton"; text: root.tr("legacy"); onTriggered: legacyDialog.open() }
+                    }
+                }
             }
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#d0d0d0" }
             Basic.TabBar {
@@ -347,6 +355,11 @@ ApplicationWindow {
             anchors.margins: 4
             spacing: 8
             Text { text: root.tr("version"); font.pixelSize: root.auxPx; color: "#5a5a5a" }
+            Text {
+                visible: hyWorkbench.connected || hyWorkbench.connectionPending
+                text: root.tr("connection") + ": " + hyWorkbench.connectionState
+                font.pixelSize: root.auxPx
+            }
             Item { Layout.fillWidth: true }
             Text {
                 objectName: "hyLanguageNotice"
@@ -790,15 +803,16 @@ ApplicationWindow {
                 BodyText { Layout.fillWidth: true; text: root.tr("next") + ": " + hyWorkbench.inspectionSummary.nextStep }
                 BodyText { Layout.fillWidth: true; text: root.tr("stage") + ": " + hyWorkbench.stageText + " · " + hyWorkbench.failureText }
                 BodyText { Layout.fillWidth: true; text: root.tr("nextStep") + ": " + hyWorkbench.nextStep }
-                SectionTitle { Layout.fillWidth: true; text: root.tr("diagnosticsPreview") }
+                Basic.CheckBox { text: root.label("Technical report details", "技术报告详情"); checked: root.diagnosticsDetails; onToggled: root.diagnosticsDetails = checked }
+                SectionTitle { Layout.fillWidth: true; visible: root.diagnosticsDetails; text: root.tr("diagnosticsPreview") }
                 BodyText { Layout.fillWidth: true; text: root.tr("masked") }
-                Basic.TextArea { objectName: "hyDiagnosticsText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.diagnosticsJson; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#c9c9c9" } }
+                Basic.TextArea { objectName: "hyDiagnosticsText"; visible: root.diagnosticsDetails; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.diagnosticsJson; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#c9c9c9" } }
                 RowLayout { spacing: 8
                     ActionButton { objectName: "hyCopyDiagnostics"; text: root.tr("copyReport"); onClicked: hyWorkbench.copyDiagnostics() }
                     ActionButton { objectName: "hySaveDiagnostics"; text: root.tr("save"); onClicked: hyWorkbench.saveDiagnostics() }
                 }
-                SectionTitle { Layout.fillWidth: true; text: root.tr("sdkSummary") }
-                Basic.TextArea { objectName: "hySdkSummaryText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(130, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.sdkSummary; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#c9c9c9" } }
+                SectionTitle { Layout.fillWidth: true; visible: root.diagnosticsDetails; text: root.tr("sdkSummary") }
+                Basic.TextArea { objectName: "hySdkSummaryText"; visible: root.diagnosticsDetails; Layout.fillWidth: true; Layout.preferredHeight: Math.max(130, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.sdkSummary; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#c9c9c9" } }
             }
         }
     }
