@@ -16,6 +16,15 @@ ApplicationWindow {
 
     property alias currentPage: desktopNavigation.currentIndex
     property alias currentRoute: routeTabs.currentIndex
+    property int integrationStep: 0
+    readonly property var decision: hyWorkbench.integrationDecision
+    function label(en, zh) { return hyWorkbench.language === "zh" ? zh : en }
+    function openIntegration(step) { integrationStep = step; currentPage = 1 }
+    function setCondition(key, value) {
+        const next = Object.assign({}, hyWorkbench.applicationConditions)
+        next[key] = value
+        hyWorkbench.setApplicationConditions(next)
+    }
     property var hyWorkbench: null
     readonly property int titlePx: Math.max(16, Qt.application.font.pixelSize + 2)
     readonly property int bodyPx: Math.max(13, Qt.application.font.pixelSize + 1)
@@ -65,10 +74,10 @@ ApplicationWindow {
                 : (hyWorkbench && hyWorkbench.version === "0.0.0"
                    ? "Development build (unversioned)"
                    : "V" + (hyWorkbench ? hyWorkbench.version : "0.0.0")),
-            environment: zh ? "开发环境" : "Environment",
-            integration: zh ? "集成指导" : "Integration",
-            connection: zh ? "连接验证" : "Connection",
-            diagnostics: zh ? "诊断报告" : "Diagnostics",
+            environment: zh ? "开始" : "Start",
+            integration: zh ? "接入应用" : "Integrate app",
+            connection: zh ? "验证访问" : "Verify access",
+            diagnostics: zh ? "排查故障" : "Troubleshoot",
             help: zh ? "帮助" : "Help",
             language: zh ? "语言" : "Language",
             autoLanguage: zh ? "自动跟随系统" : "Auto (system)",
@@ -197,6 +206,39 @@ ApplicationWindow {
             spacing: 8
         }
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+    }
+
+    component ConditionChoice: Basic.ComboBox {
+        property string conditionKey
+        property var choices
+        Layout.fillWidth: true
+        font.pixelSize: root.bodyPx
+        textRole: "label"
+        valueRole: "value"
+        model: [{value: "unknown", label: root.label("Not sure / select", "不确定 / 请选择")}].concat(choices)
+        currentIndex: {
+            const selected = hyWorkbench.applicationConditions[conditionKey] || "unknown"
+            for (let i = 0; i < model.length; ++i)
+                if (model[i].value === selected) return i
+            return 0
+        }
+        onActivated: root.setCondition(conditionKey, currentValue)
+    }
+
+    component TaskRow: RowLayout {
+        id: task
+        property string heading
+        property string description
+        property string actionText
+        signal activated()
+        Layout.fillWidth: true
+        spacing: 16
+        ColumnLayout {
+            Layout.fillWidth: true
+            SectionTitle { Layout.fillWidth: true; text: task.heading }
+            BodyText { Layout.fillWidth: true; text: task.description }
+        }
+        ActionButton { text: task.actionText; onClicked: task.activated() }
     }
 
     component RoutePanel: ScrollPage {
@@ -397,10 +439,105 @@ ApplicationWindow {
             currentIndex: root.currentPage
 
             ScrollPage {
-                id: environmentPage
                 objectName: "hyEnvironmentPage"
+                SectionTitle { Layout.fillWidth: true; font.pixelSize: Math.max(20, root.titlePx); text: root.label("Enable remote access for an existing Qt application", "让现有 Qt 应用具备远程访问能力") }
+                BodyText { Layout.fillWidth: true; text: root.label("Choose what you need to accomplish.", "选择你现在要完成的工作。") }
+                TaskRow {
+                    heading: root.label("Integrate HyRemote", "接入 HyRemote")
+                    description: root.label("Choose a route, prepare SDK and obtain integration instructions.", "选择适用方式，准备 SDK，获取接入与部署步骤。")
+                    actionText: root.label("Start integration", "开始接入")
+                    onActivated: root.openIntegration(root.integrationStep)
+                }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#d0d0d0" }
+                TaskRow {
+                    heading: root.label("Verify remote access", "验证远程访问")
+                    description: root.label("Observe an actual frame from the running application.", "检查已运行应用是否能连接并返回真实画面。")
+                    actionText: root.label("Start verification", "开始验证")
+                    onActivated: { root.currentPage = 2; hostField.forceActiveFocus() }
+                }
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#d0d0d0" }
+                TaskRow {
+                    heading: root.label("Troubleshoot", "排查问题")
+                    description: root.label("Inspect environment or diagnose connection failures.", "检查集成环境或定位连接、画面故障。")
+                    actionText: root.label("Start troubleshooting", "开始排查")
+                    onActivated: root.currentPage = 3
+                }
+                ActionButton { text: root.label("Need an SDK? View preparation options", "还没有 SDK？查看准备方式"); onClicked: root.openIntegration(1) }
+            }
+
+            ColumnLayout {
+                objectName: "hyIntegrationPage"
+                spacing: 4
+                StackLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    currentIndex: root.integrationStep
+                    ScrollPage {
+                        objectName: "hyApplicationConditionsPage"
+                        SectionTitle { Layout.fillWidth: true; text: root.label("1 Application conditions", "1 应用条件") }
+                        BodyText { Layout.fillWidth: true; text: root.label("Use your application's actual Kit. Declarations are not build or ABI certification.", "请使用应用实际 Kit。声明不等于构建或 ABI 资格。") }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 2
+                            columnSpacing: 12
+                            rowSpacing: 8
+                            BodyText { text: root.label("Target platform","目标平台"); visible: true }
+                            ConditionChoice { conditionKey: "platform"; Accessible.name: root.label("Target platform","目标平台"); visible: true; choices: [{value:"windows-x64",label:root.label("Windows x64","Windows x64")},{value:"other",label:root.label("Other","其他")}] }
+                            BodyText { text: root.label("Application type","应用类型"); visible: true }
+                            ConditionChoice { conditionKey: "application"; Accessible.name: root.label("Application type","应用类型"); visible: true; choices: [{value:"widgets",label:root.label("Qt Widgets","Qt Widgets")},{value:"quick",label:root.label("Qt Quick","Qt Quick")}] }
+                            BodyText { text: root.label("Application compiler","应用编译器"); visible: true }
+                            ConditionChoice { conditionKey: "compiler"; Accessible.name: root.label("Application compiler","应用编译器"); visible: true; choices: [{value:"msvc2019",label:root.label("MSVC 2019","MSVC 2019")},{value:"msvc2022",label:root.label("MSVC 2022","MSVC 2022")},{value:"other",label:root.label("Other","其他")}] }
+                            BodyText { text: root.label("Build system","构建方式"); visible: true }
+                            ConditionChoice { conditionKey: "build"; Accessible.name: root.label("Build system","构建方式"); visible: true; choices: [{value:"qmake",label:root.label("qmake","qmake")},{value:"cmake",label:root.label("CMake","CMake")}] }
+                            BodyText { text: root.label("Application source","业务源码"); visible: true }
+                            ConditionChoice { conditionKey: "source"; Accessible.name: root.label("Application source","业务源码"); visible: true; choices: [{value:"editable",label:root.label("Can modify","可修改")},{value:"unchanged",label:root.label("Keep unchanged","保持不变")}] }
+                            BodyText { text: root.label("Quick preference","Quick 接入偏好"); visible: hyWorkbench.applicationConditions.application === "quick" && hyWorkbench.applicationConditions.source === "editable" }
+                            ConditionChoice { conditionKey: "quickStyle"; Accessible.name: root.label("Quick preference","Quick 接入偏好"); visible: hyWorkbench.applicationConditions.application === "quick" && hyWorkbench.applicationConditions.source === "editable"; choices: [{value:"cpp",label:root.label("Explicit C++","显式 C++")},{value:"qml",label:root.label("Declarative QML","声明式 QML")}] }
+                            BodyText { text: root.label("Platform entry","平台入口"); visible: hyWorkbench.applicationConditions.source === "unchanged" }
+                            ConditionChoice { conditionKey: "platformEntry"; Accessible.name: root.label("Platform entry","平台入口"); visible: hyWorkbench.applicationConditions.source === "unchanged"; choices: [{value:"required",label:root.label("Required","需要")},{value:"not-required",label:root.label("Not required","不需要")}] }
+                        }
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: 3
+                    BodyText { text: root.tr("kitRoot") }
+                    Basic.TextField {
+                        id: kitField
+                        objectName: "hyKitRootField"
+                        Accessible.name: root.tr("kitRoot")
+                        Layout.fillWidth: true
+                        font.pixelSize: root.bodyPx
+                        text: hyWorkbench.kitRoot
+                        onTextEdited: hyWorkbench.setKitRoot(text)
+                    }
+                    ActionButton {
+                        objectName: "hyBrowseKit"
+                        text: root.tr("browse")
+                        Accessible.name: root.tr("browse") + " " + root.tr("kitRoot")
+                        onClicked: { folderDialog.selectSdk = false; folderDialog.open() }
+                    }
+
+                        }
+                        BodyText { Layout.fillWidth: true; text: root.decision.reason }
+                    }
+            ScrollPage {
+                id: environmentPage
+                objectName: "hySdkPreparationPage"
+                SectionTitle { Layout.fillWidth: true; text: root.label("2 Prepare SDK", "2 准备 SDK") }
+                ConditionChoice {
+                    conditionKey: "acquisition"
+                    Accessible.name: root.label("SDK acquisition", "SDK 获取方式")
+                    choices: [{value:"installed",label:root.label("Installed SDK","已有安装 SDK")},
+                              {value:"build-sdk",label:root.label("Build and install SDK","从源码构建并安装 SDK")},
+                              {value:"source",label:root.label("Qt6 source integration","Qt6 源码集成")}]
+                }
+                BodyText {
+                    Layout.fillWidth: true
+                    text: root.label("Use the actual application Kit. A source archive is not an installed SDK. Obtain the source or installed package as appropriate.", "沿用应用实际 Kit。源码压缩包不是已安装 SDK，请按需要获取源码或安装包。")
+                }
+                ActionButton { text: root.label("Public SDK releases", "公开 SDK 发行页"); onClicked: Qt.openUrlExternally("https://github.com/skawu/HyRemote/releases") }
                 GridLayout {
                     Layout.fillWidth: true
+                    visible: !hyWorkbench.applicationConditions.acquisition || hyWorkbench.applicationConditions.acquisition === "unknown" || hyWorkbench.applicationConditions.acquisition === "installed"
                     columns: 3
                     rowSpacing: 8
                     columnSpacing: 12
@@ -420,22 +557,6 @@ ApplicationWindow {
                         Accessible.name: root.tr("browse") + " " + root.tr("sdkRoot")
                         onClicked: { folderDialog.selectSdk = true; folderDialog.open() }
                     }
-                    BodyText { text: root.tr("kitRoot") }
-                    Basic.TextField {
-                        id: kitField
-                        objectName: "hyKitRootField"
-                        Accessible.name: root.tr("kitRoot")
-                        Layout.fillWidth: true
-                        font.pixelSize: root.bodyPx
-                        text: hyWorkbench.kitRoot
-                        onTextEdited: hyWorkbench.setKitRoot(text)
-                    }
-                    ActionButton {
-                        objectName: "hyBrowseKit"
-                        text: root.tr("browse")
-                        Accessible.name: root.tr("browse") + " " + root.tr("kitRoot")
-                        onClicked: { folderDialog.selectSdk = false; folderDialog.open() }
-                    }
                     Item { }
                     ActionButton {
                         objectName: "hyInspectButton"
@@ -443,8 +564,8 @@ ApplicationWindow {
                         Layout.alignment: Qt.AlignLeft
                         Layout.columnSpan: 2
                         text: root.tr("inspect")
-                        enabled: sdkField.text.trim().length > 0 && kitField.text.trim().length > 0
-                        onClicked: { hyWorkbench.setSdkRoot(sdkField.text); hyWorkbench.setKitRoot(kitField.text); hyWorkbench.inspectSelectedPaths() }
+                        enabled: sdkField.text.trim().length > 0 && hyWorkbench.kitRoot.trim().length > 0
+                        onClicked: { hyWorkbench.setSdkRoot(sdkField.text); hyWorkbench.inspectSelectedPaths() }
                     }
                 }
                 Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: "#c9c9c9" }
@@ -458,16 +579,16 @@ ApplicationWindow {
                 BodyText {
                     objectName: "hyEnvironmentSummary"
                     Layout.fillWidth: true
-                    visible: hyWorkbench.checks.length > 0
+                    visible: hyWorkbench.checks.length > 0 && hyWorkbench.applicationConditions.acquisition !== "source" && hyWorkbench.applicationConditions.acquisition !== "build-sdk"
                     text: hyWorkbench.inspectionSummary.label + " · " + hyWorkbench.inspectionSummary.reason
                 }
                 BodyText {
                     Layout.fillWidth: true
-                    visible: hyWorkbench.checks.length > 0
+                    visible: hyWorkbench.checks.length > 0 && hyWorkbench.applicationConditions.acquisition !== "source" && hyWorkbench.applicationConditions.acquisition !== "build-sdk"
                     text: root.tr("next") + ": " + hyWorkbench.inspectionSummary.nextStep
                 }
                 Repeater {
-                    model: hyWorkbench.checks
+                    model: hyWorkbench.applicationConditions.acquisition === "source" || hyWorkbench.applicationConditions.acquisition === "build-sdk" ? [] : hyWorkbench.checks
                     Rectangle {
                         Layout.fillWidth: true
                         radius: 0
@@ -497,7 +618,24 @@ ApplicationWindow {
 
             ScrollPage {
                 id: integrationPage
-                objectName: "hyIntegrationPage"
+                objectName: "hyRouteGuidancePage"
+                SectionTitle { Layout.fillWidth: true; text: root.label("3 Integrate and deploy", "3 接入与部署") }
+                BodyText { Layout.fillWidth: true; text: root.decision.reason }
+                BodyText { Layout.fillWidth: true; text: root.label("Recommended: ", "推荐：") + ((root.decision.recommended || []).map(root.shortRoute).join(" / ") || root.label("not determined", "尚未确定")) }
+                RowLayout {
+                    Layout.fillWidth: true
+                    ActionButton {
+                        text: root.label("Choose displayed route", "选择当前路线")
+                        enabled: (root.decision.candidates || []).indexOf(hyWorkbench.routes[root.currentRoute].id) >= 0
+                        onClicked: hyWorkbench.selectIntegrationRoute(hyWorkbench.routes[root.currentRoute].id)
+                    }
+                    BodyText {
+                        Layout.fillWidth: true
+                        text: root.decision.selected === hyWorkbench.routes[root.currentRoute].id
+                            ? root.label("Selected for this application", "已选为本应用接入路线")
+                            : root.label("Reference only until selected", "未选为当前路线，仅供参考")
+                    }
+                }
                 Basic.TabBar {
                     id: routeTabs
                     objectName: "hyRouteTabs"
@@ -508,29 +646,10 @@ ApplicationWindow {
                     NavButton { objectName: "hyRouteTab_generic"; text: root.shortRoute("generic") }
                     NavButton { objectName: "hyRouteTab_qpa"; text: root.shortRoute("qpa") }
                 }
-                Rectangle {
-                    objectName: "hyIntegrationStatus"
+                BodyText {
+                    objectName: "hyIntegrationStatusText"
                     Layout.fillWidth: true
-                    radius: 0
-                    color: {
-                        const status = hyWorkbench.inspectionSummary.status || ""
-                        if (status === "MISMATCH" || status === "STATIC_MISSING") return "#fff2e8"
-                        if (status === "UNKNOWN_SOURCE") return "#f4f0e8"
-                        if (status === "STATIC_PASS") return "#e8f5ee"
-                        return "#eef3f7"
-                    }
-                    border.color: "#c9c9c9"
-                    implicitHeight: statusColumn.implicitHeight + 16
-                    ColumnLayout {
-                        id: statusColumn
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        anchors.margins: 8
-                        spacing: 4
-                        Text { objectName: "hyIntegrationStatusText"; Layout.fillWidth: true; text: hyWorkbench.inspectionSummary.label + " · " + hyWorkbench.inspectionSummary.reason; font.pixelSize: root.bodyPx; font.bold: true; color: "#252525"; wrapMode: Text.WordWrap }
-                        Text { objectName: "hyIntegrationStatusNext"; Layout.fillWidth: true; text: root.tr("next") + ": " + hyWorkbench.inspectionSummary.nextStep; font.pixelSize: root.auxPx; color: "#454545"; wrapMode: Text.WordWrap }
-                    }
+                    text: root.decision.preparationReason || root.label("Real application build and deployment have not been verified.", "尚未验证真实应用构建与部署。")
                 }
                 StackLayout {
                     id: routeStack
@@ -545,9 +664,39 @@ ApplicationWindow {
                 }
             }
 
+
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    Layout.bottomMargin: 8
+                    ActionButton { text: root.label("Back", "返回"); onClicked: { if (root.integrationStep > 0) root.integrationStep--; else root.currentPage = 0 } }
+                    Item { Layout.fillWidth: true }
+                    ActionButton {
+                        objectName: "hyIntegrationNext"
+                        primary: true
+                        text: root.integrationStep === 0 ? root.label("Prepare SDK", "准备 SDK")
+                            : root.integrationStep === 1 ? root.label("View integration instructions", "查看接入步骤")
+                            : root.label("Verify running app", "验证已运行应用")
+                        onClicked: {
+                            if (root.integrationStep < 2) {
+                                hyWorkbench.inspectSelectedPaths()
+                                root.integrationStep++
+                            } else {
+                                root.currentPage = 2
+                                hostField.forceActiveFocus()
+                            }
+                        }
+                    }
+                }
+            }
+
             ScrollPage {
                 id: connectionPage
                 objectName: "hyConnectionPage"
+                SectionTitle { Layout.fillWidth: true; text: root.label("Verify a running application", "验证已运行应用") }
+                BodyText { Layout.fillWidth: true; text: root.label("Start the integrated application first. Use loopback or a trusted isolated network. Verification is read-only; default RFB is unencrypted.", "请先启动已接入应用，使用回环或可信隔离网络。本次验证仅观察画面；默认 RFB 未加密。") }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
@@ -559,7 +708,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 100
                         font.pixelSize: root.bodyPx
-                        text: "127.0.0.1"
+                        text: ""
+                        placeholderText: root.label("Enter running app address", "输入已运行应用地址")
                         enabled: !hyWorkbench.connectionPending && !hyWorkbench.connected
                     }
                     BodyText { text: root.tr("port") }
@@ -629,6 +779,17 @@ ApplicationWindow {
             ScrollPage {
                 id: diagnosticsPage
                 objectName: "hyDiagnosticsPage"
+                SectionTitle { Layout.fillWidth: true; text: root.label("Find and resolve a problem", "定位并解决问题") }
+                BodyText { Layout.fillWidth: true; text: root.label("Inspect the SDK/Kit or verify the running application. A failure is a client observation, not a confirmed host root cause.", "检查 SDK/Kit 或验证已运行应用。连接失败是客户端观察，不等于已确定宿主根因。") }
+                RowLayout {
+                    Layout.fillWidth: true
+                    ActionButton { text: root.tr("inspect"); onClicked: root.openIntegration(1) }
+                    ActionButton { text: root.tr("connection"); onClicked: root.currentPage = 2 }
+                }
+                BodyText { Layout.fillWidth: true; text: hyWorkbench.inspectionSummary.label + " · " + hyWorkbench.inspectionSummary.reason }
+                BodyText { Layout.fillWidth: true; text: root.tr("next") + ": " + hyWorkbench.inspectionSummary.nextStep }
+                BodyText { Layout.fillWidth: true; text: root.tr("stage") + ": " + hyWorkbench.stageText + " · " + hyWorkbench.failureText }
+                BodyText { Layout.fillWidth: true; text: root.tr("nextStep") + ": " + hyWorkbench.nextStep }
                 SectionTitle { Layout.fillWidth: true; text: root.tr("diagnosticsPreview") }
                 BodyText { Layout.fillWidth: true; text: root.tr("masked") }
                 Basic.TextArea { objectName: "hyDiagnosticsText"; Layout.fillWidth: true; Layout.preferredHeight: Math.max(220, contentHeight + topPadding + bottomPadding); readOnly: true; selectByMouse: true; font.family: "Consolas"; font.pixelSize: root.codePx; text: hyWorkbench.diagnosticsJson; wrapMode: TextEdit.Wrap; background: Rectangle { color: "#ffffff"; border.color: "#c9c9c9" } }

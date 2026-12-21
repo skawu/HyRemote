@@ -852,7 +852,7 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         auto *window = qobject_cast<QQuickWindow *>(root);
         QQuickItem *navLanguage = findItem(root, QStringLiteral("hyNavEnvironment"));
         const QString expectedNav = lang == QStringLiteral("zh")
-            ? QStringLiteral("开发环境") : QStringLiteral("Environment");
+            ? QStringLiteral("开始") : QStringLiteral("Start");
         const QString expectedTitle = lang == QStringLiteral("zh")
             ? QStringLiteral("HyRemoteTool · 华颜远程开发工具")
             : QStringLiteral("HyRemoteTool · Developer Workbench");
@@ -925,15 +925,16 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 ++switchFailed;
             }
         }
-        struct ButtonCheck { const char *name; int page; };
+        struct ButtonCheck { const char *name; int page; int step = 0; };
         const ButtonCheck buttonChecks[] = {
-            {"hyBrowseSdk", 0}, {"hyBrowseKit", 0}, {"hyInspectButton", 0},
+            {"hyBrowseSdk", 1, 1}, {"hyBrowseKit", 1, 0}, {"hyInspectButton", 1, 1},
             {"hyConnectButton", 2}, {"hySampleButton", 2},
-            {"hyCopyCode_cpp", 1}, {"hyCopyGuide_cpp", 1}, {"hyCopyDiagnostics", 3},
+            {"hyCopyCode_cpp", 1, 2}, {"hyCopyGuide_cpp", 1, 2}, {"hyCopyDiagnostics", 3},
             {"hyLegacyButton", 0}
         };
         for (const ButtonCheck &spec : buttonChecks) {
             root->setProperty("currentPage", spec.page);
+            root->setProperty("integrationStep", spec.step);
             root->setProperty("currentRoute", 0);
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             auto *button = findItem(root, QString::fromLatin1(spec.name));
@@ -966,7 +967,8 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             || !horizontallyVisible(endButton) || !horizontallyVisible(sampleButton)
             || !port || port->property("text").toString() != QStringLiteral("5921")
             || !port->property("validPort").toBool()
-            || !connectButton->isEnabled() || cancelButton->isEnabled()
+            || !host || !host->property("text").toString().isEmpty()
+            || connectButton->isEnabled() || cancelButton->isEnabled()
             || endButton->isEnabled() || sampleButton->isEnabled()) {
             std::fprintf(stdout, "TOOL_WORKBENCH_CONNECTION width=%d height=%d lang=%s host=%d port=%d connect=%d cancel=%d end=%d sample=%d validPort=%d enabled=%d/%d/%d/%d\n",
                      width, height, qPrintable(lang), horizontallyVisible(host), horizontallyVisible(port),
@@ -978,7 +980,10 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             layoutOk = false;
             ++keyButtonFailed;
         }
-        if (port && connectButton) {
+        if (port && connectButton && host) {
+            host->setProperty("text", QStringLiteral("127.0.0.1"));
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            layoutOk = connectButton->isEnabled() && layoutOk;
             for (const QString &invalid : {QStringLiteral("5,921"), QStringLiteral("0"),
                                             QStringLiteral("65536"), QStringLiteral("abc")}) {
                 port->setProperty("text", invalid);
@@ -994,6 +999,7 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
                 }
             }
             port->setProperty("text", QStringLiteral("5921"));
+            host->setProperty("text", QString{});
             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
             auto *hint = findItem(root, QStringLiteral("hyPortHint"));
             if (!hint || hint->isVisible()) {
@@ -1006,6 +1012,7 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
         layoutOk = textFits(QStringLiteral("hyDiagnosticsText"))
                 && textFits(QStringLiteral("hySdkSummaryText")) && layoutOk;
         root->setProperty("currentPage", 1);
+        root->setProperty("integrationStep", 2);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         const char *routeIds[] = {"cpp", "qml", "generic", "qpa"};
         for (int route = 0; route < 4; ++route) {
@@ -1033,7 +1040,8 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
             }
         }
         root->setProperty("currentRoute", 0);
-        root->setProperty("currentPage", 0);
+        root->setProperty("currentPage", 1);
+        root->setProperty("integrationStep", 1);
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         auto *empty = findItem(root, QStringLiteral("hyEnvironmentEmpty"));
         if (!empty || !empty->isVisible() || empty->property("text").toString().isEmpty()
