@@ -3,6 +3,7 @@
 // NOT RELEASE QUALIFIED. Reads only a non-multisampled default framebuffer
 // before swap; other window targets retain the public Qt fallback.
 #include "quick/quick_gl_pbo_capture_source.hpp"
+#include "quick/hyquickglcompactreadback_p.h"
 #include "quick/quick_capture_capability.hpp"
 #include "quick/quick_gl_pbo_map_policy.hpp"
 #include "quick/quick_readback_timing.hpp"
@@ -83,6 +84,10 @@ std::atomic<unsigned> g_quickGlPboWorkersCreated{0};
 std::atomic<unsigned> g_quickGlPboWorkersRetired{0};
 std::atomic<unsigned> g_quickGlPboBuffersDeleted{0};
 std::atomic<unsigned> g_quickGlPboInvalidations{0};
+std::atomic<unsigned> g_quickGlCompactSame{0}, g_quickGlCompactPatched{0}, g_quickGlCompactOverflow{0};
+std::atomic<unsigned> g_quickGlCompactCpuSlotsTrimmed{0};
+std::atomic<unsigned> g_quickGlCpuCompareCalls{0};
+std::atomic<unsigned> g_quickGlCompactCpuCompareSkippedByGpu{0};
 // Test-only deterministic fault injection and proof that a foreign Core
 // thread really posted into the still-active Qt GUI event loop.
 std::atomic<unsigned> g_quickGlStopPostRejectBudget{0};
@@ -180,23 +185,30 @@ struct GlRetireJob {
     // #790: an idle-release command, not a readback. It runs only on the
     // worker that owns the GL context which created the PBO name.
     bool idleRelease = false;
+    std::weak_ptr<const hyremote::FrameStorage> previousStorage{};
+    std::uint64_t serial = 0, previousSerial = 0;
+    std::size_t capacity = 0;
 };
 
 struct GlRetireResult {
     GlRetireJob job;
     // Owned RGBA rows in top-down order. GL readPixels writes bottom-up, so
     // the retire worker normalizes row order inside the mapped PBO window.
-    std::shared_ptr<std::byte> pixels; // null on failure
+    std::shared_ptr<std::byte> pixels; // null on reuse or failure
     const char *failure = nullptr;
+    std::shared_ptr<const hyremote::FrameStorage> reusedStorage{};
+    GLuint nextPbo = 0;
+    std::size_t nextCapacity = 0;
+    bool retireSession = false;
 };
 
 class GlRetireWorker final : public QThread {
 public:
     GlRetireWorker(QOpenGLContext *context, QOffscreenSurface *surface,
                    std::function<void(GlRetireResult &&)> onResult,
-                   std::function<void()> onReady = {})
+                   std::function<void()> onReady = {}, bool compactAllowed = false)
         : m_context(context), m_surface(surface), m_onResult(std::move(onResult)),
-          m_onReady(std::move(onReady))
+          m_onReady(std::move(onReady)), m_compactAllowed(compactAllowed)
     {
     }
 
@@ -292,6 +304,15 @@ protected:
         }
         auto *gl = m_context->extraFunctions();
         gl->initializeOpenGLFunctions();
+#if defined(__linux__) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const auto format = m_context->format();
+        const auto major = format.majorVersion(), minor = format.minorVersion();
+        const bool compute = m_context->isOpenGLES()
+            ? (major > 3 || (major == 3 && minor >= 1))
+            : (major > 4 || (major == 4 && minor >= 3));
+        m_compactEnabled = m_compactAllowed && compute
+            && qEnvironmentVariableIntValue("HYREMOTE_GL_COMPACT_READBACK") == 1;
+#endif
         m_ready.store(true, std::memory_order_release);
         if (m_onReady)
             m_onReady();
@@ -311,6 +332,8 @@ protected:
             }
             retireOne(gl, std::move(job));
         }
+        releaseCompact(gl);
+        m_readbackBuffers.reset();
         m_ready.store(false, std::memory_order_release);
         const GLuint buffer = m_ownedBuffer.exchange(0, std::memory_order_acq_rel);
         if (buffer) {
@@ -329,6 +352,9 @@ private:
     // submission allocates again in the render callback.
     void idleRelease(QOpenGLExtraFunctions *gl)
     {
+        m_compareCooldown = 0;
+        releaseCompact(gl);
+        m_readbackBuffers.reset();
         const GLuint buffer = m_takeIdleBuffer ? m_takeIdleBuffer() : 0;
         if (!buffer)
             return;
@@ -339,6 +365,67 @@ private:
         }
         gl->glDeleteBuffers(1, &buffer);
         ++g_quickGlPboBuffersDeleted;
+    }
+
+    void releaseCompact(QOpenGLExtraFunctions *gl)
+    {
+        m_compact.reset(gl);
+        if (m_referencePbo) {
+            gl->glDeleteBuffers(1, &m_referencePbo);
+            ++g_quickGlPboBuffersDeleted;
+        }
+        m_referencePbo = 0;
+        m_referenceCapacity = 0;
+        m_referenceSerial = 0;
+    }
+
+    // Swap only after the worker has finished every GPU read. The source's
+    // conversion slot is still occupied; onRetireResult installs the next
+    // writable name under State::mutex before allowing another submission.
+    void rotateCompact(QOpenGLExtraFunctions *gl, const GlRetireJob &job,
+                       GlRetireResult &result)
+    {
+        GLuint next = m_referencePbo;
+        std::size_t capacity = m_referenceCapacity;
+        if (!next) {
+            GLint oldPack = 0;
+            gl->glGetIntegerv(kPackBinding, &oldPack);
+            gl->glGenBuffers(1, &next);
+            if (!next)
+                return;
+            gl->glBindBuffer(kPackTarget, next); // create shared object
+            gl->glBindBuffer(kPackTarget, static_cast<GLuint>(oldPack));
+            const bool created = gl->glGetError() == GL_NO_ERROR;
+            auto fence = created ? gl->glFenceSync(kFenceGpu, 0) : nullptr;
+            bool complete = false;
+            if (fence) {
+                gl->glFlush();
+                for (int poll = 0; poll < 20 && !m_abort.load(std::memory_order_acquire); ++poll) {
+                    const auto status = gl->glClientWaitSync(fence, 0, 5'000'000ULL);
+                    if (status == kAlready || status == kSatisfied) { complete = true; break; }
+                    if (status != kTimedOut) break;
+                }
+                gl->glDeleteSync(fence);
+            }
+            if (!complete || gl->glGetError() != GL_NO_ERROR) {
+                gl->glDeleteBuffers(1, &next);
+                m_compactEnabled = false;
+                releaseCompact(gl);
+                return;
+            }
+            ++g_quickGlPboBuffersCreated;
+            capacity = 0; // render callback allocates the backing store
+        }
+        m_referencePbo = job.pbo;
+        m_referenceCapacity = job.capacity;
+        m_referenceSerial = job.serial;
+        m_referenceWidth = job.width;
+        m_referenceHeight = job.height;
+        m_referenceDpr = job.dpr;
+        m_referenceEpoch = job.contextEpoch;
+        m_ownedBuffer.store(next, std::memory_order_release);
+        result.nextPbo = next;
+        result.nextCapacity = capacity;
     }
 
     void retireOne(QOpenGLExtraFunctions *gl, GlRetireJob job)
@@ -383,13 +470,73 @@ private:
         const bool mappable =
             glPboReadbackMappable(readbackWidth, readbackHeight);
         std::shared_ptr<std::byte> owned;
+        std::shared_ptr<const hyremote::FrameStorage> reused;
         // #967 review: name the actual failure. One opaque "could not map"
         // reason used to hide a geometry-admission defect, a driver map
         // failure and a CPU allocation failure behind the same string.
         const char *mapFailure = nullptr;
+        bool gpuConfirmedDifferent = false;
+        bool compactReady = mappable && m_compactEnabled && job.serial != 0
+            && bytes <= GlCompactReadback::maxFrameBytes && bytes >= 256u * 1024u
+            && job.capacity <= GlCompactReadback::maxFrameBytes;
+        if (compactReady)
+            compactReady = m_compact.initialize(gl, m_context->isOpenGLES());
+        if (!compactReady)
+            releaseCompact(gl);
+        if (compactReady && m_referencePbo && job.previousSerial != 0
+            && job.previousSerial == m_referenceSerial
+            && job.contextEpoch == m_referenceEpoch && job.width == m_referenceWidth
+            && job.height == m_referenceHeight && job.dpr == m_referenceDpr) {
+            auto previous = job.previousStorage.lock();
+            std::optional<hyremote::PlaneView> plane;
+            if (previous) {
+                try { plane = previous->mapRead(0); } catch (...) {}
+            }
+            const std::size_t row = static_cast<std::size_t>(readbackWidth) * 4u;
+            if (plane && plane->data && plane->stride == row && plane->bytes == bytes) {
+                using Outcome = GlCompactReadback::Outcome;
+                const auto outcome = m_compact.extract(gl, m_referencePbo, job.pbo,
+                    readbackWidth, readbackHeight,
+                    [&](const std::byte *payload, std::size_t length) noexcept {
+                        owned = m_readbackBuffers.acquire(bytes);
+                        return owned && reconstructGlChangedTiles(owned.get(), bytes,
+                            plane->data, plane->bytes, readbackWidth, readbackHeight, payload, length);
+                    }, [&] { return m_abort.load(std::memory_order_acquire); });
+                if (outcome == Outcome::Unsafe) {
+                    if (job.fence) gl->glDeleteSync(job.fence);
+                    job.fence = nullptr;
+                    GlRetireResult failure{std::move(job), nullptr, "GL compact comparison did not retire"};
+                    failure.retireSession = true;
+                    deliver(std::move(failure));
+                    return;
+                }
+                if (outcome == Outcome::Same) {
+                    reused = std::move(previous);
+                    ++g_quickGlCompactSame;
+                    g_quickGlCompactCpuSlotsTrimmed.fetch_add(
+                        m_readbackBuffers.trimUnused(), std::memory_order_relaxed);
+                } else if (outcome == Outcome::Patched) {
+                    ++g_quickGlCompactPatched;
+                } else if (outcome == Outcome::Overflow) {
+                    ++g_quickGlCompactOverflow;
+                    gpuConfirmedDifferent = true;
+                    ++g_quickGlCompactCpuCompareSkippedByGpu;
+                } else if (outcome == Outcome::ChangedFallback) {
+                    gpuConfirmedDifferent = true;
+                    ++g_quickGlCompactCpuCompareSkippedByGpu;
+                }
+                if (outcome != Outcome::Patched) owned.reset();
+                // Overflow permits another attempt; a failed GL program or
+                // command does not. Drop auxiliary resources before fallback.
+                if (!m_compact.initialize(gl, m_context->isOpenGLES())) {
+                    compactReady = false;
+                    releaseCompact(gl);
+                }
+            }
+        }
         if (!mappable) {
             mapFailure = "GL capture geometry cannot become an owned CPU frame";
-        } else {
+        } else if (!owned && !reused) {
             GLint oldPack = 0;
             gl->glGetIntegerv(kPackBinding, &oldPack);
             gl->glBindBuffer(kPackTarget, job.pbo);
@@ -398,40 +545,55 @@ private:
             if (!mapped) {
                 mapFailure = "GL PBO map returned no CPU address";
             } else {
-                try {
-                    owned = std::shared_ptr<std::byte>(
-                        new (std::nothrow) std::byte[bytes],
-                        std::default_delete<std::byte[]>());
-                } catch (...) {
-                    owned.reset();
+                const std::size_t rowBytes =
+                    static_cast<std::size_t>(readbackWidth) * 4u;
+                // An unchanged capture retains its new request/time metadata,
+                // but shares the already published immutable pixel storage.
+                // Only a weak reference crosses the submission queue. A miss
+                // backs off for three captures; every capture still delivers
+                // the original fresh pixels through the normal copy path.
+                HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
+                if (m_compareCooldown > 0) {
+                    --m_compareCooldown;
+                } else if (!gpuConfirmedDifferent) {
+                    if (auto previous = job.previousStorage.lock()) {
+                        ++g_quickGlCpuCompareCalls;
+                        if (matchesBottomUpReadback(mapped, bytes, rowBytes,
+                                                    readbackHeight, *previous))
+                            reused = std::move(previous);
+                        else
+                            m_compareCooldown = 3;
+                    }
                 }
-                if (!owned)
-                    mapFailure = "GL PBO CPU frame allocation failed";
-                else {
-                    // #1152 review: read each GPU bottom-up row once and write
-                    // it straight into its top-down CPU destination. This
-                    // removes the later in-place row-swap scratch/2x copies;
-                    // the mapped pointer never outlives this scope.
-                    HYREMOTE_P1_SCOPE(QuickGlCpuRepack);
-                    const std::size_t rowBytes =
-                        static_cast<std::size_t>(readbackWidth) * 4u;
-                    for (std::size_t y = 0; y < readbackHeight; ++y) {
-                        std::memcpy(owned.get()
-                                        + (readbackHeight - y - 1u) * rowBytes,
-                                    mapped + y * rowBytes, rowBytes);
+                if (!reused) {
+                    owned = m_readbackBuffers.acquire(bytes);
+                    if (!owned)
+                        mapFailure = "GL PBO CPU frame allocation failed";
+                    else {
+                        // Copy bottom-up GL rows straight into top-down CPU storage.
+                        for (std::size_t y = 0; y < readbackHeight; ++y) {
+                            std::memcpy(owned.get()
+                                            + (readbackHeight - y - 1u) * rowBytes,
+                                        mapped + y * rowBytes, rowBytes);
+                        }
                     }
                 }
                 if (!gl->glUnmapBuffer(kPackTarget) && mapFailure == nullptr)
                     mapFailure = "GL PBO unmap failed";
+                if (reused && mapFailure == nullptr)
+                    m_readbackBuffers.trimUnused();
             }
             gl->glBindBuffer(kPackTarget, GLuint(oldPack));
         }
         if (job.fence)
             gl->glDeleteSync(job.fence);
         job.fence = nullptr;
-        const bool mappedOk = owned != nullptr && mapFailure == nullptr;
-        deliver(GlRetireResult{std::move(job), mappedOk ? std::move(owned) : nullptr,
-                               mapFailure});
+        const bool mappedOk = (owned || reused) && mapFailure == nullptr;
+        GlRetireResult result{std::move(job), mappedOk ? std::move(owned) : nullptr,
+                               mapFailure, mappedOk ? std::move(reused) : nullptr};
+        if (mappedOk && compactReady && !m_abort.load(std::memory_order_acquire))
+            rotateCompact(gl, result.job, result);
+        deliver(std::move(result));
     }
 
     void failQueued(const char *reason)
@@ -472,6 +634,16 @@ private:
     std::atomic<bool> m_ready{false};
     std::atomic<GLuint> m_ownedBuffer{0};
     std::atomic<int> m_testDelayMs{0};
+    unsigned m_compareCooldown = 0; // retire worker thread only
+    GlReadbackBuffers m_readbackBuffers;
+    const bool m_compactAllowed;
+    bool m_compactEnabled = false;
+    GlCompactReadback m_compact;
+    GLuint m_referencePbo = 0;
+    std::size_t m_referenceCapacity = 0;
+    std::uint64_t m_referenceSerial = 0, m_referenceEpoch = 0;
+    int m_referenceWidth = 0, m_referenceHeight = 0;
+    float m_referenceDpr = 0;
 };
 
 class GlPboCaptureSource final : public hyremote::CaptureSource
@@ -547,6 +719,9 @@ public:
         // One outstanding CPU conversion per source, independent of the GL fence.
         bool cpuConversionPending = false;
         std::vector<hyremote::CaptureRequest> converting;
+        std::weak_ptr<const hyremote::FrameStorage> lastReadbackStorage;
+        std::uint64_t readbackSerial = 0, lastReadbackSerial = 0;
+        bool compactDisabled = false;
         int pixelWidth = 0;
         int pixelHeight = 0;
         float dpr = 1.0f;
@@ -690,6 +865,7 @@ public:
         s->queued.clear();
         s->inFlight.clear();
         s->converting.clear();
+        s->lastReadbackStorage.reset();
         s->cpuConversionPending = false;
         // A queued GUI dispatch from an earlier Session may never have run.
         // Never let its posted-token suppress the first request of this
@@ -717,6 +893,7 @@ public:
         s->dispatcher = new QObject;
         s->workerStopRequested = false;
         s->workerFailed = false;
+        s->compactDisabled = false;
         s->idleRelease.clear();
         s->onFrame = std::move(frameHandler);
         s->onEvent = std::move(eventHandler);
@@ -1026,19 +1203,24 @@ public:
         std::lock_guard<std::mutex> guard(s->mutex);
         if (!s->active || !s->retireWorker)
             return;
+        s->lastReadbackStorage.reset();
         s->idleRelease.latch();
         maybeQueueIdleRelease(*s);
     }
 
 private:
-    // Caller holds s.mutex. A natural Qt render with no capture demand and no
-    // worker lifecycle work has no reason to touch GL or create a worker.
-    static bool hasGlRenderWork(const State &s) noexcept
+    // Caller holds s.mutex. A retained worker alone is not render work:
+    // with no pending capture, keep the same-context session without entering
+    // Qt external commands or querying GL state on every natural frame.
+    // A different context must still retire the old worker; pending batches
+    // must still pass all the existing target and capability checks.
+    static bool hasGlRenderWork(const State &s, QOpenGLContext *renderCtx) noexcept
     {
+        const bool contextChanged = s.retireWorker
+            && (!renderCtx || s.workerRenderContext.data() != renderCtx);
         return !s.queued.empty() || !s.inFlight.empty() || !s.converting.empty()
-            || s.gpuPending || s.cpuConversionPending
-            || s.retireWorker != nullptr || s.workerStopRequested
-            || s.workerFailed || s.idleRelease.pending();
+            || s.gpuPending || s.cpuConversionPending || contextChanged
+            || s.workerStopRequested || s.workerFailed || s.idleRelease.pending();
     }
 
     // Caller holds s.mutex. Every arm/render/abandon advances the ticket, so
@@ -1163,6 +1345,7 @@ private:
         s.pboCapacityBytes = 0;
         s.pixelWidth = 0;
         s.pixelHeight = 0;
+        s.lastReadbackStorage.reset();
     }
 
     template<bool InjectAllocationFailure = false>
@@ -1205,6 +1388,7 @@ private:
             // makes onRender() skip a newly queued request until its 750ms
             // deadline.
             s->cpuConversionPending = false;
+            s->lastReadbackStorage.reset();
             s->pbo = 0;
             s->fence = nullptr;
             s->pboCapacityBytes = 0;
@@ -1380,14 +1564,15 @@ private:
         std::uint64_t generation,
         std::uint64_t contextEpoch,
         const std::shared_ptr<std::byte> &raw,
+        const std::shared_ptr<const hyremote::FrameStorage> &reused,
         int width, int height, float dpr,
-        hyremote::TimePoint renderTime)
+        hyremote::TimePoint renderTime, std::uint64_t serial = 0)
     {
         // Pool worker only: GlRetireResult pixels are already top-down. The
         // row normalization work is attributed to the retire worker scope;
         // this path only adopts the owned CPU buffer without another flip.
         const auto stride = static_cast<std::size_t>(width) * 4u;
-        const auto storage = raw ? adoptReadbackFrameStorage<InjectStorageAllocationFailure>(
+        const auto storage = reused ? reused : raw ? adoptReadbackFrameStorage<InjectStorageAllocationFailure>(
             raw, stride * static_cast<std::size_t>(height), stride, stride,
             static_cast<std::size_t>(height), ReadbackRowOrder::TopDown)
             : std::shared_ptr<const hyremote::FrameStorage>{};
@@ -1399,6 +1584,10 @@ private:
                 return; // stop/restart revoked the work
             s->cpuConversionPending = false;
             requests.swap(s->converting); // timeout may already have retired IDs
+            if (!requests.empty() && storage && !s->idleRelease.pending()) {
+                s->lastReadbackStorage = storage;
+                s->lastReadbackSerial = serial;
+            }
         }
         if (!requests.empty()) {
             if (storage)
@@ -1430,6 +1619,12 @@ private:
             return s->retireWorker->ready() ? WorkerAdmission::Ready : WorkerAdmission::Pending;
         }
 
+        // Retirement may have completed between the render-work check and
+        // this lock. Never recreate a session on a natural frame alone.
+        if (s->queued.empty() && s->inFlight.empty() && s->converting.empty()
+            && !s->gpuPending && !s->cpuConversionPending)
+            return WorkerAdmission::Pending;
+
         auto shared = std::make_unique<QOpenGLContext>();
         shared->setFormat(renderCtx->format());
         shared->setShareContext(renderCtx);
@@ -1444,7 +1639,7 @@ private:
                 postToDispatcher(s, [s, generation] {
                     requestFallbackRenderIfNoNormalFrame(s, s->window, generation);
                 });
-            });
+            }, !s->compactDisabled);
         // #790: the worker owns deletion in the share group that created the
         // name. This hook runs on the worker thread and only hands out the PBO
         // when no accepted request can still use it.
@@ -1524,8 +1719,21 @@ private:
     {
         if (!state.idleRelease.pending() || !state.retireWorker)
             return;
-        if (state.gpuPending || state.cpuConversionPending || !state.queued.empty())
+        if (state.gpuPending || state.cpuConversionPending || !state.queued.empty()
+            || !state.inFlight.empty() || !state.converting.empty())
             return;
+#if defined(__linux__)
+        // On Linux the idle PBO release alone retains a current shared GL
+        // context and its driver-owned resources. The existing worker exit
+        // already drops every slot, deletes the PBO, calls doneCurrent and
+        // destroys the context on its owner thread. Reconnect requests may
+        // queue while that exit runs; the finished handler preserves queued.
+        state.idleRelease.take();
+        if (!state.workerStopRequested) {
+            state.workerStopRequested = true;
+            state.retireWorker->requestStop();
+        }
+#else
         // #790 review (P1): the edge is consumed first so a concurrently
         // deferred hook re-latch survives, then re-latched when the nonthrowing
         // submission is rejected — a failed submission must not lose the
@@ -1533,6 +1741,7 @@ private:
         state.idleRelease.take();
         if (!state.retireWorker->requestIdleRelease())
             state.idleRelease.latch();
+#endif
     }
 
     template<bool InjectStorageAllocationFailure = false>
@@ -1559,18 +1768,29 @@ private:
                 || s->contextEpoch != result.job.contextEpoch) {
                 return;
             }
+            if (result.nextPbo) {
+                s->pbo = result.nextPbo;
+                s->pboCapacityBytes = result.nextCapacity;
+            }
+            if (result.retireSession && s->retireWorker) {
+                // A compute fence did not retire. Do not submit to either
+                // PBO again. The existing async worker exit deletes both.
+                s->compactDisabled = true;
+                s->workerStopRequested = true;
+                s->retireWorker->requestStop();
+            }
             s->gpuPending = false;
             // Keep the conversion slot reserved until finishCpuConversion()
             // has adopted the CPU buffer AND claimed the requests belonging
             // to this readback. Clearing it here permits onRender() to install
             // a second batch in s->converting while the first frame is still
             // being normalized, mislabeling old pixels with new request IDs.
-            if (!result.pixels) {
+            if (!result.pixels && !result.reusedStorage) {
                 s->cpuConversionPending = false;
                 revoked.swap(s->converting);
             }
         }
-        if (result.pixels) {
+        if (result.pixels || result.reusedStorage) {
             try {
                 if (beforeCpuAdoption)
                     beforeCpuAdoption(s);
@@ -1596,12 +1816,14 @@ private:
                     revoked.swap(s->converting);
                 }
                 result.pixels.reset();
+                result.reusedStorage.reset();
             }
         }
-        if (result.pixels) {
+        if (result.pixels || result.reusedStorage) {
             finishCpuConversion<InjectStorageAllocationFailure>(s, result.job.generation, result.job.contextEpoch,
-                                result.pixels, result.job.width, result.job.height,
-                                result.job.dpr, result.job.renderTime);
+                                result.pixels, result.reusedStorage,
+                                result.job.width, result.job.height,
+                                result.job.dpr, result.job.renderTime, result.job.serial);
         } else if (!revoked.empty()) {
             reportUnavailable(s, result.job.generation, std::move(revoked),
                               result.failure ? result.failure : "GL PBO retire failed");
@@ -1623,16 +1845,18 @@ private:
         RenderCallbackGuard callback(*s);
         if (!callback.entered)
             return;
-        bool needsRenderWork = false;
+        auto *ctx = QOpenGLContext::currentContext();
         {
             std::lock_guard<std::mutex> guard(s->mutex);
-            needsRenderWork = hasGlRenderWork(*s);
+            // Retry a latched zero-viewer release on a later natural frame
+            // even if no further capture will complete. The worker alone
+            // deletes its PBO and releases its mapped CPU slots.
+            if (s->active && s->retireWorker && !s->workerStopRequested
+                && s->retireWorker->ready())
+                maybeQueueIdleRelease(*s);
+            if (!hasGlRenderWork(*s, ctx))
+                return;
         }
-        // A natural Qt frame with no capture demand and no worker lifecycle
-        // work must not create a GL context/worker or issue GL queries.
-        if (!needsRenderWork)
-            return;
-        auto *ctx = QOpenGLContext::currentContext();
         // The provider was qualified by Qt's declared graphics API, but
         // actual GL/ES context capabilities are only authoritative here on
         // Qt's render thread. An unsupported context is a terminal native
@@ -1842,6 +2066,10 @@ private:
                                 job.renderTime = s->readbackRenderTime;
                                 job.generation = s->generation;
                                 job.contextEpoch = s->contextEpoch;
+                                job.previousStorage = s->lastReadbackStorage;
+                                job.serial = ++s->readbackSerial;
+                                job.previousSerial = s->lastReadbackSerial;
+                                job.capacity = s->pboCapacityBytes;
                                 if (!worker->enqueue(std::move(job))) {
                                     // #790 review (P1): a rejected submission
                                     // must not strand gpuPending forever; fail
@@ -2076,6 +2304,23 @@ public:
             && faultEmpty == std::vector<bool>{true, true, false, true, true, false}
             && fault->converting.empty() && !fault->gpuPending
             && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
+        const auto unchanged = adoptReadbackFrameStorage(
+            pixel(), 4, 4, 4, 1, ReadbackRowOrder::TopDown);
+        bool reusedTerminal = false;
+        fault->onFrame = std::make_shared<const hyremote::FrameReadyHandler>(
+            [&](hyremote::RemoteFrame frame) {
+                reusedTerminal = frame.requestId == 120 && frame.storage == unchanged
+                    && frame.timing.pts == now && frame.timing.ptsSource == hyremote::PtsSource::Render;
+            });
+        fault->converting.push_back({120, now});
+        fault->gpuPending = fault->cpuConversionPending = true;
+        fault->cpuWorkersInFlight = 1;
+        onRetireResult(fault, GlRetireResult{jobFor(currentEpoch), nullptr, nullptr, unchanged});
+        QCoreApplication::processEvents();
+        const bool reusedRecovered = unchanged && reusedTerminal
+            && fault->lastReadbackStorage.lock() == unchanged
+            && fault->converting.empty() && !fault->gpuPending
+            && !fault->cpuConversionPending && fault->cpuWorkersInFlight == 0;
         // The callback can fail AFTER it has been invoked for one ID.
         // Do not retry that ID, and never let it suppress the next terminal.
         std::vector<hyremote::CaptureRequestId> invoked;
@@ -2096,7 +2341,8 @@ public:
             && successorPixels && fault->callbacksInFlight == 0;
         return first && second && dispatchRetired && allocationRetired && recovered
             && rejected->callbacksInFlight == 0 && callbackFailed && lateInert
-            && faultRecovered && independentTerminals && storageFailed && storageRecovered;
+            && faultRecovered && independentTerminals && storageFailed && storageRecovered
+            && reusedRecovered;
     }
 
     static QuickGlPboFallbackPolicyRegression fallbackPolicyRegression()
@@ -2203,12 +2449,38 @@ public:
             *s, FallbackWindowState::Usable, s->generation, currentTicket);
         out.staleTimerIsNoOp = staleIgnored && ownerFires;
 
+        QOpenGLContext currentContext;
+        QOpenGLContext replacementContext;
         State idle;
         idle.active = true;
         idle.dispatcher = &dispatcher;
-        const bool skipsIdle = !hasGlRenderWork(idle);
+        const bool skipsBeforeWorker = !hasGlRenderWork(idle, &currentContext);
+        idle.retireWorker = std::make_unique<GlRetireWorker>(
+            nullptr, nullptr, [](GlRetireResult &&) {});
+        idle.workerRenderContext = &currentContext;
+        const bool skipsRetainedWorker = !hasGlRenderWork(idle, &currentContext);
+        const bool recognizesContextChange = hasGlRenderWork(idle, &replacementContext)
+            && hasGlRenderWork(idle, nullptr);
+        idle.gpuPending = true;
+        const bool preservesGpuPending = hasGlRenderWork(idle, &currentContext);
+        idle.gpuPending = false;
+        idle.cpuConversionPending = true;
+        const bool preservesConversion = hasGlRenderWork(idle, &currentContext);
+        idle.cpuConversionPending = false;
+        idle.idleRelease.latch();
+        const bool preservesIdleRelease = hasGlRenderWork(idle, &currentContext);
+        idle.idleRelease.take();
+        idle.workerStopRequested = true;
+        const bool preservesWorkerStop = hasGlRenderWork(idle, &currentContext);
+        idle.workerStopRequested = false;
+        idle.workerFailed = true;
+        const bool preservesWorkerFailure = hasGlRenderWork(idle, &currentContext);
+        idle.workerFailed = false;
         idle.queued.push_back({107, now});
-        out.noDemandSkipsGl = skipsIdle && hasGlRenderWork(idle);
+        out.noDemandSkipsGl = skipsBeforeWorker && skipsRetainedWorker
+            && recognizesContextChange && preservesGpuPending && preservesConversion
+            && preservesIdleRelease && preservesWorkerStop && preservesWorkerFailure
+            && hasGlRenderWork(idle, &currentContext);
 
         out.ok = out.oneArmPerRender && out.armReleasedByRender
             && out.negativeControlBlocksNextArm
@@ -2235,7 +2507,18 @@ unsigned quickGlPboInvalidationCount()
 QuickGlPboResourceCounts quickGlPboResourceCounts()
 {
     return {g_quickGlPboBuffersCreated.load(), g_quickGlPboBuffersDeleted.load(),
-            g_quickGlPboWorkersCreated.load(), g_quickGlPboWorkersRetired.load()};
+            g_quickGlPboWorkersCreated.load(), g_quickGlPboWorkersRetired.load(),
+            g_quickGlCompactSame.load(), g_quickGlCompactPatched.load(), g_quickGlCompactOverflow.load(),
+            g_quickGlCompactCpuSlotsTrimmed.load(),
+            g_quickGlCpuCompareCalls.load(), g_quickGlCompactCpuCompareSkippedByGpu.load(),
+            g_glCompactProgramsCreated.load(), g_glCompactProgramsDeleted.load(),
+            g_glCompactBuffersCreated.load(), g_glCompactBuffersDeleted.load(),
+#if defined(__linux__)
+            g_glReadbackMappedBytesAllocated.load(), g_glReadbackMappedBytesFreed.load()
+#else
+            0, 0
+#endif
+            };
 }
 
 void quickGlPboRejectNextStopPostForTest(unsigned count) noexcept
@@ -2542,6 +2825,20 @@ GlPboCaptureSource::idleSubmissionRejectionProbeForTest()
     state.retireWorker = std::move(worker);
     out.ran = true;
 
+#if defined(__linux__)
+    state.gpuPending = true;
+    state.idleRelease.latch();
+    maybeQueueIdleRelease(state);
+    out.rejectedKeepsEdge = state.idleRelease.pending() && !state.workerStopRequested;
+    state.gpuPending = false;
+    state.queued.push_back({107, hyremote::Clock::now()});
+    maybeQueueIdleRelease(state);
+    out.rejectedKeepsEdge = out.rejectedKeepsEdge
+        && state.idleRelease.pending() && !state.workerStopRequested;
+    state.queued.clear();
+    maybeQueueIdleRelease(state);
+    out.acceptedConsumesEdge = !state.idleRelease.pending() && state.workerStopRequested;
+#else
     state.retireWorker->setEnqueueRejectionsForTest(1);
     state.idleRelease.latch();
     maybeQueueIdleRelease(state);
@@ -2550,6 +2847,7 @@ GlPboCaptureSource::idleSubmissionRejectionProbeForTest()
     state.retireWorker->setEnqueueRejectionsForTest(0);
     maybeQueueIdleRelease(state);
     out.acceptedConsumesEdge = !state.idleRelease.pending();
+#endif
 
     out.ok = out.rejectedKeepsEdge && out.acceptedConsumesEdge;
     out.detail = out.ok ? "PASS"
@@ -2655,7 +2953,8 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
     };
 
     const auto submit = [&](Gen &g, GlRetireWorker *worker, Capture *capture,
-                            int r, int green, int b) -> bool {
+                            int r, int green, int b,
+                            const std::shared_ptr<const hyremote::FrameStorage> &previous = {}) -> bool {
         g.gl->glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
         g.gl->glBindBuffer(kPackTarget, g.pbo);
         g.gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -2678,13 +2977,14 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
             job.dpr = 1.f;
             job.renderTime = hyremote::Clock::now();
             job.generation = 1;
+            job.previousStorage = previous;
             worker->enqueue(std::move(job));
         }
         std::unique_lock<std::mutex> lock(capture->mutex);
         if (!capture->cv.wait_for(lock, std::chrono::seconds(5),
                                   [&] { return capture->done; }))
             return false;
-        return capture->result.pixels != nullptr;
+        return capture->result.pixels || capture->result.reusedStorage;
     };
 
     const auto pixelIs = [](const GlRetireResult &res, int r, int g, int b) {
@@ -2791,7 +3091,15 @@ QuickGlPboSessionSelfTest runQuickGlPboSessionSelfTest()
     out.pixelsOk = ok;
     if (ok) {
         ++g_quickGlPboReuses;
-        ok = submit(gen1, worker1, capture1, 0, 255, 0)
+        const auto previous = adoptReadbackFrameStorage(
+            capture1->result.pixels, bytes, kW * 4u, kW * 4u, kH,
+            ReadbackRowOrder::TopDown);
+        // A real second mapped PBO with identical pixels must return the
+        // same lifetime anchor and must not allocate another CPU frame.
+        ok = previous && submit(gen1, worker1, capture1, 255, 0, 0, previous)
+            && !capture1->result.pixels && capture1->result.reusedStorage == previous
+            && submit(gen1, worker1, capture1, 0, 255, 0, previous)
+            && !capture1->result.reusedStorage
             && pixelIs(capture1->result, 0, 255, 0);
         out.pixelsOk = out.pixelsOk && ok;
     }
