@@ -5,7 +5,6 @@ get_filename_component(HYREMOTE_SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLU
 # Built-in defaults describe a neutral Common Runtime build. The repository-root build.yml is the
 # normal developer profile and explicitly selects the desired peer frontends. CLI values always win.
 set(HYB_CONFIG_PATH "${HYREMOTE_SOURCE_DIR}/build.yml")
-set(HYB_CONFIG_REQUIRED OFF)
 set(HYB_BUILD_TYPE "Release")
 set(HYB_BUILD_DIR "build")
 set(HYB_GENERATOR "Ninja")
@@ -246,10 +245,7 @@ endfunction()
 # bootstrap self-contained; unsupported nesting/list syntax fails closed instead of being guessed.
 macro(hyb_load_config path)
     if(NOT EXISTS "${path}")
-        if(HYB_CONFIG_REQUIRED)
-            message(FATAL_ERROR "Build configuration not found: ${path}")
-        endif()
-        return()
+        message(FATAL_ERROR "Build configuration not found: ${path}")
     endif()
 
     file(STRINGS "${path}" lines ENCODING UTF-8)
@@ -316,22 +312,28 @@ endfunction()
 
 hyb_collect_args(HYB_ARGS)
 list(LENGTH HYB_ARGS argc)
+set(HYB_VALUE_OPTIONS --mode --integrations --build-type --build-dir --generator --qt-prefix
+    --toolchain --c-compiler --cxx-compiler --test-exclude --test-filter --cmake --env --jobs)
 
 # Pass 1 selects/omits the project configuration file. Loading it before normal CLI parsing gives
 # the canonical precedence: built-in defaults < build.yml < command-line overrides.
 set(i 0)
 while(i LESS argc)
     list(GET HYB_ARGS ${i} arg)
-    if(arg MATCHES "^--config=(.+)$")
+    if(arg MATCHES "^--config=(.*)$")
         set(HYB_CONFIG_PATH "${CMAKE_MATCH_1}")
-        set(HYB_CONFIG_REQUIRED ON)
+        if(HYB_CONFIG_PATH STREQUAL "")
+            message(FATAL_ERROR "--config requires a path")
+        endif()
     elseif(arg STREQUAL "--config")
         math(EXPR i "${i}+1")
         if(i GREATER_EQUAL argc)
             message(FATAL_ERROR "--config requires a path")
         endif()
         list(GET HYB_ARGS ${i} HYB_CONFIG_PATH)
-        set(HYB_CONFIG_REQUIRED ON)
+        if(HYB_CONFIG_PATH STREQUAL "")
+            message(FATAL_ERROR "--config requires a path")
+        endif()
     elseif(arg STREQUAL "--no-config")
         set(HYB_CONFIG_PATH "")
         set(HYB_NO_CONFIG TRUE)
@@ -347,6 +349,12 @@ while(i LESS argc)
     elseif(arg MATCHES "^--build-dir=(.+)$")
         set(HYB_CLI_BUILD_DIR "${CMAKE_MATCH_1}")
         set(HYB_BUILD_DIR "${HYB_CLI_BUILD_DIR}")
+    elseif(arg IN_LIST HYB_VALUE_OPTIONS)
+        # Other option values are not configuration selectors or subcommands.
+        math(EXPR i "${i}+1")
+        if(i GREATER_EQUAL argc)
+            message(FATAL_ERROR "${arg} requires a value")
+        endif()
     endif()
     math(EXPR i "${i}+1")
 endwhile()
@@ -382,40 +390,19 @@ if(HYB_PRINT_BUILD_DIR)
     return()
 endif()
 
-# The first bare word is the subcommand. It is read before the option loop so that loop keeps sole ownership of
-# every option, and `help` is folded into --help here so the usage text exists in exactly one place.
+# Pass 2 owns both explicit overrides and the single bare subcommand.
+set(HYB_COMMAND_SEEN OFF)
 set(i 0)
 while(i LESS argc)
     list(GET HYB_ARGS ${i} arg)
-    if(NOT arg MATCHES "^-")
-        set(HYB_SUBCOMMAND "${arg}")
-        break()
-    endif()
-    math(EXPR i "${i}+1")
-endwhile()
-if(HYB_SUBCOMMAND STREQUAL "help")
-    list(APPEND HYB_ARGS "--help")
-    # argc was measured before this fold, so it has to be measured again or the option loop would never see the word
-    # that was just added to the list it iterates.
-    list(LENGTH HYB_ARGS argc)
-endif()
-
-# Pass 2 applies explicit one-off overrides.
-set(i 0)
-while(i LESS argc)
-    list(GET HYB_ARGS ${i} arg)
-    if(arg STREQUAL "--help")
+    if(arg STREQUAL "--help" OR (arg STREQUAL "help" AND NOT HYB_COMMAND_SEEN))
         message(STATUS "HyRemote build entry point\n\nUsage: build.cmd [command] [options]\n\nCommands: build (default) | install | test | clean | rebuild | help\n\nConfiguration precedence: defaults < build.yml < command line\n\n  --config=FILE\n  --mode=cpp|qml|generic|qpa|all|runtime|minimal\n  --integrations=cpp,qml,generic,qpa\n  --cpp|--no-cpp --qml|--no-qml --generic|--no-generic --qpa|--no-qpa\n  --security | --no-security\n  --build-type=Release|Debug --build-dir=DIR --generator=NAME\n  --qt-prefix=PATH (advanced; normal users select a Kit or profile)\n  --toolchain=FILE.cmake\n  --c-compiler=PATH --cxx-compiler=PATH\n  --tests|--no-tests --run-tests|--no-run-tests\n  --examples|--no-examples --test-filter=REGEX --test-exclude=REGEX --xvfb|--no-xvfb\n  --cmake=KEY=VALUE --env=KEY=VALUE (repeatable)\n  --clean -v -jN --jobs=N --show-config --no-prompt")
         return()
     elseif(arg MATCHES "^--config=" OR arg STREQUAL "--no-config")
         # Already consumed in pass 1.
     elseif(arg STREQUAL "--config")
         math(EXPR i "${i}+1")
-    elseif(arg STREQUAL "--mode" OR arg STREQUAL "--integrations" OR arg STREQUAL "--build-type"
-           OR arg STREQUAL "--build-dir" OR arg STREQUAL "--generator" OR arg STREQUAL "--qt-prefix"
-           OR arg STREQUAL "--toolchain" OR arg STREQUAL "--c-compiler" OR arg STREQUAL "--cxx-compiler"
-           OR arg STREQUAL "--test-exclude" OR arg STREQUAL "--test-filter" OR arg STREQUAL "--cmake" OR arg STREQUAL "--env"
-           OR arg STREQUAL "--jobs")
+    elseif(arg IN_LIST HYB_VALUE_OPTIONS)
         set(option_name "${arg}")
         math(EXPR i "${i}+1")
         if(i GREATER_EQUAL argc)
@@ -559,7 +546,11 @@ while(i LESS argc)
     elseif(arg MATCHES "^--jobs=([1-9][0-9]*)$")
         set(HYB_JOBS "${CMAKE_MATCH_1}")
     elseif(NOT arg MATCHES "^-")
-        # Already consumed as the subcommand.
+        if(HYB_COMMAND_SEEN)
+            message(FATAL_ERROR "Unexpected extra command or argument '${arg}'")
+        endif()
+        set(HYB_SUBCOMMAND "${arg}")
+        set(HYB_COMMAND_SEEN ON)
     else()
         message(FATAL_ERROR "Unknown build option '${arg}'. Use --help.")
     endif()
