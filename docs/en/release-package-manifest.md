@@ -21,6 +21,11 @@ An installed HyRemote SDK provides:
 
 The installed SDK is separate from the user's Qt installation. HyRemote does not require copying files into the Qt SDK tree.
 
+
+In the CMake install root, `RUNTIME_PRIVATE_TEST_EXPORTS_CONFIGURED` in `HYREMOTE-MANIFEST.txt` records whether the Runtime was configured to expose internal test interfaces (`ON` or `OFF`). `NOT_APPLICABLE` means that no Runtime was built; `UNKNOWN` means the setting was not established. This is build metadata, not a symbol audit or release qualification. A missing field in older manifests or other install paths is not evidence of `OFF`.
+
+`SOURCE_ORIGIN` distinguishes `git` (this Git checkout), `supplied` (a well-formed source archive attribution provided by the builder), and `unknown`. For Runtime installs, the manifest and binary diagnostics use the same attribution. A supplied commit is not a binary checksum or release qualification.
+
 ## Shared Runtime
 
 The normal Runtime artifact:
