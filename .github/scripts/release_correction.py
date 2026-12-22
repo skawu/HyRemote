@@ -127,6 +127,139 @@ V036_BUILD_METADATA_CHECK = "tests/release-readiness/check_release_metadata.cmak
 V036_BUILD_LAYOUT_CHECK = "tests/release-readiness/check_repository_layout.cmake"
 
 
+
+# #609: selective CPU/memory backport to the unchanged V0.3.6.0 release base.
+# The source proposal is immutable; a subsequent commit may carry only the
+# independently merged validator, not any extra product or release changes.
+V036_RESOURCE_BASE_SHA = "ae0c026102fdaa8af96feb2b8bc21969f703ad47"
+V036_RESOURCE_SOURCE_SHA = "a26be7b3a94ad49a31b00eb2f356fcda6ecde6ca"
+V036_RESOURCE_PROPOSAL_SHA = "c334572841b8fea405242402d2067af2cae45a1f"
+V036_RESOURCE_PROPOSAL_TREE = "e77482f8ffb0917ac1e34f804e7246bd2d5b4b5b"
+V036_RESOURCE_PATHS = {
+    "src/runtime/src/detail/readback_frame_storage.hpp",
+    "src/runtime/src/quick/quick_gl_pbo_capture_source.cpp",
+    "src/runtime/src/quick/quick_gl_pbo_capture_source.hpp",
+    "src/runtime/src/quick/hyquickglcompactreadback_p.h",
+    "src/runtime/tests/test_quick_capture.cpp",
+    "tools/perf/tests/qt68_gl_pbo_source_r4/generic_rfb_e2e.py",
+    "tools/perf/tests/qt68_gl_pbo_source_r4/main.cpp",
+}
+
+
+def validate_v036_resources(*, git, version, notes_name, base_notes, head_notes,
+                            head_cmake, payload, governance_ref):
+    def require(condition, reason):
+        if not condition:
+            raise SystemExit("V036 resource correction denied: " + reason)
+
+    try:
+        base = payload["pull_request"]["base"]
+        head = payload["pull_request"]["head"]
+        identity = (base["ref"], base["sha"], head["ref"],
+                    base["repo"]["full_name"], head["repo"]["full_name"])
+        head_sha = head["sha"]
+    except (KeyError, TypeError) as exc:
+        raise SystemExit("V036 resource correction denied: malformed PR event") from exc
+    require(version == "0.3.6.0" and notes_name == V036_NATIVE_NOTES, "version/notes path")
+    require(identity == (V036_NATIVE_BASE_REF, V036_RESOURCE_BASE_SHA, V036_NATIVE_HEAD_REF,
+                         "skawu/HyRemote", "skawu/HyRemote"), "exact PR identity")
+    require(isinstance(head_sha, str) and re.fullmatch(r"[0-9a-f]{40}", head_sha), "head SHA")
+    require(git("rev-parse", "refs/remotes/origin/" + V036_NATIVE_BASE_REF).decode().strip()
+            == V036_RESOURCE_BASE_SHA, "protected base moved")
+    require(git("show", "-s", "--format=%P", V036_RESOURCE_PROPOSAL_SHA).decode().split()
+            == [V036_RESOURCE_BASE_SHA], "exact proposal parent")
+    require(git("rev-parse", V036_RESOURCE_PROPOSAL_SHA + "^{tree}").decode().strip()
+            == V036_RESOURCE_PROPOSAL_TREE, "exact proposal tree")
+    require(set(git("diff", "--no-renames", "--name-only", V036_RESOURCE_BASE_SHA,
+                    V036_RESOURCE_PROPOSAL_SHA).decode().splitlines())
+            == V036_RESOURCE_PATHS, "exact product paths")
+    require(git("show", "-s", "--format=%P", head_sha).decode().split()
+            == [V036_RESOURCE_PROPOSAL_SHA], "exact head parent")
+    require(set(git("diff", "--no-renames", "--name-only", V036_RESOURCE_PROPOSAL_SHA,
+                    head_sha).decode().splitlines()) == {V036_NATIVE_VALIDATOR}, "extra head change")
+    require(git("ls-tree", head_sha, "--", V036_NATIVE_VALIDATOR)
+            == git("ls-tree", governance_ref, "--", V036_NATIVE_VALIDATOR)
+            and bool(git("ls-tree", head_sha, "--", V036_NATIVE_VALIDATOR).strip()),
+            "validator not independently merged")
+    git("merge-base", "--is-ancestor", V036_RESOURCE_SOURCE_SHA, governance_ref)
+    git("merge-base", "--is-ancestor", V036_NATIVE_TAG_SHA, V036_RESOURCE_BASE_SHA)
+    require(not git("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0").strip(),
+            "candidate already tagged")
+    require(git("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2^{}").decode().split()
+            == [V036_NATIVE_TAG_SHA, "refs/tags/v0.3.5.2^{}"], "accepted maintenance tag")
+    require(git("ls-remote", "--heads", "origin", "refs/heads/main").decode().split()
+            == [V036_NATIVE_TAG_SHA, "refs/heads/main"], "accepted main moved")
+    require(base_notes.startswith(CANDIDATE_MARKER) and head_notes == base_notes,
+            "pending notes must be unchanged")
+    require(head_cmake == git("show", V036_RESOURCE_BASE_SHA + ":CMakeLists.txt"),
+            "release CMake must be unchanged")
+    require(not git("diff", "--no-renames", "--name-only", head_sha, "HEAD").strip(),
+            "actual checkout differs from PR head")
+    return "v036-exact-resource-correction"
+
+
+def _test_v036_resource_validator() -> tuple[int, int]:
+    head_sha = "1" * 40
+    notes = CANDIDATE_MARKER + "\n# 中文\n# English\n"
+    root = b"project(HyRemote VERSION 0.3.6.0 LANGUAGES CXX)\n"
+    faults = ("none", "base", "repo", "moved", "proposal-parent", "proposal-tree",
+              "paths", "parent", "extra", "validator", "tagged", "lineage", "main",
+              "notes", "cmake", "checkout")
+    failures = 0
+    for fault in faults:
+        payload = {"pull_request": {
+            "base": {"ref": V036_NATIVE_BASE_REF,
+                     "sha": "2" * 40 if fault == "base" else V036_RESOURCE_BASE_SHA,
+                     "repo": {"full_name": "skawu/HyRemote"}},
+            "head": {"ref": V036_NATIVE_HEAD_REF, "sha": head_sha,
+                     "repo": {"full_name": "other/HyRemote" if fault == "repo" else "skawu/HyRemote"}}}}
+        responses = {
+            ("rev-parse", "refs/remotes/origin/" + V036_NATIVE_BASE_REF):
+                b"wrong" if fault == "moved" else V036_RESOURCE_BASE_SHA.encode(),
+            ("show", "-s", "--format=%P", V036_RESOURCE_PROPOSAL_SHA):
+                b"wrong" if fault == "proposal-parent" else V036_RESOURCE_BASE_SHA.encode(),
+            ("rev-parse", V036_RESOURCE_PROPOSAL_SHA + "^{tree}"):
+                b"wrong" if fault == "proposal-tree" else V036_RESOURCE_PROPOSAL_TREE.encode(),
+            ("diff", "--no-renames", "--name-only", V036_RESOURCE_BASE_SHA, V036_RESOURCE_PROPOSAL_SHA):
+                ("\n".join(sorted(V036_RESOURCE_PATHS)) + ("\nextra" if fault == "paths" else "")).encode(),
+            ("show", "-s", "--format=%P", head_sha):
+                b"wrong" if fault == "parent" else V036_RESOURCE_PROPOSAL_SHA.encode(),
+            ("diff", "--no-renames", "--name-only", V036_RESOURCE_PROPOSAL_SHA, head_sha):
+                (V036_NATIVE_VALIDATOR + ("\nextra" if fault == "extra" else "")).encode(),
+            ("ls-tree", head_sha, "--", V036_NATIVE_VALIDATOR): b"reviewed",
+            ("ls-tree", DEVELOP_REF, "--", V036_NATIVE_VALIDATOR):
+                b"wrong" if fault == "validator" else b"reviewed",
+            ("merge-base", "--is-ancestor", V036_RESOURCE_SOURCE_SHA, DEVELOP_REF): b"",
+            ("merge-base", "--is-ancestor", V036_NATIVE_TAG_SHA, V036_RESOURCE_BASE_SHA): b"",
+            ("ls-remote", "--tags", "origin", "refs/tags/v0.3.6.0"):
+                b"tagged" if fault == "tagged" else b"",
+            ("ls-remote", "--tags", "origin", "refs/tags/v0.3.5.2^{}"):
+                (("wrong" if fault == "lineage" else V036_NATIVE_TAG_SHA)
+                 + " refs/tags/v0.3.5.2^{}").encode(),
+            ("ls-remote", "--heads", "origin", "refs/heads/main"):
+                (("wrong" if fault == "main" else V036_NATIVE_TAG_SHA) + " refs/heads/main").encode(),
+            ("show", V036_RESOURCE_BASE_SHA + ":CMakeLists.txt"): root,
+            ("diff", "--no-renames", "--name-only", head_sha, "HEAD"):
+                b"wrong" if fault == "checkout" else b"",
+        }
+
+        def git(*args):
+            return responses[args]
+
+        try:
+            stage = validate_v036_resources(
+                git=git, version="0.3.6.0", notes_name=V036_NATIVE_NOTES,
+                base_notes=notes, head_notes=notes + ("changed" if fault == "notes" else ""),
+                head_cmake=b"wrong" if fault == "cmake" else root,
+                payload=payload, governance_ref=DEVELOP_REF)
+            passed = fault == "none" and stage == "v036-exact-resource-correction"
+        except SystemExit:
+            passed = fault != "none"
+        print(("ok" if passed else "FAIL") + ": V036 resources " + fault)
+        failures += not passed
+    return failures, len(faults)
+
+
 def validate_v036_native(*, git, version, notes_name, base_notes, head_notes,
                          head_cmake, payload, governance_ref=DEVELOP_REF):
     def require(condition, reason):
@@ -142,6 +275,11 @@ def validate_v036_native(*, git, version, notes_name, base_notes, head_notes,
     except (KeyError, TypeError) as exc:
         raise SystemExit("V036 native replacement denied: malformed PR event") from exc
 
+    if base_sha == V036_RESOURCE_BASE_SHA:
+        return validate_v036_resources(
+            git=git, version=version, notes_name=notes_name, base_notes=base_notes,
+            head_notes=head_notes, head_cmake=head_cmake, payload=payload,
+            governance_ref=governance_ref)
     require(version == "0.3.6.0" and notes_name == V036_NATIVE_NOTES, "version/notes path")
     build_update = base_sha == V036_BUILD_BASE_SHA
     expected_base = V036_BUILD_BASE_SHA if build_update else V036_NATIVE_BASE_SHA
@@ -2404,6 +2542,10 @@ def self_test() -> int:
     build_failures, build_cases = _test_v036_build_validator()
     failures += build_failures
     cases += build_cases
+
+    resource_failures, resource_cases = _test_v036_resource_validator()
+    failures += resource_failures
+    cases += resource_cases
 
     v036_h01b_failures, v036_h01b_cases = _test_v036_h_t01_b_validator()
     failures += v036_h01b_failures
