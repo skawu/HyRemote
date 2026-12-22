@@ -1,4 +1,6 @@
-# HyRemote 开源 SDK/Runtime 产品版本路线图：Qt 5.15 + Qt 6.8 首轮 GA，Qt 6.5 + Qt 6.12 后置
+# HyRemote 开源 SDK/Runtime 产品版本路线图：Qt 6.12 LTS 优先并行资格化
+
+> **2026-12-22 Qt LTS 优先级裁决（#605）：** Qt 6.12 为高优先级并行资格工作，Cloud 在 V0.3.8.0 工程阶段前置适配与准备，目标 GA 前完成；现行 V0.3.6.0 冻结发行与 GA mandatory 不自动扩门。仅在实际 Qt Kit、安装消费者、适用四入口及 Windows GL/D3D11/公共 Qt 回退、真实 Viewer 输入/帧和性能证据齐备后受审晋升。Qt6 CMake 与 Qt5 qmake 自动继承真实 Kit，QPA/private ABI 按实际 patch 严格核对。若首 GA 未纳入 Qt6.12，优先以 V1.0.1.0 交付，Qt6.5 顺延至 V1.0.2.0。历史已发版本和支持矩阵不追改。
 
 > **2026-12-08 Human 统一产品版本裁决（最高优先级）**：自 V0.3.7.0 起 HyRemote 使用唯一四段产品版本号、统一产品级路线与联合验收；本公开仓路线图仅为开源 SDK/Runtime/Tool 的范围投影，版本分配服从统一产品规划，不再独立递增产品版次。各仓源码、许可证、Git Flow、公开 SDK 独立使用及本仓机读发行资格保持；本仓组件通过不代表整个产品已交付。同号联合交付须分别核实适用组件及精确证据；紧急维护可按既有权限先交付本组件并明确范围，不形成独立产品编号。历史 tag/Release、V0.3.6.0 冻结和受控试用不追改。后续规划不自动激活 train 或改变支持、安全、发行权限。#594 为决策入口。
 
@@ -27,7 +29,7 @@
 
 > **按问题读取事实源：** 计划路线读本文件（`develop` 最新已合并版本）；当前 train/mandatory/RC 激活状态读 machine manifest 与 release gate；详细验收读责任 Issue 当前正文及其 PR/CI；已发布与 Supported 声明读 Release/tag、精确 SHA、兼容矩阵和实证。旧 Issue 段落、旧评论、旧 PR 分支不能单独推翻当前事实。
 
-- 产品范围决定：2026-10-23。**最新 Owner 决定覆盖较早“Qt 5.15/6.5/6.8 在首轮 GA 前全部完成”的规划**：V1.0.0.0 前只要求 Qt **5.15 LTS** 与 **6.8 LTS** 的准确 Windows 合格单元；Qt **6.5 LTS** 和 **6.12 LTS** 在 **V1.0.0.0 正式 GA 后**各自推进（#605）。
+- 产品范围决定：2026-10-23。**最新 Owner 决定覆盖较早“Qt 5.15/6.5/6.8 在首轮 GA 前全部完成”的规划**：V1.0.0.0 前只要求 Qt **5.15 LTS** 与 **6.8 LTS** 的准确 Windows 合格单元；Qt **6.12 LTS** 按 2026-12-22 Human 决定提升至当前并行资格工作，目标在 GA 前完成；Qt **6.5 LTS** 仍后置（#605）。已冻结发行及现行 GA 必需门禁不自动变更。
 - **Qt 5.15/6.8 适配优先于 HyRemoteTool 工作台完整化**。HyRemoteTool 是 D 综合工作台，A 优先的远程连接/基础诊断按小范围 PR 随多个版本逐步完善。
 - **2026-10-29 当前明确开发版本：V0.3.5.0（#591 → #589）**，即宿主配置/持久化路径先于服务端静态文字水印；对应 machine train 需由**独立 machine PR** 登记，登记前不构成可开发或可发布证明。前一开发版本 **V0.3.4.0（#603）已于 2026-10-29 发布**（tag `v0.3.4.0` → `main` `27bf97d`，Windows Qt 5.15.2 + Qt 6.8.3 精确单元；证据见 [V0.3.4.0 发布说明](../releases/v0.3.4.0.md) 与 [D05 验收记录](v0.3.4.0-d05-acceptance-2026-10-29.md)）。**有编号的 PLANNED 目标不等于 Release 已就绪**；每个 Feature 仍按 #24/#95 对可交付用户成果逐个准入，不能把 WBS 技术包当新 Feature。
 - **2026-10-29 V0.3.4.0 已发布**：tag `v0.3.4.0` 指向 `main` `27bf97d`，候选与验收 SHA `c57dae0`，同 SHA L2（run 40812083626）与 RealVNC 7.15.1 D05 实机均 PASS；其 machine train 由 **PR #655 已合并到 develop** 登记。发布后补入被引用的 D05 记录并在公告前把 tag 重指到修正后的 main HEAD，Git Flow tag 审计通过。细节见 [V0.3.4.0 发布说明](../releases/v0.3.4.0.md)。
@@ -40,7 +42,7 @@
 
 **V0.4.0.0 继续保持 `conditional_trains.active=false`**；#235 只在 V0.3 家族 GA 必备范围已实现、#602 release authority 可关闭、真实 Qt5/Qt6.8 Windows 产品证据齐备时负责启动 RC。任何将“Qt5/Qt6 正式适配、SDK 安装消费者、QML/Generic/QPA 补实现、Tool 新功能”安排在 V0.4 的开发计划，全部退回 V0.3 家族安排。
 
-**后续产品排期**：V0.3.5.0 宿主配置/静态文字水印已发布，V0.3.5.1 独立维护已发布；V0.3.5.2 客户维护已正式源码发行，#790/#567 现场未证事项继续跟踪；V0.3.6.0 为高性能原生采集；V0.3.7.0 为开发与诊断工作台首期，V0.3.8.0 #1217 构建测试简约、#592 Docker 条件性交付；Qt6.5/6.12 依计划 V1.0.1.0 / V1.0.2.0 且严格 V1 GA 后 #605。真实用户场景/环境及现行保护合格后才可发布。
+**后续产品排期**：V0.3.5.0 宿主配置/静态文字水印已发布，V0.3.5.1 独立维护已发布；V0.3.5.2 客户维护已正式源码发行，#790/#567 现场未证事项继续跟踪；V0.3.6.0 为高性能原生采集；V0.3.7.0 为开发与诊断工作台首期，V0.3.8.0 #1217 构建测试简约、#592 Docker 条件性交付；Qt6.12 资格准备前置至 V0.3.8.0 工程阶段；争取 V1 GA 前完成，未完成时优先 V1.0.1.0 独立交付；Qt6.5 顺延 V1.0.2.0（#605）。真实用户场景/环境及现行保护合格后才可发布。
 
 **不改变已发布历史**：V0.3.3.0 是合法发布基线。V0.3.4.0 开发 train 已由版本准入 PR #655 合并到 develop；它使当前开发目标具备机器登记，但不等于 Release 已就绪，后续仍按 #24/#95 通过 PR/CI/Review 和发布闭环。
 
@@ -127,8 +129,8 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 
 | 计划版本 | 已知独立用户成果 | 责任 / 前置依赖 | 当前规划态 |
 | --- | --- | --- | --- |
-| **V1.0.1.0** | **Qt 6.5 LTS** Windows 实际适配与完整 exact-Kit 资格，保留现有 SDK 一致性 | #605（分项目）、#57 的认证方法；**只在 V1 GA 后**，先考虑该 Qt 版本实际维护生命周期和用户价值，再批准 exact patch/ABI | **PLANNED / POST_GA** |
-| **V1.0.2.0** | **Qt 6.12 LTS** Windows 实际适配与 exact Private ABI/Viewer/SDK 验收 | #605；沿用单 Core/Runtime/Kit adapter 与 V1.0.1 的流程，但 **证据完全独立** | **PLANNED / POST_GA** |
+| **V1.0.1.0** | **Qt 6.12 LTS** Windows exact-Kit 资格交付（若首 GA 未纳入） | #605；前置适配，复用 #57 认证方法；实际支持范围由独立证据及受审发行决定 | **CONDITIONAL / PLANNED** |
+| **V1.0.2.0** | **Qt 6.5 LTS** Windows 适配及 exact-Kit 资格 | #605；GA 后按维护生命周期、用户价值复核；沿用单 Core/Runtime，证据独立 | **PLANNED / POST_GA** |
 | **V1.0.3.0** | **HyRemoteTool S2**：导入宿主诊断报告、来源区分、脱敏与对照分析 | #587，依赖 V0.3.7.0 基础诊断；不增加远程管理接口 | **PLANNED / POST_GA** |
 | **V1.0.4.0** | **HyRemoteTool S3**：深化 SDK/Qt Kit 核对、真实 CMake/安装消费者及四接入集成验证 | #588，依赖 V0.3.4.0 SDK Kit 契约与 V0.3.7.0 S1；复用首期静态核对及指导，不重复建设 | **PLANNED / POST_GA** |
 | **V1.0.5.0** | **Logo/图片水印**：与已合格文字水印共用服务器端远端帧输出；尺寸、透明、资产安全处理 | #593，必须 **在 V1 GA 与 V0.3.5 文字水印完成之后**；具体格式/组合方式需 Owner 确认 | **PLANNED / POST_GA** |
@@ -151,7 +153,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 | 已报告现场功能/体验缺陷 | **#565 数字键盘 Keysym 未覆盖**、**#567 大画面更新从上到下刷入**、**#362 目标不在 OS 焦点时无法激活**：按已承诺行为、风险与用户交互语义 triage，当下维护修复或可审查限制；不推迟至 V1.2 平台/触控版本；#567/#565 RK3588/EGLFS 证据不能反推 Windows 必然有同样故障 | #565/#567/#362、#95/#370；正常/异常输入、增量刷新、真实 Viewer 行为 + 受影响 exact-Kit 回归 |
 | 现行代码的 RFB/Qt 安全和资源上限 | **已修** Tool #641/#642、CPU frame #643、Alpha #644：保持已合并修复回归；**未结** Host RFB #158 读缓冲、Normal 占槽/RFB3.8 要按实际风险于 RC 前收口 | #158、#393、#611；真实非法输入负例/asan（可用时）/合法流程回归 |
 | CPU/帧新鲜度和慢 Viewer 公平性 | 0/1/2/8 Viewer CPU/RSS，W1–W4、Raw/TRLE、负载、帧龄、输入时延；有数据再优化，不默认 GPU | #370/#374/#609/#205；每个敏感 Feature 的跨版本回归基线，N-viewer 成本模型仅在真实产品阻塞时启动 |
-| Qt LTS 长期架构护栏 | **22 项 WBS A01–E02** 随 V0.3.4 实施、V0.4 资格治理收口；**F01–F03** 归 GA 后新增/退出 LTS | #209/#265/#57/#603/#602/#605；[22 项 WBS](qt-lts-architecture-wbs-2026-10-24.md)，未实现项目不算 PASS |
+| Qt LTS 长期架构护栏 | **22 项 WBS A01–E02** 随 V0.3.4 实施、V0.4 资格治理收口；**F01–F03** 优先 Qt6.12 前置准备，其余 GA 后新增/退出 LTS | #209/#265/#57/#603/#602/#605；[22 项 WBS](qt-lts-architecture-wbs-2026-10-24.md)，未实现项目不算 PASS |
 | 安全依赖/公开声明/审查门禁 | 真实 LAN 监听、VNC 密码不加密，准确 QtPrivate 依赖、真实 CI Review Gate、单一 machine train 和发行审计；Direct 访问独立于云端，未来 Relay 不进入 Core | #611/#269/#393/#95/#602/#189；只发布真实 Supported / NOT_RUN 状态 |
 | SDK 运行诊断/采集加速/极端弱网 | 仅在用户场景或量测支持下做小规模研究；成功试验不自动激活 Feature | #180（计划 V1.2.7）/#123/#371/#372：下一次路线 Owner 复审时做 GO/NO-GO，必要时调整后续版本规划 |
 | 官方客户端的 SDK 服务端能力契约 | 按需提供版本化能力描述、可信只读诊断元数据和安全能力协商/拒绝；标准 RFB 兼容保持独立 | #246；仅记录 SDK server-side 设计依赖，须另行授权并提供服务端真实证据，不以客户端 mock 代替 | DESIGN_DEPENDENCY / NOT_ACTIVATED |
@@ -177,13 +179,13 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 | 阶段 | 用户可感知产品成果 | 必交范围与验收 | 关系/明确排除 |
 | --- | --- | --- | --- |
 | **V0.3.3.0 已合法发布（2026-10-24）** | 已交付的 RFB Raw/TRLE、Damage 与维护版 Windows GUI Viewer 互操作；遵守 [已公布证据限制](../releases/v0.3.3.0-errata.md) | **#144/#175** 实现归档；release code head `d6cb758` 的 Windows L2 **85/85 PASS**；真实 Viewer/认证/性能部分证据来自 `de94a0a`，非全部同 SHA，#370 持续维护 | **不倒灌** Qt LTS 多版本、Tool UI、水印、Docker 或新 mandatory；未附二进制 release assets |
-| **V0.3.4.0 — 已发布 Feature（#603，PR #655 已合并登记）** | **主流 Qt 5.15 LTS + Qt 6.8 LTS** 的 Windows SDK/Runtime 实用兼容 | **#603、#57、#265、#566、#604**：Qt5.15.2 Windows C++/Widgets + Tool 已有**有限资格**，剩余 Qt5 Qt Quick/QML/Generic/QPA 按实际可适配+可验收单元决定；Qt6.8.3 作为 Windows 参考及回归。跨 C++/QML/Generic/QPA 的一个 Shared Runtime、SDK 安装、CMake/qmake 消费者、Qt Kit/version+compiler+arch 显式选择、QPA exact Qt Private ABI 及真实 Viewer 验收；未测 Unsupported/NOT_RUN 不冒称 PASS | **Qt 6.5、Qt 6.12 明确不属于本 Feature 或首轮 GA**，跟踪 #605；Tool 整套 S1 完成不阻塞 Qt 5.15/6.8 |
+| **V0.3.4.0 — 已发布 Feature（#603，PR #655 已合并登记）** | **主流 Qt 5.15 LTS + Qt 6.8 LTS** 的 Windows SDK/Runtime 实用兼容 | **#603、#57、#265、#566、#604**：Qt5.15.2 Windows C++/Widgets + Tool 已有**有限资格**，剩余 Qt5 Qt Quick/QML/Generic/QPA 按实际可适配+可验收单元决定；Qt6.8.3 作为 Windows 参考及回归。跨 C++/QML/Generic/QPA 的一个 Shared Runtime、SDK 安装、CMake/qmake 消费者、Qt Kit/version+compiler+arch 显式选择、QPA exact Qt Private ABI 及真实 Viewer 验收；未测 Unsupported/NOT_RUN 不冒称 PASS | **Qt 6.5、Qt 6.12 不属于已发布本 Feature；Qt6.12 按新优先级独立前置资格准备**，跟踪 #605；Tool 整套 S1 完成不阻塞 Qt 5.15/6.8 |
 | **V0.3.5.0（RELEASED）** | **宿主配置/持久化路径 + 服务端文字水印** | **#591 + #589**：四条入口共用 config_file、可写 state_dir、未来可选 DB 路径及受保护 secret 引用；可配 UTF-8 中文/英文静态文字、透明度/字号/颜色/位置/平铺；原应用本地像素不变，标准 Viewer 看得见；Raw/TRLE/Damage/Resize/多 Viewer 性能真实验证 | 不提前实现 SQLite 引擎或 TLS/账号平台；Logo #593 在 GA 后 |
 | **V0.3.8.0 中的 #592（CONDITIONAL）** | **用户自己的 Qt App 与 HyRemote Docker 联合部署** | **#592**：依赖可运行 #591 配置/数据 API，真实 Dockerfile/Compose + Qt 插件/显示后端、RFB 连通、非 root、只读配置/密钥、可写 volume、restart/recreate 后持久化 | 没跑真实 Qt 应用容器不能宣称 Docker Supported；不因无法取得 Linux 设备阻断已合格的 Windows Features |
 | **V0.3.7.0 Tool S1 / V1.0.3.0 S2 / V1.0.4.0 S3** | 开发诊断工作台首期 → 深入宿主诊断 → 深入 SDK 消费验证 | #581/#585/#590 研发任务，#582/#583/#584 兼容维护，#586 实装总体验收；#587/#588 后续深化 | 存量 RFB 安全与可用性不回归；不扩建 Viewer；现有入口仅作兼容维护，退役日期未设定 |
 | **V0.4.0.0 RC（未激活）** | 冻结**Qt 5.15 与 6.8** 的真实 Windows 支持矩阵，全面验证已交付产品 | #235/#343/#602：Qt5.15 与 Qt6.8 的适用 Windows exact Kit/Widgets/Quick/四路线/Private ABI、外部 GUI Viewer、性能/安全/SDK 安装/升级回滚、Tool 已发货能力与文字水印/路径等声明，同 SHA 发布闭环 | **不要求 Qt 6.5/6.12 的任何适配、兼容性或真实 Qt Kit PASS**；RC 不开发新 Feature。Docker 如未实测只能标 Unqualified |
-| **V1.0.0.0 GA（机器规则已列出；NOT_READY／未发布）** | 仅提升合格 V0.4 RC 的 Windows 产品资格为首个稳定支持承诺 | #33/#95：**正式 Qt 家族只覆盖已实际资格化的 Qt 5.15/Qt 6.8 单元**，C++/QML/Generic/QPA 支持单元清单、API/包、二语说明、tag/checksums/维护声明；Tool 功能按实际验收声明 | 不暗含 Qt 6.5/6.12 支持；不发布未经实际验证的 Docker/Linux cell |
-| **V1.0.1.0 Qt6.5 / V1.0.2.0 Qt6.12（PLANNED，POST_GA）** | **Qt 6.5 LTS 及 Qt 6.12 LTS 扩展支持** | **#605**：各自选择确切 patch+compiler Kit，Windows SDK/Widgets/Quick/四路线中可支持组合与 QPA exact ABI，实际安装、连接/输入与性能回归，按真实证据声明 Supported/Limited/Unsupported | V1.0.1.0 与 V1.0.2.0 是已规划的 GA 后独立成果；如需调整必须按版本变更治理记录旧→新、原因与影响。在 V1 GA 前不要求真实运行/消费者/外部 Viewer 支持认证 |
+| **V1.0.0.0 GA（机器规则已列出；NOT_READY／未发布）** | 仅提升合格 V0.4 RC 的 Windows 产品资格为首个稳定支持承诺 | #33/#95：**首个 GA 现行必需基线为已实际资格化的 Qt 5.15 / Qt 6.8 单元；Qt 6.12 仅在独立 exact-Kit 资格完备并经受审范围裁决后方可纳入，否则不包含，不自动扩大机器门禁**，C++/QML/Generic/QPA 支持单元清单、API/包、二语说明、tag/checksums/维护声明；Tool 功能按实际验收声明 | 不暗含 Qt 6.5/6.12 支持；不发布未经实际验证的 Docker/Linux cell |
+| **Qt6.12 前置 / V1.0.1.0 条件交付；V1.0.2.0 Qt6.5（PLANNED）** | **Qt 6.5 LTS 及 Qt 6.12 LTS 扩展支持** | **#605**：各自选择确切 patch+compiler Kit，Windows SDK/Widgets/Quick/四路线中可支持组合与 QPA exact ABI，实际安装、连接/输入与性能回归，按真实证据声明 Supported/Limited/Unsupported | Qt6.12 优先执行真实运行/消费者/外部 Viewer 资格；若不能在 GA 前完成，独立交付 V1.0.1.0。Qt6.5 后置；现行机器 mandatory 不自动扩展 |
 
 ## 二.1、2026-10-24 审查发现：执行 WBS 与独立缺陷闭环（不新增版本编号）
 
@@ -194,7 +196,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 | **V0.3.4.0 · Qt5.15/Qt6.8** | **A01–A05**：真实 Kit/target、统一 eligibility、源码/安装消费者；**B01–B03**：Qt API 差异、GuiPrivate 输入边界、Widgets/Quick；**C01–C04**：四前端按适用 Kit 验证；**D01–D04**：部署/qmake、受影响双 Kit CI、跨 ABI 负例 | [#603](https://github.com/skawu/HyRemote/issues/603) 总交付，[#604](https://github.com/skawu/HyRemote/issues/604) Kit，[#265](https://github.com/skawu/HyRemote/issues/265) 适配，[#209](https://github.com/skawu/HyRemote/issues/209) 架构，[#393](https://github.com/skawu/HyRemote/issues/393) 回归 |
 | **V0.3.x 实测 → V0.4 RC 资格** | **D05**：exact SHA/Kit/原生 GUI/Viewer；**E01**：中英文支持/依赖事实 | [#57](https://github.com/skawu/HyRemote/issues/57)/[#603](https://github.com/skawu/HyRemote/issues/603)，未运行物理单元只能 NOT_RUN |
 | **V0.4 RC → V1 GA 门禁** | **E02**：26 条继承 machine mandatory 整理、真实 review 门禁、精确发行 SHA | [#602](https://github.com/skawu/HyRemote/issues/602)、[#269](https://github.com/skawu/HyRemote/issues/269)、[#95](https://github.com/skawu/HyRemote/issues/95)；机器更改走独立受审 PR |
-| **V1 GA 之后** | **F01–F03**：新 Kit 探针 fail-closed、Qt6.5 与 Qt6.12 分别认证、旧 LTS 退出演练 | [#605](https://github.com/skawu/HyRemote/issues/605)、[#611](https://github.com/skawu/HyRemote/issues/611)；Qt6.5/6.12 已按本路线图规划为 V1.0.1.0 / V1.0.2.0；其余未形成用户成果的研究项仍不预分配版本号 |
+| **Qt6.12 前置并行 / 其他 LTS GA 后** | **F01–F03**：新 Kit 探针 fail-closed、Qt6.12 优先与 Qt6.5 分别认证、旧 LTS 退出演练 | [#605](https://github.com/skawu/HyRemote/issues/605)、[#611](https://github.com/skawu/HyRemote/issues/611)；Qt6.12 优先资格，必要时 V1.0.1.0；Qt6.5 后置 V1.0.2.0；其余未形成用户成果的研究项仍不预分配版本号 |
 
 **今天发现的具体缺陷不应被大 Qt LTS Feature、Tool S1 或泛化 umbrella 遮蔽：**
 
@@ -208,7 +210,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 | **[#609](https://github.com/skawu/HyRemote/issues/609)/[#370](https://github.com/skawu/HyRemote/issues/370)/[#374](https://github.com/skawu/HyRemote/issues/374) CPU/公平性** | 持续资源/SLO 合同；量测后再局部优化，禁止无数据的独立 codec/GPU 扩张 | 0/1/2/8 Viewer Host/Tool CPU、RSS、帧龄/输入和本地活性；exact SHA/同基线对照 |
 | **[#611](https://github.com/skawu/HyRemote/issues/611)/[PR 612](https://github.com/skawu/HyRemote/pull/612)、[#269](https://github.com/skawu/HyRemote/issues/269)/[#602](https://github.com/skawu/HyRemote/issues/602)** | 当前安全事实/依赖与 release-review 真实性，分别使用现有独立 PR/门禁路径 | 保留已发布 V0.3.3.0+勘误的事实；真实 branch/check protection，GA train 不按本规划私改 |
 
-**执行纪律**：缺陷 `TRIAGED → FIXED_IN_PR → ACCEPTED`，WBS `PLANNED → IN_PR → CODE_DONE → QUALIFIED`；以上只是待实施台账，独立 Reviewer 要求最新 PR HEAD 的真实 Windows CI、受影响 Qt Kit 正反例、证据清单和适用物理验收。Qt6.5/6.12 仅 GA 后准入，Linux/ARM64 实机验证不作为 Windows GA 阻塞；机器 mandatory #602 单独修订，不在路线文档中暗加。
+**执行纪律**：缺陷 `TRIAGED → FIXED_IN_PR → ACCEPTED`，WBS `PLANNED → IN_PR → CODE_DONE → QUALIFIED`；以上只是待实施台账，独立 Reviewer 要求最新 PR HEAD 的真实 Windows CI、受影响 Qt Kit 正反例、证据清单和适用物理验收。Qt6.12 前置资格准备，正式准入依受审证据；Qt6.5 仅 GA 后准入，Linux/ARM64 实机验证不作为 Windows GA 阻塞；机器 mandatory #602 单独修订，不在路线文档中暗加。
 
 ## 三、Qt 家族资格矩阵：首轮强制 vs 后续
 
@@ -217,9 +219,9 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 | **Qt 5.15 LTS** | **必须在 V0.4 RC 前按适用声明真实合格** | Qt5.15.2 Windows C++/Widgets + Tool 有有限证据（#569/#576）；其余 route/Quick/private QPA 要逐 cell 证明，不因 Qt 大版本符合就全盘通过 | 下一个 V0.3.x 客户成果的重点 |
 | **Qt 6.8 LTS** | **必须在 V0.4 RC 前按适用声明真实合格** | Qt6.8.3 Windows 参考路径，必须保持 SDK/Viewer/Raw/TRLE、各适用 route 回归与 exact Qt Private ABI | 当前参考/下一个成果回归 |
 | **Qt 6.5 LTS** | **POST_GA_ONLY** | 以前 preflight/Issue 声称“必需”已被 Owner 更新的版本范围取代；不能由历史 preflight 记录推断已验证 | #605，GA 后独立资格 |
-| **Qt 6.12 LTS** | **POST_GA_ONLY** | 可以记录探索性兼容性调查，但不加入首轮 GA 必需支持矩阵，也不要求当前 Windows 真实 Kit | #605，GA 后独立资格 |
+| **Qt 6.12 LTS** | **HIGH_PRIORITY_PRE_GA_QUALIFICATION** | Windows 实际 Kit 优先适配与独立资格；现行 GA 必需矩阵不自动增加，证据未齐仍不宣称支持 | #605，V0.3.8.0 前置准备 / V1.0.1.0 条件交付 |
 
-**特别强调 build / Kit UX（#566/#604）：** 已合并的 PR 568 在 Qt Kit 自动发现中有过宽的 `Qt6>=6.8` 条件，错误地屏蔽已经部分资格化的 Qt5.15；下一个 Feature 必须使 **实际 Qt5 可构建的 Kit/组件**被准确提供、选择和验证。**不要求首轮让 Qt6.5 成为可选合格 Kit**；Qt6.5/6.12 检出时可注明「未来计划/尚未资格化」，不可误标 Supported。必须同时保持 Qt6.8.3 和 QPA exact ABI 的严格路径约束。Kit 发现仅表示 *candidate*，不是发布支持证据。
+**特别强调 build / Kit UX（#566/#604）：** 已合并的 PR 568 在 Qt Kit 自动发现中有过宽的 `Qt6>=6.8` 条件，错误地屏蔽已经部分资格化的 Qt5.15；下一个 Feature 必须使 **实际 Qt5 可构建的 Kit/组件**被准确提供、选择和验证。**不要求首轮让 Qt6.5 成为可选合格 Kit**；Qt6.5/6.12 未资格化时注明「尚未资格化」，不可误标 Supported。必须同时保持 Qt6.8.3 和 QPA exact ABI 的严格路径约束。Kit 发现仅表示 *candidate*，不是发布支持证据。
 
 ## 四、GA 前 SDK/Runtime 功能与依赖
 
@@ -240,7 +242,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 | **CPU / 资源效率与长期性能** | 主动构建真实 Qt Host 与 Viewer 分离的 CPU/RSS/功耗（有证据时）及 W1–W4 交互/Frame Age 基线，修正性能计时、解决测得的采集/编码/重复拷贝热点；后续每次性能敏感变更防回退 | **#370/#374/#609/#9**：CPU 是已观察问题，**现在主动测量与可移植优化**，不是等待客户投诉；GPU/低拷贝仍需 #123 有证据 GO |
 | **弱网退化与长时间可靠性** | 保持 Raw/压缩、准确累积 damage、latest-frame/backpressure、慢 viewer 隔离、本地 Qt 活性、超时/重连输入清理；执行有界运行、关闭重启和异常路径回归 | **#370/#371/#372/#144/#158/#164/#109**：**基础正确性现在维护**；极端弱网 FPS/SLA/特殊 codec 按用户反馈专项，不设置新的首轮 GA 弱网门槛 |
 | **安全报告、供应链与支持生命周期** | 实际版本/支持单元声明，公开安全边界的真实性，私密漏洞报告与补丁/披露流程、Qt private ABI/依赖/许可证及安装包清单维护；视具体需要决定是否加 SBOM/溯源制品 | **#611（新增持久责任设置）**，现有 **#12/#143/#158/#95/#101/#107/#176**。安全缺陷必须及时修复；任何新增传输安全能力须有明确威胁模型和资格证据；现有 `SECURITY.md`/依赖文档的陈旧版本文字纳入 #611 修正 |
-| **1.x API/Kit/升级维护** | 公共 C++/QML/CMake/Generic 稳定性、Windows Qt 补丁/编译器及 QPA 精确 private ABI，独立安装消费者、版本升级/回滚和 release/hotfix 证据 | **#101/#57/#603/#604/#209/#176/#95**；Qt6.5/Qt6.12 **严格 GA 后 #605**；每个 qualified cell 才可声明 Supported |
+| **1.x API/Kit/升级维护** | 公共 C++/QML/CMake/Generic 稳定性、Windows Qt 补丁/编译器及 QPA 精确 private ABI，独立安装消费者、版本升级/回滚和 release/hotfix 证据 | **#101/#57/#603/#604/#209/#176/#95**；Qt6.12 优先独立资格、Qt6.5 GA 后 #605；每个 qualified cell 才可声明 Supported |
 | **用户问题闭环与可观测性** | 错误分类、脱敏诊断、可复现步骤、精确 SHA/Qt Kit/Viewer/OS 归档、历史性能对比；避免默认收集用户屏幕/输入/秘密或打造第二套远程遥测平台 | 当前基础 **#335/#585**，进阶 **#180/#587**；真实运维阻塞或可复现缺陷驱动最小能力，持续回归 **#374** |
 | **SDK 生态与真实应用覆盖** | 四条对等接入路线、文档示例、复杂第三方 Qt 应用 Widgets/Quick/弹窗/输入、clean-rootfs/安装包及真实容器的事实性兼容声明 | **#41/#134/#343/#176/#592**；Windows GA 对既定矩阵负责；Linux/Wayland/ARM64/EGLFS **#236/#346** 用户验证，不隐含预先 Supported |
 | **工程可持续性** | Git Flow、可重复 CI/真实 L2、独立评审、性能回归、依赖更新、旧 Issue/历史 docs 清理、适用时的 ADS 通用化而不改变产品架构 | **#95/#209/#374/#393/#602/#14**；治理工作贯穿各版本，不按技术工作项机械占用 Feature 号 |
@@ -254,7 +256,7 @@ HyRemote 是独立开源 SDK/Runtime。本路线图仅覆盖本仓公开 API、�
 3. **V0.3.5.0 已发布**；用户现场反馈作为跨版本维护输入。V0.3.8.0 条件计划仍要求 #592 真实容器证据。
 4. **V0.3.7.0 Tool S1**：#581/#585/#590 开发诊断工作台，#582/#583/#584 兼容安全回归，#586 实装验收；**V1.0.3.0 S2 #587、V1.0.4.0 S3 #588** 深化诊断和实际 SDK 消费者验证，保留 GA 后计划。
 5. **V0.4 RC → V1 GA**：只对 frozen Windows **Qt5.15 / Qt6.8** 和已实际完成的其它产品能力资格化，不开发新功能；真实包/发行说明/标签/回滚/支持矩阵。
-6. **V1.0 GA 完成后**：按规划 V1.0.1.0 Qt6.5、V1.0.2.0 Qt6.12（#605）顺序独立准入；后续仅保留本仓 SDK/Runtime 已列明的平台、图像水印、输入、资源与运行诊断目标，并逐项等待 Owner 激活和精确资格证据。
+6. **V1.0 GA 完成后**：若 Qt6.12 尚未并入首 GA，优先 V1.0.1.0；Qt6.5 顺延 V1.0.2.0（#605）；后续仅保留本仓 SDK/Runtime 已列明的平台、图像水印、输入、资源与运行诊断目标，并逐项等待 Owner 激活和精确资格证据。
 
 所有代码 PR 必须在 Ready PR 最新 head 的适用 Windows CI、Git Flow 和独立 P1/P2 Review **PASS 后**才能合并。没有物理 Windows/Container 实证的支持 claim 标记 NOT_RUN/UNQUALIFIED；无 Linux/ARM64 硬阻塞 #563。发布版本只能按 #24/#95 的精确 SHA、release/v、L2、tag/checksum、backmerge 过程完成。
 
