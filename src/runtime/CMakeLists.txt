@@ -328,7 +328,18 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS OR HYREMOTE_REMOTEACCESS_WITH_QUICK)
     # do not search for a Qt6 private package in the Qt5 compatibility lane.
     if(NOT TARGET Qt6::GuiPrivate AND NOT HYREMOTE_QT_MAJOR STREQUAL "5"
        AND Qt6Core_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
-        find_package(Qt6 ${Qt6Core_VERSION} EXACT QUIET COMPONENTS GuiPrivate)
+        set(_hyremote_input_qt_version "${Qt6Core_VERSION}")
+        set(_hyremote_input_qt_core_dir "${Qt6Core_DIR}")
+        find_package(Qt6 ${_hyremote_input_qt_version} EXACT QUIET COMPONENTS GuiPrivate)
+        if(NOT Qt6_FOUND
+           OR NOT "${Qt6Core_VERSION}" STREQUAL "${_hyremote_input_qt_version}"
+           OR NOT "${Qt6Core_DIR}" STREQUAL "${_hyremote_input_qt_core_dir}")
+            message(FATAL_ERROR
+                "HyRemote Qt input ingress could not resolve GuiPrivate for the selected Qt Core Kit "
+                "(${_hyremote_input_qt_version}, ${_hyremote_input_qt_core_dir})")
+        endif()
+        unset(_hyremote_input_qt_version)
+        unset(_hyremote_input_qt_core_dir)
     endif()
     if(NOT TARGET Qt6::GuiPrivate)
         message(FATAL_ERROR
