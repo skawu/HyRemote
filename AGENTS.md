@@ -45,7 +45,7 @@ Do not infer project status from chat memory alone.
 
 Windows-qualified #343 capability baseline before V0.4 entry; **Linux/embedded evidence listed below is aspirational/user-validation only**, not a release gate (Owner #563):
 
-- **Qt 5.15 + Qt 6.8** product families only for the FIRST GA. Qt 6.5 + Qt 6.12 strictly after V1 GA (#605);
+- **Qt 5.15 + Qt 6.8** remain the mandatory FIRST GA baseline. Qt 6.12 is a high-priority parallel pre-GA qualification target (#605, Human 2026-12-22); do not add a release blocker or Supported claim until approved exact-Kit evidence. Qt 6.5 remains post-GA;
 - **Windows x86_64 / qwindows** as the mandatory actual test/deployment environment;
 - Linux x86_64, ARM64/AArch64, qxcb/Wayland/EGLFS as community/user-validation platform paths, with truthful per-cell states;
 - Widgets + Qt Quick/QML;
