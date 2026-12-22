@@ -323,6 +323,13 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS OR HYREMOTE_REMOTEACCESS_WITH_QUICK)
     if(NOT TARGET Qt6::Gui)
         find_package(Qt6 6.8 QUIET COMPONENTS Gui)
     endif()
+    # Newer Qt6 SDKs may expose GuiPrivate only via an explicit package lookup.
+    # Preserve the inherited public Kit, requesting its exact private version;
+    # do not search for a Qt6 private package in the Qt5 compatibility lane.
+    if(NOT TARGET Qt6::GuiPrivate AND NOT HYREMOTE_QT_MAJOR STREQUAL "5"
+       AND Qt6Core_VERSION MATCHES "^[0-9]+[.][0-9]+[.][0-9]+$")
+        find_package(Qt6 ${Qt6Core_VERSION} EXACT QUIET COMPONENTS GuiPrivate)
+    endif()
     if(NOT TARGET Qt6::GuiPrivate)
         message(FATAL_ERROR
             "HyRemote Qt input ingress requires the Qt Gui private development target (Qt6::GuiPrivate) "
