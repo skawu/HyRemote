@@ -247,6 +247,8 @@ After publishing, independently traverse the actual latest Release from the repo
 
 中文执行要求：正式发行是完整产品交付，不是代码与测试状态。发行候选冻结前确认双语发行说明、获取/安装/集成/部署/使用、兼容矩阵、安全及已知限制、许可、资产与校验、升级/回退/卸载的真实性和版本一致性；发布后从仓库首页实际回读 Release、标签、下载入口及文档，联查回合并后的默认分支。未提供的安装器、校验清单、自动迁移或性能资格必须明确不承诺。历史标签及制品保持不变；错误使用版本化勘误、公开发行元数据更正及受审分支修订，不重复执行与文档差额无关的产品测试，也不由此开放任何未授权的发行或商业功能。
 
+Version-bound documentation correction: [HyRemote V0.3.6.0 release documentation erratum / 发行文档补正](../releases/v0.3.6.0-errata.md). This records the source-only acquisition path and historical README discrepancy without changing the published tag or Release metadata.
+
 ## 9. Maintenance releases
 
 After V1 GA, a maintenance release such as:
