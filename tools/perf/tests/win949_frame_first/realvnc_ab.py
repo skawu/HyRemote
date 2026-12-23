@@ -480,6 +480,9 @@ def software_observations(marks, samples, start_ms, end_ms, phase_ms):
     """
     marks = sorted(marks, key=lambda m: m["seq"])
     reasons = []
+    # The frozen fixture logs integer Windows wall-clock milliseconds.
+    # Allow a conservative 20ms clock/granularity guard; no sub-ms claim.
+    clock_guard_ms = 20
     if not marks or any(b["seq"] != a["seq"] + 1 or
                         b["state"] % len(MARK_PALETTE) !=
                         (a["state"] + 1) % len(MARK_PALETTE) or
@@ -491,14 +494,18 @@ def software_observations(marks, samples, start_ms, end_ms, phase_ms):
                           for x in samples):
         reasons.append("invalid-marker-sample")
     if any(abs((x["end_ms"] - x["start_ms"]) -
-               (x["mono_end_ms"] - x["mono_start_ms"])) > 5
+               (x["mono_end_ms"] - x["mono_start_ms"])) > clock_guard_ms
            for x in samples) or any(
                abs((b["start_ms"] - a["start_ms"]) -
-                   (b["mono_start_ms"] - a["mono_start_ms"])) > 5 or
+                   (b["mono_start_ms"] - a["mono_start_ms"])) > clock_guard_ms or
                b["start_ms"] < a["end_ms"] or
                b["start_ms"] - a["end_ms"] >= phase_ms
                for a, b in zip(samples, samples[1:])):
         reasons.append("clock-step-or-observation-gap")
+    if samples and any(abs((x["start_ms"] - samples[0]["start_ms"]) -
+                           (x["mono_start_ms"] - samples[0]["mono_start_ms"])) >
+                       clock_guard_ms for x in samples):
+        reasons.append("cumulative-clock-drift")
     transitions = [(a, b) for a, b in zip(samples, samples[1:])
                    if a["color"] is not None and b["color"] is not None
                    and not near(a["color"], b["color"])]
@@ -519,8 +526,8 @@ def software_observations(marks, samples, start_ms, end_ms, phase_ms):
             continue
         a, b = candidates[0]
         detected.append({"seq": mark["seq"], "source_ms": mark["t_ms"],
-                         "lower_ms": round(max(0, a["start_ms"] - mark["t_ms"] - 1), 1),
-                         "detect_ms": round(b["end_ms"] - mark["t_ms"] + 1, 1)})
+                         "lower_ms": round(max(0, a["start_ms"] - mark["t_ms"] - clock_guard_ms), 1),
+                         "detect_ms": round(b["end_ms"] - mark["t_ms"] + clock_guard_ms, 1)})
     warmup = [d for d in detected if d["source_ms"] < start_ms]
     measured = [d for d in detected if d["source_ms"] >= start_ms]
     if len(warmup) < len(MARK_PALETTE):
@@ -540,6 +547,7 @@ def software_observations(marks, samples, start_ms, end_ms, phase_ms):
             "measured_matches": len(measured), "percentile_bounds_ms": percentiles,
             "identity_assumption": "ordered-repeating-palette-no-whole-cycle-alias",
             "clock": "same-host-epoch-ms-with-monotonic-check",
+            "clock_guard_ms": clock_guard_ms,
             "samples": samples, "source_marks": marks, "detections": measured}
 
 
@@ -676,7 +684,7 @@ def observation_self_test():
     good = software_observations(marks, samples, 3000, 33000, 250)
     assert good["status"] == "OBSERVED", good["reasons"]
     assert good["measured_matches"] == 120
-    assert good["percentile_bounds_ms"]["detect_ms"]["p95"] == 26
+    assert good["percentile_bounds_ms"]["detect_ms"]["p95"] == 45
     broken = [dict(x) for x in samples]
     broken[80]["color"] = None
     assert software_observations(marks, broken, 3000, 33000, 250)["status"] == "INCONCLUSIVE"
