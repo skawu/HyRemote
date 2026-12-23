@@ -17,7 +17,7 @@ concurrency:
 jobs:
   qt-lts:
     # The dedicated Qt 6.12 SDK candidate below must not also launch the historical matrix.
-    if: github.event_name != 'pull_request' || github.head_ref != 'feature/qt-private-input-kit-discovery'
+    if: github.event_name != 'pull_request' || github.head_ref != 'feature/qt-private-input-kit-discovery' || github.event.pull_request.head.repo.full_name != github.repository
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     # Owner #563: available Linux hosted output is advisory; only Windows is a release blocker.
@@ -274,6 +274,39 @@ jobs:
           cat missing-private.log
           grep -E 'HyRemote Qt input ingress (could not resolve GuiPrivate|requires the Qt Gui private)' missing-private.log
           echo "MISSING_PRIVATE=EXPECTED_REJECTION" >> "$GITHUB_STEP_SUMMARY"
+      - name: Reject preexisting GuiPrivate target with foreign same-version headers
+        if: ${{ !cancelled() && steps.kit.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="${RUNNER_TEMP//\\//}/hyremote-qt612-foreign-kit-fixture"
+          foreign="$fixture/foreign/include/QtGui/6.12.1"
+          mkdir -p "$fixture/source"
+          # Use the actual vendor headers at a different physical installation
+          # root; do not change or fake the selected Qt package and Core target.
+          cmake -E copy_directory "$QT_PREFIX/include/QtGui/6.12.1" "$foreign"
+          cat > "$fixture/source/CMakeLists.txt" <<'CMAKE'
+          cmake_minimum_required(VERSION 3.21)
+          project(HyRemoteForeignGuiPrivate LANGUAGES CXX)
+          find_package(Qt6 6.12.1 EXACT REQUIRED COMPONENTS Core Network Gui GuiPrivate)
+          if(NOT IS_DIRECTORY "${HYREMOTE_FOREIGN_PRIVATE}" OR NOT IS_DIRECTORY "${HYREMOTE_SOURCE_DIR}")
+              message(FATAL_ERROR "actual foreign private headers and source directory are required")
+          endif()
+          set_property(TARGET Qt6::GuiPrivate PROPERTY INTERFACE_INCLUDE_DIRECTORIES
+              "${HYREMOTE_FOREIGN_PRIVATE};${HYREMOTE_FOREIGN_PRIVATE}/QtGui")
+          add_subdirectory("${HYREMOTE_SOURCE_DIR}" hyremote EXCLUDE_FROM_ALL)
+          CMAKE
+          if cmake -S "$fixture/source" -B "$fixture/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
+            -DHYREMOTE_SOURCE_DIR="$PWD" -DHYREMOTE_BUILD_QUICK_ADAPTER=OFF \
+            -DHYREMOTE_FOREIGN_PRIVATE="$foreign" > foreign-private.log 2>&1; then
+            cat foreign-private.log
+            echo "::error::a preexisting GuiPrivate target with foreign headers was silently accepted"
+            exit 1
+          fi
+          cat foreign-private.log
+          grep -F 'HyRemote Qt input ingress rejects a different Qt Kit private include' foreign-private.log
+          echo "FOREIGN_PRIVATE_HEADERS=EXPECTED_REJECTION" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve exact-candidate evidence (logs only)
         if: always()
         uses: actions/upload-artifact@v4
@@ -285,6 +318,7 @@ jobs:
             build-qt612-sdk/evidence/**/evidence.txt
             build-qt612-sdk/evidence/**/*.log
             missing-private.log
+            foreign-private.log
             qt612-installed-rfb.txt
           if-no-files-found: warn
           retention-days: 7
