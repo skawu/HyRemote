@@ -43,6 +43,8 @@ HyRemote 提供一个共享 Runtime 和四种并列接入方式。应用根据�
 
 ## 快速接入
 
+涉及实际连接密码、客户端状态、水印、停改启和失败排查时，先阅读[宿主远程服务使用指南](docs/guide/hyhost-service-usage.md)，并按所选 Qt Kit 和接入方式部署。
+
 ### C++ API
 
 ```cmake
