@@ -19,9 +19,7 @@ product authority, branch protection, source evidence or official security const
   Kit, local agent/worker provisioning within authorized privileges, exact-SHA builds,
   local G6, installed examples, physical Viewer coordination, data minimization and
   truthful machine-specific test evidence. It uses its own authorized project identity to start an eligible assigned task in ZenTao. Lack of access is a real blocker, not an assumed receipt. Machine orders remain a separate fixed execution path.
-- **Human is an exception handler**, providing only an explicit product/security/permission
-  decision that cannot be made by the Agents, or physical device/Viewer interaction that
-  cannot be automated. Human may give one-time consent to install/authorize the worker,
+- **Human is the formal requirement and release approval authority**, and an exception handler for other explicit product/security/permission decisions that cannot be made by the Agents or physical device/Viewer interaction that cannot be automated. Human may give one-time consent to install/authorize the worker,
   but does **not** repeat consent for every normal, already approved task.
 
 Neither ChatGPT conversation runs continuously after the conversation stops. A local
@@ -34,7 +32,8 @@ or scheduled follow-up merely because a GitHub Issue was updated.
 
 | Activity | Cloud Owner | Local Owner | Human |
 | --- | --- | --- | --- |
-| Plan versions, qualify feature scope, approve security/support promises | **A/R** within established mandate; escalate exceptional decisions | C | A for formal requirements, scope changes and review gates |
+| Plan versions, qualify feature scope and prepare formal requirement/approval input | **A/R** within established implementation mandate | C | — |
+| Formal requirement review and exceptional scope/security/support decisions | R for evidence/proposal | C | **A/R** for approval |
 | Check ZenTao assignment, search technical Issues/PRs, design, independent review and integration | **A/R** | C | — |
 | Implement authorized engineering changes | A; R for its own authorized slices within actual capability | **R** for assigned local slices | — |
 | Create, review, register typed work order and choose exact SHA / Kit / gates | **A/R** | C for real machine capability | — |
@@ -43,7 +42,8 @@ or scheduled follow-up merely because a GitHub Issue was updated.
 | Windows local G6, installed Generic/QPA test, device logs | A for evidence acceptance | **R** | — |
 | Real physical Viewer/image judgment where machine automation cannot establish fact | A for user outcome | **R** for setup/capture/evidence | R *only* for unavoidable visual/physical action |
 | Classify FAIL vs BLOCKED, fix source, decide new candidate and retest scope | **A/R** | R for local reproduction and bounded rerun | — |
-| Protected release→main, annotated tag, Release and backmerge | **A/R** | I | A for formal release permission; R only for administrator action unavailable to agent |
+| Formal release permission | R for exact qualification evidence | C | **A/R** for approval |
+| Protected release→main, annotated tag, Release and backmerge after formal permission | **A/R** within authorized scope | I | R only for administrator action unavailable to agent |
 | Recovery of stopped worker, missing Kit, stale ledger, failed GitHub login | A for task/risk and escalation | **R** for diagnosis and permitted local repair | R only if OS/credential boundary demonstrably requires user |
 | Ongoing communication/status and next task | **A/R**, when actually running or scheduled | **R** through real ACK/status | Not a status dispatcher |
 
