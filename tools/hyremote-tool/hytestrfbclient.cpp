@@ -8,6 +8,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
@@ -461,6 +462,15 @@ void verifyServerNameIsNotControlGrant()
                 peerClose.exec();
             CHECK(client.state() == RfbClient::State::Disconnected ||
                   client.state() == RfbClient::State::Failed);
+            CHECK(!client.remoteControlEnabled());
+        } else if (remoteName == QByteArray("control-enabled")) {
+            // Isolate the disconnected slot while the real test connection
+            // still holds explicit control. A TCP FIN can first invoke
+            // onSocketError()/fail(), which would mask a missing reset here.
+            CHECK(client.state() == RfbClient::State::Connected);
+            CHECK(client.remoteControlEnabled());
+            CHECK(QMetaObject::invokeMethod(&client, "onDisconnected", Qt::DirectConnection));
+            CHECK(client.state() == RfbClient::State::Disconnected);
             CHECK(!client.remoteControlEnabled());
         }
         client.disconnectFromHost();
