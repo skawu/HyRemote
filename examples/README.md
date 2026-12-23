@@ -47,6 +47,7 @@ four integration frontends. A Qt Quick application normally takes the **C++ API*
    - [Integrate your project](../docs/guide/integrate-your-project.md);
    - [Deploy and run](../docs/guide/deployment.md);
    - [Connect a viewer](../docs/guide/viewer-connection.md);
+   - [Host authentication, status, watermark and restart](../docs/en/guide/hyhost-service-usage.md) ([中文](../docs/guide/hyhost-service-usage.md));
    - [Troubleshoot](../docs/guide/troubleshooting.md).
 
 Nothing in that path requires reading Runtime, Core, Session, transport or protocol internals: the public facade is

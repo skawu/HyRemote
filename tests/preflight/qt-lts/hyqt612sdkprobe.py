@@ -21,6 +21,19 @@ def read_exact(peer: socket.socket, count: int) -> bytes:
     return bytes(data)
 
 
+def windows_runtime_root(env: dict[str, str]) -> Path:
+    # Windows os.environ normalizes keys to uppercase; a plain copied dict is
+    # case-sensitive. Never guess a drive or inherit an SDK search directory.
+    names = {key.upper(): value for key, value in env.items()}
+    value = names.get("SYSTEMROOT") or names.get("WINDIR")
+    if not value:
+        raise RuntimeError("Windows SystemRoot/windir is absent from the runner environment")
+    root = Path(value)
+    if not root.is_absolute() or not root.is_dir() or not (root / "System32").is_dir():
+        raise RuntimeError("Windows SystemRoot/windir does not identify the real OS runtime directories")
+    return root
+
+
 def main() -> None:
     evidence = Path(sys.argv[1]).resolve()
     matches = list(evidence.glob("*/installed-cpp-widgets/deployed/bin/hyremote-cpp-widgets-consumer.exe"))
@@ -36,7 +49,7 @@ def main() -> None:
     for name in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML_IMPORT_PATH",
                  "QML2_IMPORT_PATH", "LD_LIBRARY_PATH", "QT_QPA_PLATFORM"):
         env.pop(name, None)
-    root = Path(env["SystemRoot"])
+    root = windows_runtime_root(env)
     env["PATH"] = os.pathsep.join(map(str, (exe.parent, root / "System32", root)))
     env["HYREMOTE_CPP_CONSUMER_PORT"] = str(port)
     process = subprocess.Popen([str(exe)], cwd=exe.parent, env=env,

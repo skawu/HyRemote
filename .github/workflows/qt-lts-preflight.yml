@@ -221,6 +221,7 @@ jobs:
         with:
           arch: x64
       - name: Install exact Qt 6.12.1 candidate Kit
+        id: kit
         shell: bash
         run: |
           set -euo pipefail
@@ -257,6 +258,8 @@ jobs:
           set -euo pipefail
           python tests/preflight/qt-lts/hyqt612sdkprobe.py build-qt612-sdk/evidence
       - name: Reject missing Qt GUI private package in the exact Kit
+        # This configure negative does not depend on the RFB harness or a successful build.
+        if: ${{ !cancelled() && steps.kit.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail

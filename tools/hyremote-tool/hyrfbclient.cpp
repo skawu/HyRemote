@@ -121,6 +121,7 @@ void RfbClient::onReadyRead()
 void RfbClient::onDisconnected()
 {
     m_statsPoll.stop();
+    m_remoteControl = false; // peer disconnect revokes local input intent
     m_in.clear();
     m_waitingForFrame = false;
     if (m_state != State::Failed)

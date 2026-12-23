@@ -1,0 +1,130 @@
+# Host remote service: integration, authentication, status and watermark
+
+> Language / 语言: **English** | [中文](../../guide/hyhost-service-usage.md)
+
+This guide is for the developers and operators of existing Qt applications. It uses the public SDK capabilities available in V0.3.6.0. All four integration paths share one Runtime. The host opens the service and an independent Viewer connects; their connection states are distinct. This guide makes no promise of new APIs or platform qualification.
+
+## 1. Select a route and identify the SDK
+
+| Application | Integration and runnable example |
+| --- | --- |
+| Editable Widgets or Quick C++ application | [Widgets C++](../../../examples/learning/01-widgets-cpp/), [Quick C++](../../../examples/learning/02-quick-cpp/) |
+| Quick with declarative configuration | [QML](../../../examples/learning/04-qml/) |
+| No application source changes, native Qt platform retained | [Generic Plugin](../../../examples/learning/03-generic/) |
+| Specialized platform entry, exact Qt private ABI | [QPA](../../../examples/learning/05-qpa/) |
+
+Choose a supported Qt/compiler/architecture/route using the [compatibility matrix](../compatibility.md), then [install](install.md), [integrate and deploy](integrate-your-project.md). QPA requires an exact Qt version and kit, not merely the same major version. The authenticated examples below need the relevant frontend and transport security (OpenSSL Crypto) enabled in the SDK build. On Windows:
+
+```powershell
+.\build.cmd install --security
+```
+
+Check the actual installation's `HYREMOTE-MANIFEST.txt` for kit, frontend and `TRANSPORT_SECURITY_CAPABILITY`, then verify the running report. Build capability does **not** activate authentication by itself. Start below with a deployed application, independent VNC Viewer, loopback `127.0.0.1:5921` and view-only access. Do not experiment with the default all-IPv4 listener on an untrusted network.
+
+## 2. Set the first connection password
+
+Create a separate protected directory for each host instance outside the repository and distributed application, for example `C:\Users\<user>\HyRemoteHost\app1`. Allow access only to the host account and authorized operators; avoid unnecessary inherited sharing permissions. On POSIX use `umask 077`, mode 0700 for the directory and 0600 for the files.
+
+Create the non-secret descriptor `security.conf` there:
+
+```ini
+version=1
+credentialId=maintenance
+passwordFile=password.txt
+```
+
+Using a protected local editor, separately create `password.txt`, containing eight ASCII characters of your choice, one line, UTF-8 without BOM and no extra fields. Never put the password in commands, environment variables, the descriptor, the repository or logs. The legacy RFB/VNC authentication reader requires a non-empty single line of at most eight bytes (optional LF or CRLF terminator). Invalid input is rejected, not truncated. This is a raw password file; the deployment operator must protect it. The file path is resolved relative to the descriptor directory.
+
+There is no public password getter, direct setter, live rotation or secure-storage API in this version. `HYREMOTE_SECRET_FILE` is a path selector reported diagnostically, not a password provider. Authentication does not encrypt pictures or input; `AuthenticatedEncrypted` is unavailable and fails closed, never weakening to unauthenticated access. The default unauthenticated, unencrypted mode is for isolated trusted environments only. **Do not expose it directly to the Internet.** See [Security](../security.md).
+
+## 3. Run one of the four routes
+
+**C++**: With a valid existing top-level `QWidget` or `QQuickWindow`, configure a long-lived object owned by the application. Here `configPath` contains the actual absolute descriptor path. Set all properties while stopped:
+
+```cpp
+#include <HyRemote/RemoteAccess.h>
+// In the scope where window and configPath are already initialized:
+HyRemote::RemoteAccess remote(&window);
+const bool configured =
+    remote.setListenAddress(QHostAddress(QStringLiteral("127.0.0.1"))) &&
+    remote.setPort(5921) &&
+    remote.setSecurityProfile(HyRemote::RemoteSecurityProfile::Authenticated) &&
+    remote.setSecurityConfigFile(configPath) &&
+    remote.setRemoteInputEnabled(false);
+HyRemote::RemoteWatermark mark;
+mark.text = QStringLiteral("INTERNAL");
+if (!configured || !remote.setWatermark(mark) || !remote.start()) {
+    // Inspect remote.lastError(); correct the configuration before retrying.
+}
+```
+
+Keep the object alive during the event loop and call `remote.stop()` on exit. Query `remote.state()` and `remote.connectedClientCount()`; use an application Qt timer if UI polling is needed. Do not assume the C++ facade has notification signals.
+
+**QML**: Add the following object within an existing window; `configPath` is the actual path supplied by your application. After configuration, set `access.enabled = true` using your application's enable action; set it to false to stop.
+
+```qml
+import HyRemote
+
+RemoteAccess {
+    id: access
+    target: mainWindow
+    enabled: false
+    listenAddress: "127.0.0.1"
+    port: 5921
+    securityProfile: RemoteAccess.Authenticated
+    securityConfigFile: configPath
+    remoteInputEnabled: false
+    watermarkText: "INTERNAL"
+    onStateChanged: console.log("Remote state:", state)
+    onConnectedClientCountChanged: console.log("Clients:", connectedClientCount)
+    onErrorChanged: console.log("Remote error code:", errorCode)
+}
+```
+
+Bind state and client count directly to application labels and use `errorString` for the error display. Do not write the full report or local file contents to public logs.
+
+**Generic / QPA**: Set the absolute descriptor path and a separate per-instance state directory (existing writable parent) in the host process's PowerShell environment. In the commands below replace the paths and `MyApp.exe` with the actual deployed application and configuration paths:
+
+```powershell
+$env:HYREMOTE_CONFIG_FILE = 'C:\ProtectedHost\app1\security.conf'
+$env:HYREMOTE_STATE_DIR = 'C:\ProtectedHost\app1\state'
+.\MyApp.exe -plugin "hyremote:address=127.0.0.1;port=5921;input=false;security=authenticated;watermark=INTERNAL"
+```
+
+For QPA use the same environment and instead launch:
+
+```powershell
+.\MyApp.exe -platform "hyremote:hyremote-address=127.0.0.1:hyremote-port=5921:hyremote-input=false:hyremote-security=authenticated:hyremote-watermark=INTERNAL"
+```
+
+Prefer the environment path selector to avoid collision between a Windows drive-letter colon and QPA delimiters. Run only one route at a time to avoid port conflicts. Generic preserves the native platform; QPA requires its own deployed payload. Observe the actual host log for zero-code startup status; there is no separate management API.
+
+## 4. Check connection status and positive/negative authentication
+
+1. On the host inspect `STATE=Running`, `LISTENER_EFFECTIVE`, `SECURITY_PROFILE` and `SECURITY_ENABLED`; ensure remote input is disabled. Running means a service is listening, not that a client has connected.
+2. Use an independent Viewer supporting classic VNC password authentication. Enter the loopback host and port 5921 (address syntax varies by Viewer), connect with the correct password, and check the actual first frame and static watermark. Do not use the public HyRemoteTool as evidence of this authentication step.
+3. Query the C++ or QML aggregate `connectedClientCount` after connection, then expect zero after disconnect. This is not user identity, client IP or an authorization record. There is no public per-client list or disconnect API. For zero-code entry paths retain the actual host report and observe Viewer connection success/failure.
+4. Disconnect, retry with an incorrect password, and expect rejection without a displayed picture, then connect with the correct password. Do not switch to unauthenticated mode to mask a failed authentication.
+
+`Unavailable` means an active named interface lost its usable IPv4 address and the listener is temporarily unavailable; it may recover automatically when the interface returns. It is not `Stopped`. Stop before configuration changes. Initial start failure may return to Stopped with an error; a non-recoverable runtime failure may be Faulted and needs stop before repair.
+
+## 5. Change the password and authorize remote input
+
+1. The authorized operator stops the service: C++ `stop()`, QML `enabled = false` with Stopped confirmed, or normally exit the host application for Generic/QPA. Connections must be disconnected.
+2. Replace `password.txt` using a protected local editor in the protected directory, preserving the format, descriptor path and access permissions.
+3. Restart using the same route and verify authentication remains enabled. The old password must fail, the new password succeed, and the actual picture and state recover. A missing, invalid, unreadable file or an unsupported security profile must not open a weaker listener. Inspect the error and repair before retrying.
+4. If control has been authorized, stop and enable C++ `setRemoteInputEnabled(true)`, QML `remoteInputEnabled: true`, Generic `input=true` or QPA `hyremote-input=true`, then restart and verify on a non-production application. Revoke by stopping and disabling it; confirm disconnection and view-only operation on the next connection. A client control request is not a host authorization.
+
+## 6. Configure, disable and restore the watermark
+
+A watermark affects only the remote picture, not the local UI. Off by default; explicit text enables it with bottom-right placement, 0.35 opacity, 16pt and white by default. See [all parameters](integrate-your-project.md). Modify `position`, `opacity`, `fontPointSize` and `colorRgb` on the C++ `mark` in section 3; use QML's `watermarkPosition`, `watermarkOpacity`, `watermarkFontPointSize` and `watermarkColor`. Set all properties while stopped. Generic/QPA use their corresponding complete launch parameters. A partial zero-code specification with only attributes and no text is unsupported.
+
+To explicitly disable, stop and call C++ `clearWatermark()`; set QML `watermarkText = ""`; replace all watermark parameters on Generic with `watermark-state=off` or on QPA with `hyremote-watermark-state=off`. Start again to execute persistence removal and verify the remote image is unmarked.
+
+An explicit policy is persisted at service start (not at setter invocation) to `<state directory>/watermark.policy`; a later start without an explicit choice restores it. Explicit configuration or disable takes precedence. Select a separate `HYREMOTE_STATE_DIR` per instance (otherwise it may derive from the descriptor directory) to prevent instances sharing a policy. To verify restoration, remove the explicit selection on the next run, rather than overwriting it each time. A damaged file or invalid policy refuses remote output while the local application remains usable. Stop, supply a complete valid policy or explicitly disable, then restart; do not ignore the error. Images, dynamic variables and template watermarks are not implemented.
+
+## 7. Diagnose failures and independently accept the result
+
+Use C++ and QML `diagnosticReport()`, or obtain the startup report from the actual host log for Generic/QPA. If the plugin never loaded there will be no Runtime report. Correlate installation identity and `STATE`, `CONNECTED_CLIENTS`, listener, security, remote input and `WATERMARK_POLICY_ERROR`; follow [Troubleshooting](troubleshooting.md). The watermark diagnostic includes text length only. Before sharing reports, remove unnecessary local paths and endpoints, and never share passwords or descriptor contents.
+
+For each actually delivered Qt/kit/route record independent user outcomes for first frame, connection success/failure, old/new password after stop–change–start, restored state, watermark set/clear/restore and refusal of a weaker listener with invalid configuration. Preserve source version, installation identity, route and real environment. These are acceptance steps, not a claim that every route has already been tested on every target.

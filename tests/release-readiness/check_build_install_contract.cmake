@@ -502,6 +502,16 @@ if(unknown_rc_at EQUAL 0)
     message(FATAL_ERROR "build-install-contract: an unknown command must fail closed: ${unknown_run}")
 endif()
 
+# These two real entry-point probes exercise build-directory ownership,
+# not Qt Kit discovery. The parent CI build may intentionally supply its Kit
+# only via --qt-prefix (e.g. an installer cache outside the standard layout).
+# A nested Qt-dependent invocation can then fail before even reaching the
+# guard, falsely passing the foreign-directory check or failing recovery.
+# Explicit Core-only mode avoids that unrelated precondition. The nonexistent
+# generator prevents either probe from performing a real build.
+set(entry_guard_args --mode=minimal --cmake=HYREMOTE_BUILD_REMOTE_ACCESS=OFF
+    --no-prompt --generator=HyRemoteNonexistentGenerator)
+
 # D. a build directory HyRemote did not create is refused, and it survives.
 set(foreign_dir "${scratch_root}/foreign")
 file(MAKE_DIRECTORY "${foreign_dir}")
@@ -509,15 +519,30 @@ file(WRITE "${foreign_dir}/CMakeCache.txt" "// a build tree HyRemote did not cre
 ")
 file(WRITE "${foreign_dir}/someone-elses-file.txt" "keep me
 ")
-_run_entry(foreign_run --build-dir=${foreign_dir})
+file(SHA256 "${foreign_dir}/someone-elses-file.txt" foreign_sentinel_before)
+file(SHA256 "${foreign_dir}/CMakeCache.txt" foreign_cache_before)
+_run_entry(foreign_run --build-dir=${foreign_dir} ${entry_guard_args})
 string(FIND "${foreign_run}" "0|" foreign_rc_at)
 if(foreign_rc_at EQUAL 0)
     message(FATAL_ERROR "build-install-contract: a foreign build directory must fail closed: ${foreign_run}")
 endif()
-if(NOT EXISTS "${foreign_dir}/someone-elses-file.txt")
+# Normalize only diagnostic whitespace; assert the actual production guard
+# rejected this tree rather than accepting an unrelated nonzero exit.
+string(REGEX REPLACE "[ \t\r\n]+" " " foreign_run_text "${foreign_run}")
+_require_text("${foreign_run_text}" "holds a CMake build tree that HyRemote did not create"
+              "a foreign build directory must reach the ownership guard")
+_require_text("${foreign_run_text}" "HyRemote will not delete it automatically"
+              "a foreign build directory must be refused by the ownership guard")
+if(NOT EXISTS "${foreign_dir}/someone-elses-file.txt" OR NOT EXISTS "${foreign_dir}/CMakeCache.txt"
+   OR EXISTS "${foreign_dir}/.hyremote-build-identity")
     message(FATAL_ERROR "build-install-contract: a foreign build directory was modified")
 endif()
-_row("FOREIGN_BUILD_DIR" "PASS(refused, untouched)")
+file(SHA256 "${foreign_dir}/someone-elses-file.txt" foreign_sentinel_after)
+file(SHA256 "${foreign_dir}/CMakeCache.txt" foreign_cache_after)
+if(NOT foreign_sentinel_after STREQUAL foreign_sentinel_before OR NOT foreign_cache_after STREQUAL foreign_cache_before)
+    message(FATAL_ERROR "build-install-contract: foreign directory bytes were modified")
+endif()
+_row("FOREIGN_BUILD_DIR" "PASS(refused by ownership guard, untouched bytes)")
 
 # C. a configuration change in a tree HyRemote owns is handled by the tool: the tree is recreated, the stale sentinel
 #    goes with it, and the marker is rewritten. The configure that follows is deliberately impossible to complete, so
@@ -526,7 +551,11 @@ set(owned_dir "${scratch_root}/owned")
 file(MAKE_DIRECTORY "${owned_dir}")
 file(WRITE "${owned_dir}/.hyremote-build-identity" "generator=old\nqt=old\n")
 file(WRITE "${owned_dir}/stale-sentinel.txt" "from the previous configuration\n")
-_run_entry(owned_run --build-dir=${owned_dir} --generator=HyRemoteNonexistentGenerator)
+_run_entry(owned_run --build-dir=${owned_dir} ${entry_guard_args})
+string(FIND "${owned_run}" "0|" owned_rc_at)
+if(owned_rc_at EQUAL 0)
+    message(FATAL_ERROR "build-install-contract: the deliberately impossible generator unexpectedly succeeded: ${owned_run}")
+endif()
 _forbid_text("${owned_run}" "Run build.cmd rebuild once"
              "a configuration change must not ask the user to rebuild by hand")
 _require_text("${owned_run}" "build configuration changed; recreating"
@@ -536,6 +565,10 @@ if(EXISTS "${owned_dir}/stale-sentinel.txt")
 endif()
 file(READ "${owned_dir}/.hyremote-build-identity" rewritten_identity)
 _forbid_text("${rewritten_identity}" "generator=old" "the identity marker must be rewritten for the new configuration")
+_require_text("${rewritten_identity}" "generator=HyRemoteNonexistentGenerator"
+              "the identity marker must reflect the actual new configuration")
+_require_text("${owned_run}" "Could not create named generator HyRemoteNonexistentGenerator"
+              "the intended configure failure must occur after identity recovery")
 _row("IDENTITY_SELF_HEAL" "PASS(recreated, marker rewritten)")
 
 file(REMOVE_RECURSE "${scratch_root}")
