@@ -39,6 +39,7 @@ template <typename Member, typename Argument>
 void deliver(const std::vector<RuntimeNotificationHandlers> &handlers,
              Member RuntimeNotificationHandlers::*member,
              const Argument &argument,
+             bool fromAdapter,
              std::atomic<std::size_t> &containedExceptions)
 {
     for (const RuntimeNotificationHandlers &bundle : handlers) {
@@ -48,7 +49,11 @@ void deliver(const std::vector<RuntimeNotificationHandlers> &handlers,
         }
 
         try {
-            handler(argument);
+            if (fromAdapter && bundle.deferAdapterNotification) {
+                bundle.deferAdapterNotification([handler, argument] { handler(argument); });
+            } else {
+                handler(argument);
+            }
         } catch (...) {
             // A consumer callback never escapes the seam: it must not abort a transport worker
             // thread, change a Session state or terminate the process.
@@ -108,7 +113,7 @@ std::size_t RuntimeNotificationSink::containedCallbackExceptions() const noexcep
     return m_impl->containedExceptions.load(std::memory_order_relaxed);
 }
 
-void RuntimeNotificationSink::publishState(AccessState state)
+void RuntimeNotificationSink::publishState(AccessState state, bool fromAdapter)
 {
     std::vector<RuntimeNotificationHandlers> targets;
     {
@@ -123,10 +128,10 @@ void RuntimeNotificationSink::publishState(AccessState state)
         }
     }
 
-    deliver(targets, &RuntimeNotificationHandlers::stateChanged, state, m_impl->containedExceptions);
+    deliver(targets, &RuntimeNotificationHandlers::stateChanged, state, fromAdapter, m_impl->containedExceptions);
 }
 
-void RuntimeNotificationSink::publishConnectedClientCount(std::size_t count)
+void RuntimeNotificationSink::publishConnectedClientCount(std::size_t count, bool fromAdapter)
 {
     std::vector<RuntimeNotificationHandlers> targets;
     {
@@ -144,10 +149,11 @@ void RuntimeNotificationSink::publishConnectedClientCount(std::size_t count)
     deliver(targets,
             &RuntimeNotificationHandlers::connectedClientCountChanged,
             count,
+            fromAdapter,
             m_impl->containedExceptions);
 }
 
-void RuntimeNotificationSink::publishError(const std::optional<Error> &error, bool newOccurrence)
+void RuntimeNotificationSink::publishError(const std::optional<Error> &error, bool newOccurrence, bool fromAdapter)
 {
     std::vector<RuntimeNotificationHandlers> targets;
     {
@@ -178,7 +184,7 @@ void RuntimeNotificationSink::publishError(const std::optional<Error> &error, bo
         }
     }
 
-    deliver(targets, &RuntimeNotificationHandlers::errorChanged, error, m_impl->containedExceptions);
+    deliver(targets, &RuntimeNotificationHandlers::errorChanged, error, fromAdapter, m_impl->containedExceptions);
 }
 
 }  // namespace HyRemote::Runtime

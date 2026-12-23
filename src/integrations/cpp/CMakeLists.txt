@@ -22,9 +22,8 @@ if(HYREMOTE_REMOTEACCESS_WITH_QUICK AND NOT TARGET Qt6::Quick)
 endif()
 
 # Embedded C++ facade only. The implementation delegates target/transport construction to the Common Runtime.
-target_sources(hyremote-remoteaccess PRIVATE
-    src/remote_access.cpp
-)
+hyremote_shared_sources(CPP _hyremote_cpp_sources)
+target_sources(hyremote-remoteaccess PRIVATE ${_hyremote_cpp_sources})
 
 target_include_directories(hyremote-remoteaccess
     PUBLIC

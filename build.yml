@@ -14,7 +14,7 @@ build:
 qt:
   # 显式指定完整 Qt Kit（版本 + 编译器 + 架构），无需二次确认。
   # 示例：C:/Qt/6.8.3/msvc2022_64、C:/Qt/6.8.3/mingw_64
-  # 留空：先检查 QTDIR/CMAKE_PREFIX_PATH，再扫描本机 Qt；
+  # 留空：优先继承当前 QTDIR/CMAKE_PREFIX_PATH；无此环境时才复用已有构建身份或扫描本机 Qt；
   # 多个可用 Kit 时在交互终端列出编号并由用户选择，不会默认选最新。
   # CI / 无交互终端请明确指定 prefix 或使用 --qt-prefix=PATH；--no-prompt 禁止提问。
   # Qt 5.15.2 在 Windows 上已有有界 C++/Widgets 路径；须通过真实 Kit、应用和 Viewer 证据独立认证。

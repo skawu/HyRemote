@@ -5,15 +5,17 @@
 
 namespace HyRemote::Runtime::Automatic {
 
-void ApplicationSurfaceModel::upsert(SurfaceId id, const QRect &globalGeometry, bool visible)
+bool ApplicationSurfaceModel::upsert(SurfaceId id, const QRect &globalGeometry, bool visible)
 {
     if (SurfaceRecord *surface = find(id)) {
+        const bool layoutChanged = (surface->visible || visible)
+            && (surface->globalGeometry != globalGeometry || surface->visible != visible);
         surface->globalGeometry = globalGeometry;
         const bool becameVisible = visible && !surface->visible;
         surface->visible = visible;
         if (becameVisible)
             surface->stackSerial = nextStackSerial();
-        return;
+        return layoutChanged;
     }
 
     SurfaceRecord surface;
@@ -22,6 +24,7 @@ void ApplicationSurfaceModel::upsert(SurfaceId id, const QRect &globalGeometry, 
     surface.visible = visible;
     surface.stackSerial = visible ? nextStackSerial() : 0;
     m_surfaces.push_back(surface);
+    return visible && !globalGeometry.isEmpty();
 }
 
 void ApplicationSurfaceModel::remove(SurfaceId id)
@@ -31,29 +34,41 @@ void ApplicationSurfaceModel::remove(SurfaceId id)
     m_surfaces.erase(it, m_surfaces.end());
 }
 
-void ApplicationSurfaceModel::setVisible(SurfaceId id, bool visible)
+bool ApplicationSurfaceModel::setVisible(SurfaceId id, bool visible)
 {
     SurfaceRecord *surface = find(id);
     if (!surface || surface->visible == visible)
-        return;
+        return false;
 
     surface->visible = visible;
     if (visible)
         surface->stackSerial = nextStackSerial();
+    return !surface->globalGeometry.isEmpty();
 }
 
-void ApplicationSurfaceModel::setGeometry(SurfaceId id, const QRect &globalGeometry)
+bool ApplicationSurfaceModel::setGeometry(SurfaceId id, const QRect &globalGeometry)
 {
-    if (SurfaceRecord *surface = find(id))
+    if (SurfaceRecord *surface = find(id)) {
+        const bool changed = surface->visible && surface->globalGeometry != globalGeometry;
         surface->globalGeometry = globalGeometry;
+        return changed;
+    }
+    return false;
 }
 
-void ApplicationSurfaceModel::raise(SurfaceId id)
+bool ApplicationSurfaceModel::raise(SurfaceId id)
 {
     SurfaceRecord *surface = find(id);
     if (!surface || !surface->visible)
-        return;
+        return false;
+    const bool changed = !surface->globalGeometry.isEmpty()
+        && std::any_of(m_surfaces.cbegin(), m_surfaces.cend(),
+            [surface](const SurfaceRecord &other) {
+                return other.visible && !other.globalGeometry.isEmpty()
+                    && other.stackSerial > surface->stackSerial;
+            });
     surface->stackSerial = nextStackSerial();
+    return changed;
 }
 
 bool ApplicationSurfaceModel::contains(SurfaceId id) const

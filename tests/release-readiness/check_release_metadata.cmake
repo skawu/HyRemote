@@ -374,10 +374,22 @@ endforeach()
 # facade includes it by its documented name. The frontend CMakeLists no longer names the generated file, so the
 # contract is asserted where it is defined rather than where it used to be spelled out.
 file(READ "${HYREMOTE_SOURCE_DIR}/src/integrations/cpp/CMakeLists.txt" cpp_cmake)
-string(FIND "${cpp_cmake}" "src/remote_access.cpp" found)
-if(found EQUAL -1)
-    message(FATAL_ERROR "release-readiness: the C++ facade lost its RemoteAccess implementation")
+# Both build entries now consume the same production source inventory.
+# Assert the actual facade member and CMake wiring rather than the old inline list.
+file(STRINGS "${HYREMOTE_SOURCE_DIR}/src/hyremote-shared-sources.pri" cpp_sources
+    REGEX "^HYREMOTE_CPP_SOURCES [+]= ")
+if(NOT cpp_sources STREQUAL "HYREMOTE_CPP_SOURCES += src/integrations/cpp/src/remote_access.cpp"
+   OR NOT EXISTS "${HYREMOTE_SOURCE_DIR}/src/integrations/cpp/src/remote_access.cpp")
+    message(FATAL_ERROR "release-readiness: the shared source inventory lost its RemoteAccess implementation")
 endif()
+foreach(required_token
+        "hyremote_shared_sources(CPP _hyremote_cpp_sources)"
+        "target_sources(hyremote-remoteaccess PRIVATE \${_hyremote_cpp_sources})")
+    string(FIND "${cpp_cmake}" "${required_token}" found)
+    if(found EQUAL -1)
+        message(FATAL_ERROR "release-readiness: the C++ facade lost its shared source wiring: ${required_token}")
+    endif()
+endforeach()
 file(READ "${HYREMOTE_SOURCE_DIR}/src/runtime/CMakeLists.txt" runtime_export_cmake)
 foreach(required_token
         "generate_export_header(hyremote-remoteaccess"

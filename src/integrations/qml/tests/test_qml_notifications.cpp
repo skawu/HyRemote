@@ -303,6 +303,8 @@ void testStateAndClientCountAreEventDriven(QQmlEngine &engine)
     counters.stateChanged.store(0);
     counters.connectedClientCountChanged.store(0);
     state->transportEventHandler(hyremote::TransportEvent{hyremote::TransportEventCode::ClientConnected, "connect"});
+    CHECK(counters.connectedClientCountChanged.load() == 0);  // no user signal inside the adapter callback
+    settle();
     CHECK(access->property("connectedClientCount").toULongLong() == 1u);
     CHECK(counters.connectedClientCountChanged.load() == 1);
     // A client-count change is not a state change: a timer-free frontend must not emit an unrelated
@@ -310,9 +312,12 @@ void testStateAndClientCountAreEventDriven(QQmlEngine &engine)
     CHECK(counters.stateChanged.load() == 0);
 
     state->transportEventHandler(hyremote::TransportEvent{hyremote::TransportEventCode::ClientConnected, "connect"});
+    settle();
     CHECK(access->property("connectedClientCount").toULongLong() == 2u);
     state->transportEventHandler(hyremote::TransportEvent{hyremote::TransportEventCode::ClientDisconnected, "bye"});
+    settle();
     state->transportEventHandler(hyremote::TransportEvent{hyremote::TransportEventCode::ClientDisconnected, "bye"});
+    settle();
     CHECK(access->property("connectedClientCount").toULongLong() == 0u);
     CHECK(counters.connectedClientCountChanged.load() == 4);
 
@@ -347,6 +352,9 @@ void testTargetLossNotifiesStateAndError(QQmlEngine &engine)
     counters.errorChanged.store(0);
     state->captureEventHandler(hyremote::CaptureEvent{hyremote::CaptureEventCode::TargetLost,
                                                       "target destroyed during the run", false});
+    CHECK(access->property("state").toInt() == 2);  // no reentry into a user binding
+    CHECK(counters.stateChanged.load() == 0);
+    CHECK(counters.errorChanged.load() == 0);
     settle();
 
     CHECK(access->property("state").toInt() == 4);  // Faulted
@@ -384,6 +392,8 @@ void testRecoverableErrorAndClearErrorParity(QQmlEngine &engine)
     state->throwOnInputPost = true;
     state->inputHandler(hyremote::InputEvent{});
     CHECK(state->inputPosts == 1);
+    CHECK(counters.errorChanged.load() == 0);
+    settle();
     CHECK(counters.errorChanged.load() == 1);
     CHECK(access->property("errorCode").toInt() != 0);
     CHECK(access->property("recoverableError").toBool());
@@ -430,6 +440,7 @@ void testLocalValidationErrorSurvivesUnrelatedRuntimeEvents(QQmlEngine &engine)
     // this frontend refused: the effective error stays the local one.
     counters.errorChanged.store(0);
     state->transportEventHandler(hyremote::TransportEvent{hyremote::TransportEventCode::ClientConnected, "connect"});
+    settle();
     CHECK(counters.errorChanged.load() == 0);
     CHECK(access->property("errorCode").toInt() == 1);
     CHECK(access->property("errorString").toString() == localMessage);

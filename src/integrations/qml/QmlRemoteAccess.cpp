@@ -503,6 +503,18 @@ void QmlRemoteAccess::subscribeToRuntimeNotifications()
         marshal(&QmlRemoteAccess::applyRuntimeError);
     };
 
+    // Adapter callbacks must not synchronously enter application QML handlers even on the GUI
+    // thread (a basic render loop can deliver capture events there). Keep explicit start/stop and
+    // clearError notifications synchronous; the queued callbacks read the current Runtime truth.
+    handlers.deferAdapterNotification = [guard](std::function<void()> callback) {
+        if (!guard)
+            return;
+        QMetaObject::invokeMethod(guard.data(), [guard, callback = std::move(callback)] {
+            if (guard)
+                callback();
+        }, Qt::QueuedConnection);
+    };
+
     m_notificationToken = m_access->subscribeNotifications(std::move(handlers));
 }
 

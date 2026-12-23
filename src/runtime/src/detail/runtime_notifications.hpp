@@ -41,6 +41,8 @@ struct RuntimeNotificationHandlers
     std::function<void(std::size_t)> connectedClientCountChanged;
     // std::nullopt means "the effective Runtime error is gone" - never "no news".
     std::function<void(std::optional<Error>)> errorChanged;
+    // Frontends may defer adapter-originated callbacks without changing explicit lifecycle delivery.
+    std::function<void(std::function<void()>)> deferAdapterNotification;
 };
 
 // Opaque, copyable subscription identity. A token is only meaningful for the sink that produced it;
@@ -87,11 +89,11 @@ public:
 
     // Producer side. Only the shared Runtime publishes here; a frontend can subscribe but cannot
     // inject a notification, so there is exactly one source of truth for every value.
-    void publishState(AccessState state);
-    void publishConnectedClientCount(std::size_t count);
+    void publishState(AccessState state, bool fromAdapter = false);
+    void publishConnectedClientCount(std::size_t count, bool fromAdapter = false);
     // `newOccurrence` forces delivery of an unchanged error, and is only meaningful when `error` is
     // set. It is how a second real occurrence of the same recoverable failure stays observable.
-    void publishError(const std::optional<Error> &error, bool newOccurrence = false);
+    void publishError(const std::optional<Error> &error, bool newOccurrence = false, bool fromAdapter = false);
 
 private:
     struct Impl;
