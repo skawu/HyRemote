@@ -16,6 +16,8 @@ concurrency:
 
 jobs:
   qt-lts:
+    # The dedicated Qt 6.12 SDK candidate below must not also launch the historical matrix.
+    if: github.event_name != 'pull_request' || github.head_ref != 'feature/qt-private-input-kit-discovery'
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     # Owner #563: available Linux hosted output is advisory; only Windows is a release blocker.
@@ -200,3 +202,83 @@ jobs:
             fi
             echo "PRODUCT_CONFIGURE_RESULT=EXPECTED_ENABLED" | tee -a "$GITHUB_STEP_SUMMARY"
           fi
+
+
+  qt612-windows-sdk-candidate:
+    name: Windows x86_64 / Qt 6.12.1 / independent C++ SDK candidate (not release qualification)
+    # Only this explicitly admitted compatibility candidate, never every PR or the historical dispatch matrix.
+    if: github.event_name == 'pull_request' && github.head_ref == 'feature/qt-private-input-kit-discovery' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install exact Qt 6.12.1 candidate Kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          QT_ROOT="${RUNNER_TEMP//\\//}/Qt612"
+          QT_PREFIX="$QT_ROOT/6.12.1/msvc2022_64"
+          python -m pip install --disable-pip-version-check aqtinstall ninja
+          aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 --outputdir "$QT_ROOT"
+          python .github/scripts/validate-qt-sdk.py --prefix "$QT_PREFIX" --qt-version 6.12.1 --platform windows \
+            --need-qpa true --cmake-components Qt6CoreConfig.cmake Qt6GuiConfig.cmake Qt6NetworkConfig.cmake Qt6WidgetsConfig.cmake Qt6GuiPrivateConfig.cmake \
+            --private-headers qguiapplication_p.h
+          "$QT_PREFIX/bin/qmake.exe" -query QT_VERSION | tr -d '\r' | grep -Fx '6.12.1'
+          echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+      - name: Build SDK, install, independently acquire and execute deployed Widgets consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-qt612-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
+            -DHYREMOTE_BUILD_TESTS=OFF -DHYREMOTE_BUILD_EXAMPLES=OFF \
+            -DHYREMOTE_BUILD_QUICK_ADAPTER=OFF -DHYREMOTE_BUILD_QML_API=OFF \
+            -DHYREMOTE_WITH_GENERIC_PLUGIN=OFF -DHYREMOTE_WITH_QPA_PROXY=OFF
+          cmake --build build-qt612-sdk --parallel 4
+          cmake -DHYREMOTE_SOURCE_DIR="$PWD" -DHYREMOTE_BUILD_DIR="$PWD/build-qt612-sdk" \
+            '-DEVIDENCE_CELLS=installed-sdk;installed-cpp-widgets' \
+            -P tests/release-readiness/run_release_evidence.cmake
+      - name: Confirm the deployed SDK consumer accepts standard loopback RFB 3.8 connection
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/preflight/qt-lts/hyqt612sdkprobe.py build-qt612-sdk/evidence
+      - name: Reject missing Qt GUI private package in the exact Kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          if cmake -S tests/consumer-source -B build-qt612-missing-private -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_PREFIX" \
+            -DHYREMOTE_SOURCE_DIR="$PWD" -DHYREMOTE_BUILD_QUICK_ADAPTER=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_Qt6GuiPrivate=TRUE > missing-private.log 2>&1; then
+            cat missing-private.log
+            echo "::error::the source consumer silently accepted a disabled GuiPrivate package"
+            exit 1
+          fi
+          cat missing-private.log
+          grep -E 'HyRemote Qt input ingress (could not resolve GuiPrivate|requires the Qt Gui private)' missing-private.log
+          echo "MISSING_PRIVATE=EXPECTED_REJECTION" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve exact-candidate evidence (logs only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt612-windows-sdk-candidate-evidence
+          path: |
+            build-qt612-sdk/evidence/**/run.txt
+            build-qt612-sdk/evidence/**/summary.txt
+            build-qt612-sdk/evidence/**/evidence.txt
+            build-qt612-sdk/evidence/**/*.log
+            missing-private.log
+            qt612-installed-rfb.txt
+          if-no-files-found: warn
+          retention-days: 7
