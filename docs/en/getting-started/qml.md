@@ -142,7 +142,7 @@ The shipped Shared Runtime is LAN-first:
 - default bind is `0.0.0.0` (every IPv4 interface), or one exact local IPv4, or a named network interface;
 - remote input is disabled by default;
 - `Insecure` is unauthenticated and unencrypted: it is for a **trusted LAN only** and is not Internet-safe;
-- `Authenticated` may use RFB VNC authentication, while the stream remains unencrypted;
+- `Authenticated` requires a transport-security-enabled build and a valid security descriptor; it provides RFB VNC authentication without stream encryption;
 - `AuthenticatedEncrypted` fails closed while the encrypted backend is unavailable.
 
 Do not expose the current product directly to the public Internet. See [`../../security.md`](../../security.md).

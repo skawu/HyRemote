@@ -1,8 +1,9 @@
 # 将 HyRemote 集成到你的 Qt 项目
 
-这是 HyRemote 的**唯一默认入口**。按顺序读完并执行，你就能把一个普通的 Qt 应用变成可被 VNC viewer 远程查看、并在需要时远程控制的应用——不需要先读架构、输入模型或仓库布局文档。
+这是 HyRemote 的默认用户接入指南。沿用应用现有 Qt Kit，先确定构建路线，再完成接入与连接。
 
-**本文所有命令都在真实安装树上实际执行过**（Windows x86_64 / Qt 6.8.3 / MinGW / CMake 3.21+ / C++17；POSIX 给出对应写法）。文档里出现的每个路径与文件名都取自真实产物，不是示意。
+- **Qt 5.15 / qmake**：Windows x64 MSVC C++/Widgets 应用直接按 [qmake 源码构建与应用接入](install.md#qt-515qmake-源码构建与应用接入) 执行；使用同一个 Kit，不需要 CMake package、manifest 或 `hyremote_deploy()`。C++ API 示例仍适用，但不要照搬本文 Qt6 的构建及部署命令。
+- **Qt 6 / CMake**：继续阅读本文。下文保留早期 Qt 6.8.3 MinGW 安装树的命令和文件名示例，实际构建应使用应用已有 Kit 的真实路径与产物；它们不构成当前版本 MinGW 或其他平台的资格声明。当前兼容边界见 [兼容性](../compatibility.md)。
 
 ---
 
@@ -498,6 +499,8 @@ export LD_LIBRARY_PATH="$HYREMOTE_SDK_ROOT/bin:$LD_LIBRARY_PATH"
 
 实测（pristine Qt 6.8.3 应用，零 HyRemote 代码）：进程正常存活并监听 `0.0.0.0:5921`。应用会输出与其他路线相同的 Shared Runtime 有界诊断报告。健康的 Generic 运行请看稳定字段：`INTEGRATION_ROUTE=generic`、`STATE=Running`、`LISTENER_EFFECTIVE=0.0.0.0:5921`；失败时看 `LAST_ERROR_CODE` / `LAST_ERROR_MESSAGE`，不要再匹配某一句启动文案。不传 `-plugin hyremote` 时，同一个二进制就是普通应用（原生平台仍是 `windows`/`xcb`）。
 
+Qt 6.8.3 Quick 应用使用 OpenGL RHI 时，可通过合格构建的显式选项 `HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO=ON` 选择原生 PBO/Fence 产品路径；Windows 上 Qt 6.8.3 Direct3D11 RHI 可通过 `HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING=ON` 选择 D3D11 staging 产品路径。两者都不是默认：未显式启用、能力准入不通过或不匹配的 RHI 时均使用公共 `grabToImage` 回退。运行时 `HYREMOTE_QUICK_CAPTURE_BACKEND=public` 或 `HYREMOTE_QUICK_DISABLE_NATIVE_CAPTURE=1` 关闭全部原生路径；`HYREMOTE_QUICK_DISABLE_GL_PBO=1` 只关闭 GL PBO，`HYREMOTE_QUICK_DISABLE_D3D11=1` 只关闭 D3D11，二者互不影响。宿主日志 `HYREMOTE_QUICK_CAPTURE=GL_PBO` / `=D3D11_STAGING` / `=PUBLIC_QT` 在采集源实际启动后输出有效 route，不做芯片组绑定，不扩大 Qt 支持范围，不改变像素质量契约。
+
 ### QPA（Transparent QPA Proxy，零代码）
 
 这是**额外路线**，只有在 Qt 与 Qualifying 参考**精确一致**时才用：
@@ -589,7 +592,7 @@ hyremote_deploy(TARGET MyApp QPA)
 | `:5921` 没有监听 | 应用没起来、`start()` 失败、或状态是 `Unavailable` | 看应用日志与 `remote.lastError()`；`Unavailable` 表示配置的接口当前没有可用 IPv4，接口恢复后监听会自动回来 |
 | `:5921` 被占用 | 别的进程已在监听 | 换端口：`remote.setPort(...)`（仅在 `Stopped` 时可改），或先停掉占用者 |
 | viewer 连不上，但本机能连 | 选了 loopback，或连错 IP | 用 `<HOST_LAN_IP>`；确认 `0.0.0.0:5921` 在监听 |
-| 另一台机器彻底连不上 | Windows Firewall 拦截，或不在同一 LAN | 在 Host 上允许该应用的入站连接（或放行 TCP 5921）；确认两台机器在同一子网 |
+| 另一台机器彻底连不上 | Windows Firewall 拦截，或不在同一 LAN | 仅在可信网络和授权来源范围内允许该应用的入站连接（或 TCP 5921）；确认两台机器在同一子网，不向公网开放 |
 | 能看画面，但鼠标键盘无效 | 远程输入默认是关的 | `remote.setRemoteInputEnabled(true)`（QML 下 `enabled: true` + `remoteInputEnabled: true`） |
 | 本机切到别的应用后再回来，远程端对焦行为异常 | application-scoped focus 限制 | 这是已知限制：焦点语义按应用作用域工作，不承诺跨应用的 OS 级焦点跟随 |
 

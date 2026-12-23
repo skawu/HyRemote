@@ -1,0 +1,24 @@
+# Keep editor defaults aligned with .gitattributes and the existing tree.
+# This file does not reformat anything; it only prevents new drift.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+indent_style = space
+indent_size = 4
+trim_trailing_whitespace = true
+
+[*.{yml,yaml,json,md}]
+indent_size = 2
+
+[*.md]
+# Markdown hard line breaks may use trailing spaces.
+trim_trailing_whitespace = false
+
+[*.cmd]
+# compile.cmd/clean.cmd are dual POSIX-shell and Windows-batch files and are
+# deliberately not line-ending-pinned by .gitattributes.
+end_of_line = unset
+trim_trailing_whitespace = unset

@@ -66,13 +66,13 @@ function(_hyremote_conflict_shared_library target source directory output_name s
     _hyremote_conflict_set_output(${target} "${directory}")
 endfunction()
 
-_hyremote_conflict_shared_library(payload-a payload_a.cpp "${QT_A}" Qt6Core 6 6.8.3)
-_hyremote_conflict_shared_library(payload-a-sub payload_a.cpp "${QT_A_SUB}" Qt6Core 6 6.8.3)
-_hyremote_conflict_shared_library(payload-b payload_b.cpp "${QT_B}" Qt6Core 6 6.8.3)
-_hyremote_conflict_shared_library(payload-c payload_c.cpp "${QT_C}" Qt6Core 6 6.8.3)
-_hyremote_conflict_shared_library(probe-b probe.cpp "${QT_B}" hyremote-probe 1 1.0.0)
-_hyremote_conflict_shared_library(probe-c probe.cpp "${QT_C}" hyremote-probe 1 1.0.0)
-_hyremote_conflict_shared_library(placeholder placeholder.cpp "${ASSET_DIR}/qt-empty/lib" placeholder "" "")
+_hyremote_conflict_shared_library(payload-a hypayloada.cpp "${QT_A}" Qt6Core 6 6.8.3)
+_hyremote_conflict_shared_library(payload-a-sub hypayloada.cpp "${QT_A_SUB}" Qt6Core 6 6.8.3)
+_hyremote_conflict_shared_library(payload-b hypayloadb.cpp "${QT_B}" Qt6Core 6 6.8.3)
+_hyremote_conflict_shared_library(payload-c hypayloadc.cpp "${QT_C}" Qt6Core 6 6.8.3)
+_hyremote_conflict_shared_library(probe-b hyprobe.cpp "${QT_B}" hyremote-probe 1 1.0.0)
+_hyremote_conflict_shared_library(probe-c hyprobe.cpp "${QT_C}" hyremote-probe 1 1.0.0)
+_hyremote_conflict_shared_library(placeholder hyplaceholder.cpp "${ASSET_DIR}/qt-empty/lib" placeholder "" "")
 
 # The depending files link their payload through an imported target, so the linker is handed the payload file
 # itself. Naming the payload by a search directory instead - a link directory, or a full path that CMake turns
@@ -115,7 +115,7 @@ endfunction()
 # Platform-plugin-side depending files. These are the second opinion the loader forms about the same SONAME, and
 # the reason a real deployment sees an ambiguity at all.
 function(_hyremote_conflict_plugin target runpaths suffix)
-    add_library(${target} SHARED consumer_qt.cpp)
+    add_library(${target} SHARED hyconsumerqt.cpp)
     target_link_libraries(${target} PRIVATE hyr-payload-b)
     add_dependencies(${target} payload-b)
     set_target_properties(${target} PROPERTIES
@@ -129,13 +129,13 @@ function(_hyremote_conflict_plugin target runpaths suffix)
 endfunction()
 
 # `echo` resolves whatever sits beside the deployed runtime, which is how an already staged copy is reached.
-_hyremote_conflict_consumer(consumer-echo "$ORIGIN" consumer_qt.cpp)
-_hyremote_conflict_consumer(consumer-into-a "${QT_A}" consumer_qt.cpp)
-_hyremote_conflict_consumer(consumer-into-b "${QT_B}" consumer_qt.cpp)
+_hyremote_conflict_consumer(consumer-echo "$ORIGIN" hyconsumerqt.cpp)
+_hyremote_conflict_consumer(consumer-into-a "${QT_A}" hyconsumerqt.cpp)
+_hyremote_conflict_consumer(consumer-into-b "${QT_B}" hyconsumerqt.cpp)
 
 # A consumer that additionally NEEDs a non-Qt library present in two foreign roots: the Qt runtime resolves
 # from the selected root, and the non-Qt name is what stays ambiguous.
-add_library(consumer-probe-into-a SHARED consumer_qt_probe.cpp)
+add_library(consumer-probe-into-a SHARED hyconsumerqtprobe.cpp)
 target_link_libraries(consumer-probe-into-a PRIVATE hyr-payload-b hyr-probe-b)
 add_dependencies(consumer-probe-into-a payload-b probe-b)
 set_target_properties(consumer-probe-into-a PROPERTIES
@@ -151,7 +151,7 @@ _hyremote_conflict_plugin(plugin-into-b "${QT_B}" "-b")
 _hyremote_conflict_plugin(plugin-into-c "${QT_C}" "-c")
 _hyremote_conflict_plugin(plugin-into-a-sub "${QT_A_SUB}" "-a-sub")
 
-add_library(plugin-probe-into-a SHARED consumer_qt_probe.cpp)
+add_library(plugin-probe-into-a SHARED hyconsumerqtprobe.cpp)
 target_link_libraries(plugin-probe-into-a PRIVATE hyr-payload-b hyr-probe-c)
 add_dependencies(plugin-probe-into-a payload-b probe-c)
 set_target_properties(plugin-probe-into-a PROPERTIES

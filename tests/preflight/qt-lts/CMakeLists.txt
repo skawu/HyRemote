@@ -121,7 +121,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/qt-lts-evidence.txt"
 "QT_DEPLOY_QML_COMMAND=${_qt_deploy_qml}\n"
 "QMAKE_TARGET=${_qmake_target}\n")
 
-add_executable(hyremote-qt-lts-public-probe qt_lts_public_probe.cpp)
+add_executable(hyremote-qt-lts-public-probe hyqtltspublicprobe.cpp)
 target_link_libraries(hyremote-qt-lts-public-probe
     PRIVATE
         ${QT_PACKAGE}::Core

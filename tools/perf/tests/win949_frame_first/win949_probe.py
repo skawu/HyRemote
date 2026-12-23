@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """#949 Windows local verification probe (NON-PRODUCT test instrument).
 
-Drives the frame fixture (`app/frame_fixture.cpp`) through the *product* Generic
+Drives the frame fixture (`app/hyframefixture.cpp`) through the *product* Generic
 plugin, reads real RFB 3.8 pixels with a minimal Viewer client, and reports
 source-change -> Viewer framebuffer delivery latency, pixel correctness, request
 liveness, and host CPU/GPU cost.
@@ -51,7 +51,7 @@ except ImportError:  # pragma: no cover - psutil is required for host metrics
 
 RFB_VERSION = b"RFB 003.008\n"
 
-# Same allocation budgets as tools/hyremote-tool/rfb_client.cpp. An untrusted Host must not be able
+# Same allocation budgets as tools/hyremote-tool/hyrfbclient.cpp. An untrusted Host must not be able
 # to make this probe allocate unbounded memory and corrupt the A/B measurement.
 MAX_TEXT_BYTES = 4096
 MAX_RAW_RECT_BYTES = 64 * 1024 * 1024
@@ -309,7 +309,7 @@ def summarize(values):
 
 QUADS = [(0, 0, (215, 36, 57)), (1, 0, (37, 212, 66)),
          (0, 1, (42, 69, 225)), (1, 1, (240, 200, 20))]
-# Must match kMarkerPalette in app/frame_fixture.cpp.
+# Must match kMarkerPalette in app/hyframefixture.cpp.
 MARK_PALETTE = [(0, 0, 0), (255, 255, 255), (255, 0, 0), (0, 255, 0),
                 (0, 0, 255), (255, 255, 0), (0, 255, 255), (255, 0, 255)]
 

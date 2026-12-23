@@ -409,7 +409,7 @@ if(DEFINED HYREMOTE_SCOPE_SELF_TEST AND HYREMOTE_SCOPE_SELF_TEST)
             "0.3.5.0|591,589||0.3.4.0"
             "0.3.5.2|1105||0.3.5.1"
             "0.3.6.0|609||0.3.5.2"
-            "0.3.7.0|581,582,583,584,585,590,586||0.3.6.0")
+            "0.3.7.0|581,582,583,584,585,590,586,1214||0.3.6.0")
         string(REPLACE "|" ";" parts "${expectation}")
         list(GET parts 0 expectation_version)
         list(GET parts 1 expectation_children)

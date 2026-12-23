@@ -4,8 +4,8 @@
 #include <QQmlParserStatus>
 #include <QtQmlIntegration/qqmlintegration.h>
 
-#include "detail/runtime_notifications.hpp"
-#include "detail/watermark_policy.hpp"
+#include "detail/hyruntimenotifications_p.h"
+#include "detail/hywatermarkpolicy_p.h"
 
 #include <memory>
 #include <optional>

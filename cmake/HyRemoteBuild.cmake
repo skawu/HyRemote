@@ -1273,6 +1273,30 @@ file(WRITE "${identity_file}" "${identity}")
 # installs or tests is indistinguishable from a run that has died, and "wait, then read build.log" is not a build
 # interface. Verbose output is additive on top of this: it adds the exact command, never the fact that the run is
 # still working.
+function(hyb_require_test_results test_report test_log)
+    # Use the report produced by this invocation, not a count extracted from test output.
+    if(NOT EXISTS "${test_report}")
+        message(FATAL_ERROR "CTest did not produce ${test_report}")
+    endif()
+    file(READ "${test_report}" test_xml)
+    string(REGEX MATCH "<testsuite[ \t\r\n][^>]*>" test_suite "${test_xml}")
+    foreach(attribute IN ITEMS tests failures disabled skipped)
+        if(NOT test_suite MATCHES "[ \t\r\n]${attribute}=\"([0-9]+)\"")
+            message(FATAL_ERROR "Missing CTest result attribute '${attribute}' in ${test_report}")
+        endif()
+        set(result_${attribute} "${CMAKE_MATCH_1}")
+    endforeach()
+    math(EXPR passed_tests "${result_tests}-${result_failures}-${result_disabled}-${result_skipped}")
+    math(EXPR executed_tests "${passed_tests}+${result_failures}")
+    message(STATUS "EXECUTED_TEST_COUNT=${executed_tests}")
+    message(STATUS "PASSED_TEST_COUNT=${passed_tests}")
+    message(STATUS "SKIPPED_TEST_COUNT=${result_skipped}")
+    message(STATUS "DISABLED_TEST_COUNT=${result_disabled}")
+    if(passed_tests LESS 1 OR result_failures GREATER 0)
+        message(FATAL_ERROR "CTest has no valid passing result or reports failures. See ${test_report} and ${test_log}.")
+    endif()
+endfunction()
+
 function(hyb_run_phase phase_name phase_log)
     message(STATUS "phase: ${phase_name}")
     if(HYB_VERBOSE)
@@ -1518,7 +1542,10 @@ if(HYB_TESTS_RUN)
         endif()
     endif()
 
-    set(ctest_cmd "${CMAKE_CTEST_COMMAND}" --test-dir "${HYB_BUILD_DIR}" --output-on-failure)
+    set(test_report "${HYB_BUILD_DIR}/test-results.xml")
+    file(REMOVE "${test_report}")
+    set(ctest_cmd "${CMAKE_CTEST_COMMAND}" --test-dir "${HYB_BUILD_DIR}" --output-on-failure
+        --no-tests=error --output-junit "${test_report}")
     if(NOT HYB_TESTS_FILTER STREQUAL "")
         list(APPEND ctest_cmd -R "${HYB_TESTS_FILTER}")
     endif()
@@ -1567,22 +1594,7 @@ if(HYB_TESTS_RUN)
             "failed, and the failing test names and their output are printed above.")
     endif()
 
-    # Discovered is not the same as executed: an exclusion can filter the whole suite away, and CTest still exits 0.
-    # The executed count therefore comes from the run's own result line, which is the only place that states how many
-    # tests actually ran.
-    if(EXISTS "${test_log}")
-        file(READ "${test_log}" hyb_test_log)
-        set(HYB_EXECUTED_TEST_COUNT 0)
-        if(hyb_test_log MATCHES "out of ([0-9]+)")
-            set(HYB_EXECUTED_TEST_COUNT "${CMAKE_MATCH_1}")
-        endif()
-        message(STATUS "EXECUTED_TEST_COUNT=${HYB_EXECUTED_TEST_COUNT}")
-        if(HYB_EXECUTED_TEST_COUNT EQUAL 0 OR hyb_test_log MATCHES "No tests were found")
-            message(FATAL_ERROR
-                "--run-tests discovered ${HYB_DISCOVERED_TEST_COUNT} test(s) but executed "
-                "${HYB_EXECUTED_TEST_COUNT}. See ${test_log}. A run that executes nothing must not report success.")
-        endif()
-    endif()
+    hyb_require_test_results("${test_report}" "${test_log}")
 endif()
 
 message(STATUS "HyRemote build succeeded")

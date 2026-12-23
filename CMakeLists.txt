@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 # The declaration is kept on one line on purpose: the release-readiness metadata gate matches it.
-project(HyRemote VERSION 0.3.6.0 DESCRIPTION "Qt Remote Access Framework" LANGUAGES C CXX)
+project(HyRemote VERSION 0.0.0 DESCRIPTION "Qt Remote Access Framework" LANGUAGES C CXX)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(HyRemoteProjectOptions)
 include(HyRemoteReleaseProfile)
@@ -58,6 +58,20 @@ if(PROJECT_IS_TOP_LEVEL
                  OR NOT "$ENV{CMAKE_PREFIX_PATH}" STREQUAL ""))))
     if(NOT TARGET Qt6::Core)
         find_package(Qt6 QUIET COMPONENTS Core)
+    endif()
+    if(HYREMOTE_BUILD_EXAMPLES AND TARGET Qt6::Core
+       AND NOT TARGET Qt6::QuickControls2)
+        # H-T01=B: the Qt6 Tool needs public QML modules for the default
+        # developer workbench. A missing module is an explicit configure
+        # failure, never a silent fallback to the Qt5 compatibility lane.
+        find_package(Qt6 QUIET COMPONENTS Network Gui Widgets Qml Quick QuickControls2)
+        if(NOT TARGET Qt6::Network OR NOT TARGET Qt6::Gui OR NOT TARGET Qt6::Widgets
+           OR NOT TARGET Qt6::Qml OR NOT TARGET Qt6::Quick OR NOT TARGET Qt6::QuickControls2)
+            message(FATAL_ERROR
+                "Qt 6.8 developer workbench requires Core/Network/Gui/Widgets/Qml/Quick/QuickControls2.\n"
+                "  CMAKE_PREFIX_PATH: '${CMAKE_PREFIX_PATH}'\n"
+                "Install the public Qt 6.8.3 modules or configure an explicit Qt 5.15 compatibility build.")
+        endif()
     endif()
     if(NOT TARGET Qt6::Core)
         # Qt 5.15 LTS is the legacy compatibility line. Keep the public and shared-runtime

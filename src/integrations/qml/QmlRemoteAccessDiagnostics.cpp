@@ -1,7 +1,7 @@
 #include "QmlRemoteAccess.h"
 
-#include "access_instance.hpp"
-#include "detail/runtime_diagnostics.hpp"
+#include "hyaccessinstance_p.h"
+#include "detail/hyruntimediagnostics_p.h"
 
 namespace HyRemote::Qml {
 

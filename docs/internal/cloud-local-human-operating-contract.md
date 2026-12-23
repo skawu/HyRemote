@@ -15,9 +15,7 @@ poller, evidence archivist, or message courier between two Agents.**
 
 - **Cloud Owner is accountable** for product outcome, issue/task backlog, task authorization,
   cloud code changes, independent review, scope/risk decisions, release eligibility and
-  communicating the *verified* overall state. It must create machine-readable task
-  orders, then check ACK/result/evidence through a real connection. Publishing a comment
-  is not dispatch.
+  communicating the *verified* overall state. For unattended work it must create machine-readable task orders and verify ACK/result/evidence. For Human-started interactive continuation it maintains the fixed dispatch entry and verifies actual receipt. Publishing a comment alone is not confirmed delivery.
 - **Local Owner is accountable** for the configured Windows machine and its qualified
   Kit, local agent/worker provisioning within authorized privileges, exact-SHA builds,
   local G6, installed examples, physical Viewer coordination, data minimization and
@@ -39,7 +37,8 @@ or scheduled follow-up merely because a GitHub Issue was updated.
 | Activity | Cloud Owner | Local Owner | Human |
 | --- | --- | --- | --- |
 | Plan versions, qualify feature scope, approve security/support promises | **A/R** within established mandate; escalate exceptional decisions | C | C only when product mandate changes |
-| Search existing Issues/PRs, implement source fixes, code review and merge | **A/R** | C; local-only fix where specifically assigned | — |
+| Search Issues/PRs, design, independent review and integration | **A/R** | C | — |
+| Implement authorized engineering changes | A; R for its own authorized slices within actual capability | **R** for assigned local slices | — |
 | Create, review, register typed work order and choose exact SHA / Kit / gates | **A/R** | C for real machine capability | — |
 | Automatically discover and ACK an approved order | A for delivery contract | **R**, only if a worker is running | — |
 | GitHub-hosted exact-SHA L2 dispatch | **A**, R whenever tool permissions allow | R only through approved allowlisted worker when cloud cannot dispatch | — |
@@ -54,7 +53,39 @@ The Local Owner cannot change the product roadmap, release authorization or publ
 support/crypto claims. Cloud Owner cannot assert local physical evidence from hosted CI.
 Human should never become the fallback worker merely because an Agent stopped asking.
 
-## 3. The only approved handoff route
+### Rolling improvement through actual product work
+
+The Cloud Owner owns the test contract and reusable measurement method as well
+as root-cause disposition, using the existing execution manual and catalog.
+Do not consume the qualified local machine to design or repeatedly repair
+measurement tooling that Cloud can implement and verify independently. Local
+confirms the real environment, implements approved product changes and runs the
+necessary machine-dependent checks. Keep the original evidence until its
+consumer accepts the result; if a failure invalidates the plan, Cloud revises
+only the affected scope before another expensive run. Both Owners continue
+independent ready work and claim the next eligible task after each actual
+completion, without Human relaying routine instructions.
+
+On each real task result, review avoidable handoff, test, rework and idle cost
+using the existing Issue/PR evidence (time only if actually measured).
+Apply the smallest useful correction to the existing method, driver or task
+boundary, and verify its effect on the next real applicable task. No extra
+report, recurring timer, new worker capability or governance workstream is
+required. A recorded task or revised rule is not proof of delivery or
+improvement; actual receipt, implementation and accepted evidence are.
+After recording a claim, re-read all applicable claims since the selected
+baseline before writing code, not just the newest comment. The first valid
+claim for the same work wins. Comments provide no atomic mutual exclusion;
+stop overlapping writes on discovery, reconcile actual results without
+repeating tests, and use the expected branch head for integration updates.
+
+## 3. Approved handoff routes
+
+### Human-started interactive Agent
+
+A Human message “继续工作” starts the addressed interactive Cloud or Local Agent, not the unattended worker. Resume one's own valid unfinished task first; only claim another task after completion or a real dependency. Reconcile stale claims by actual handoff and branch state, not elapsed time alone. As required by root `AGENTS.md`, the Agent reads the current #768 dispatch and #594 version authority, checks task ownership and actual results, posts a task/version/base-SHA receipt in the owning Issue, then implements the authorized scope and reports there. Cloud owns dispatch and verifies actual receipt/results. Human does not relay task text. Do not execute arbitrary shell from Issue comments; all existing privileges, product gates and release restrictions remain. If GitHub is unavailable, report the blocker. This path does not grant a machine worker ACK or unattended execution.
+
+### Unattended machine worker (unchanged)
 
 ```text
 Cloud Owner: selects scope/Issue/immutable candidate SHA and gates
@@ -130,14 +161,13 @@ SAFE_EXPECTED_RESULT=<observable outcome>
 NEXT_AUTOMATIC_OWNER=Cloud | Local
 ```
 
-After that single action, ownership **automatically returns** to the Agent
-that requested it. Human is not responsible for following up to see if the
+After that single action, responsibility returns to the requesting Owner; actual execution resumes only when the Agent is invoked or a verified running service receives the result. Human is not responsible for following up to see if the
 Agent continued. If no notification channel is configured, the status remains
 in the owning Issue; never pretend the Human received a push notification.
 
 ## 5. Escalations, outages and safeguards
 
-- **No ACK**: Cloud must verify the order was merged, the Windows worker was
+- **No ACK**: For unattended machine orders only, Cloud must verify the order was merged, the Windows worker was
   provisioned and authenticated, and the release SHA still matches. Do not
   silently declare `DISPATCHED`. If a local service is absent, Local Owner
   handles provisioning once; Human is contacted only for an ungrantable permission.
@@ -158,35 +188,6 @@ after a configured threshold, FAIL/BLOCKED, physical input ready, publication
 completed). No notification destination, time threshold or autonomous monitor
 is currently implied; those must be connected and validated explicitly.
 
-## 6. V0.3.5.0 RC2 application (current bounded example)
+## 6. Current applicability
 
-```text
-REPO=skawu/HyRemote
-RELEASE_REF=release/v0.3.5.0
-RC2_SHA=92c1ab1a354a3e8c9ad93311e308d039da59317f
-CLOUD_ACCOUNTABLE=#95
-INTEGRATION_ISSUE=#768
-INBOX=.github/local-owner/orders/
-WORKER=tools/local-owner/worker.py
-ORDERS=rc2-hosted-l2-20261102,
-       rc2-canonical-g6-20261102,
-       rc2-installed-unicode-20261102
-```
-
-The reviewed worker implementation is merged to `develop` via #769,
-but **as of the latest documented check** its Windows installation and first
-actual `RECEIVED` are not verified. No RC2 G6, L2 or RealVNC acceptance is
-inferred from this contract. The expiry is 2026-11-30; the agent must not
-run an expired order. RC2 and its pending release status are unaffected.
-
-**Concrete transition needed once, not per release:** an authorized Local
-Owner session provisions the Worker per [README](../../tools/local-owner/README.md)
-from a current develop checkout, on the qualified Windows user, with its own
-approved credentials/Kit and clean detached candidate worktree. Human only
-authorizes an OS/credential/physical exception if the Local Owner cannot.
-Once an actual ACK is visible, Cloud takes over tracking and phase transitions.
-
-Future product releases use new reviewed order IDs and exact SHA, **not
-instructions copied by Human from the last chat**. Until the source code,
-queue registration, running worker, ACK and result are all proven, do not call
-the pipeline autonomous.
+The opt-in worker is restricted to reviewed allowlisted machine orders. Its historical RC2 example is retained in Git history; ordinary interactive development does not require worker provisioning or machine ACK. Follow the current owning Issue and actual execution evidence.

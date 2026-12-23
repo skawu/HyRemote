@@ -151,7 +151,7 @@ TOOL_INSTALLED_TEST = "hyremote-tool-installed-diagnostic$"
 TOOL_INSTALLED_PREFIXES = (
     "tools/hyremote-tool/",
     # Direct shared Tool sources and parent registration also need to build Tool.
-    "examples/hyremote_branding.",
+    "examples/hyremotebranding.",
     "tools/CMakeLists.txt",
     "logo/hyremote-branding.qrc",
     "logo/huayan-logo-single.png",
@@ -166,8 +166,8 @@ TOOL_PRODUCT_FIT_PREFIXES = (
     ".github/scripts/resolve-ci-scope.py",
     ".github/workflows/ci.yml",
     "tools/hyremote-tool/CMakeLists.txt",
-    "tools/hyremote-tool/rfb_client.cpp",
-    "tools/hyremote-tool/test_rfb_client.cpp",
+    "tools/hyremote-tool/hyrfbclient.cpp",
+    "tools/hyremote-tool/hytestrfbclient.cpp",
 )
 
 # Release-authority surfaces that need no Qt SDK, no Windows runner and no product build: they are CMake policy and
@@ -183,8 +183,20 @@ PROSE_ONLY_GOVERNANCE_PATHS = (
     "tests/EXECUTION_MANUAL.md",
 )
 
+# A script-discipline guard runs in the Qt-free facts-layout governance group.
+# Any PR that adds/moves an executable script, touches the project asset rules,
+# or edits the guard/its registration must execute that group. This is additive:
+# it only ever turns governance on, never off, and does not change product lanes.
+SCRIPT_DISCIPLINE_SUFFIXES = (".py", ".ps1", ".cmd", ".bat", ".sh")
+SCRIPT_DISCIPLINE_PREFIXES = (
+    ".codebuddy/",
+    "tests/release-readiness/check_script_discipline.cmake",
+    "tests/release-readiness/run_grouped_checks.cmake",
+)
+
 GOVERNANCE_PREFIXES = (
     *PROSE_ONLY_GOVERNANCE_PATHS,
+    *SCRIPT_DISCIPLINE_PREFIXES,
     ".github/release/",
     ".github/workflows/git-flow-policy.yml",
     "tests/release-readiness/release_scope.cmake",
@@ -206,6 +218,9 @@ GOVERNANCE_PREFIXES = (
 # governance.
 GOVERNANCE_ONLY_PATHS = (
     *PROSE_ONLY_GOVERNANCE_PATHS,
+    # The Git Flow topology job executes this validator and its self-test; it is not a Qt build input.
+    ".github/scripts/release_correction.py",
+    ".github/scripts/check_source_naming.py",
     "tests/release-readiness/release_scope.cmake",
     "tests/release-readiness/check_release_authority_policy.cmake",
     "tests/release-readiness/check_compatibility_cells.cmake",
@@ -239,21 +254,21 @@ QT5_UNREACHABLE_PREFIXES = (
 # VNC-auth capability and registration, not "everything under src/runtime/".
 SECURITY_EVIDENCE_PATHS = (
     # The C++ facade keeps one security-sensitive contract after the VNC-auth tests moved to Runtime: its CMake
-    # registration decides whether test_remote_access.cpp sees the same private capability define as the Runtime.
+    # registration decides whether hytestremoteaccess.cpp sees the same private capability define as the Runtime.
     "src/integrations/cpp/tests/CMakeLists.txt",
-    "src/integrations/cpp/tests/test_remote_access.cpp",
+    "src/integrations/cpp/tests/hytestremoteaccess.cpp",
     # Authenticated startup itself changes behavior under HYREMOTE_HAS_TRANSPORT_SECURITY, so changes here require
     # evidence from a build that actually compiled that branch.
-    "src/runtime/src/access_instance.cpp",
-    "src/runtime/tests/test_vnc_auth.cpp",
-    "src/runtime/tests/test_rfb_vnc_auth_handshake.cpp",
+    "src/runtime/src/hyaccessinstance.cpp",
+    "src/runtime/tests/hytestvncauth.cpp",
+    "src/runtime/tests/hytestrfbvncauthhandshake.cpp",
     "src/runtime/tests/CMakeLists.txt",
-    "src/runtime/src/transport/vnc_auth.cpp",
-    "src/runtime/src/transport/vnc_auth.hpp",
-    "src/runtime/src/transport/rfb_transport.cpp",
-    "src/runtime/src/transport/rfb_transport.hpp",
-    "src/runtime/src/detail/security_descriptor.cpp",
-    "src/runtime/src/detail/security_descriptor.hpp",
+    "src/runtime/src/transport/hyvncauth.cpp",
+    "src/runtime/src/transport/hyvncauth_p.h",
+    "src/runtime/src/transport/hyrfbtransport.cpp",
+    "src/runtime/src/transport/hyrfbtransport_p.h",
+    "src/runtime/src/detail/hysecuritydescriptor.cpp",
+    "src/runtime/src/detail/hysecuritydescriptor_p.h",
     "cmake/HyRemoteProjectOptions.cmake",
     # The one additional file source inspection proved directly controls the capability: under HYREMOTE_WITH_VNC this
     # file adds the RFB transport source to the Shared Runtime target and defines HYREMOTE_HAS_RFB_TRANSPORT, which is
@@ -411,7 +426,10 @@ def resolve(event: str, changed: list[str], draft: bool = False,
     )
 
     governance = full_gate or any(
-        path.startswith(GOVERNANCE_PREFIXES) or path in GOVERNANCE_ONLY_PATHS for path in changed
+        path.startswith(GOVERNANCE_PREFIXES)
+        or path in GOVERNANCE_ONLY_PATHS
+        or path.endswith(SCRIPT_DISCIPLINE_SUFFIXES)
+        for path in changed
     )
 
     # Ordinary product CI builds with security off, so the VNC-auth tests are never compiled by it and a green
@@ -520,7 +538,19 @@ def self_test() -> int:
          {"product": "true"}),
         ("logo documentation does not select product", "pull_request", ["logo/README.md"], False,
          {"product": "false"}),
+        ("source naming audit is governance, not product", "pull_request",
+         [".github/scripts/check_source_naming.py"], False,
+         {"governance": "true", "product": "false", "qt5_scope": "false"}),
+        ("source naming plus product change still selects product", "pull_request",
+         [".github/scripts/check_source_naming.py", "src/runtime/src/hyaccessinstance.cpp"], False,
+         {"governance": "true", "product": "true", "qt5_scope": "true"}),
         # Release authority is governance: no Qt SDK, no Windows runner, no product matrix.
+        ("release correction validator is governance only", "pull_request",
+         [".github/scripts/release_correction.py"], False,
+         {"governance": "true", "product": "false", "qt5_scope": "false"}),
+        ("release correction plus runtime remains product", "pull_request",
+         [".github/scripts/release_correction.py", "src/runtime/src/hyaccessinstance.cpp"], False,
+         {"governance": "true", "product": "true", "qt5_scope": "true"}),
         ("release authority is governance, not product", "pull_request",
          [".github/release/release-trains.json"], False,
          {"governance": "true", "product": "false"}),
@@ -558,13 +588,13 @@ def self_test() -> int:
         # must not select it - while any shared Runtime/Core/cmake path must.
         ("qml-only PR skips the Qt5 lane", "pull_request", ["src/integrations/qml/QmlRemoteAccess.cpp"], False,
          {"product": "true", "qt5_scope": "false"}),
-        ("qpa-only PR skips the Qt5 lane", "pull_request", ["src/integrations/qpa/qpa_config.cpp"], False,
+        ("qpa-only PR skips the Qt5 lane", "pull_request", ["src/integrations/qpa/hyqpaconfig.cpp"], False,
          {"product": "true", "qt5_scope": "false"}),
         ("example-only PR skips the Qt5 lane", "pull_request", ["examples/learning/01-widgets-cpp/main.cpp"], False,
          {"product": "true", "qt5_scope": "false"}),
         ("brand asset PR selects no Qt lane", "pull_request", ["logo/hyremote-app.ico"], False,
          {"product": "false", "qt5_scope": "false"}),
-        ("shared runtime PR keeps the Qt5 lane", "pull_request", ["src/runtime/src/detail/host_paths.cpp"], False,
+        ("shared runtime PR keeps the Qt5 lane", "pull_request", ["src/runtime/src/detail/hyhostpaths.cpp"], False,
          {"product": "true", "qt5_scope": "true"}),
         ("cmake PR keeps the Qt5 lane", "pull_request", ["cmake/HyRemoteBuild.cmake"], False,
          {"product": "true", "qt5_scope": "true"}),
@@ -584,16 +614,27 @@ def self_test() -> int:
          ["AGENTS.md", "CONTRIBUTING.md", "tests/TEST_CATALOG.md", "tests/EXECUTION_MANUAL.md"], False,
          {"product": "false", "qt5_scope": "false", "governance": "true"}),
         ("mixed prose and runtime code still runs both Qt lanes", "pull_request",
-         ["tests/TEST_CATALOG.md", "src/runtime/src/access_instance.cpp"], False,
+         ["tests/TEST_CATALOG.md", "src/runtime/src/hyaccessinstance.cpp"], False,
          {"product": "true", "qt5_scope": "true"}),
         ("new unknown test README fails closed", "pull_request", ["tests/new-area/README.md"], False,
          {"product": "true", "qt5_scope": "true"}),
         ("CMake test harness cannot skip Qt", "pull_request", ["tests/release-readiness/run_grouped_checks.cmake"], False,
          {"product": "true", "qt5_scope": "true"}),
-        ("runtime test source cannot skip Qt", "pull_request", ["src/runtime/tests/test_watermark_policy.cpp"], False,
+        ("runtime test source cannot skip Qt", "pull_request", ["src/runtime/tests/hytestwatermarkpolicy.cpp"], False,
          {"product": "true", "qt5_scope": "true"}),
         ("unrelated docs keep the fast lane", "pull_request", ["docs/proposals/notes.md"], False,
          {"lane": "PR_FAST", "product": "false"}),
+        # Script discipline: any executable-script change (including a new one
+        # under tmp/) and any project-asset/guard change must run the Qt-free
+        # governance group. Product lanes are unchanged by this additive rule.
+        ("new script runs the script-discipline governance lane", "pull_request",
+         ["tools/perf/new_probe.py"], False, {"governance": "true", "product": "false"}),
+        ("stray tmp script runs the script-discipline governance lane", "pull_request",
+         ["tmp/sem/observer.py"], False, {"governance": "true"}),
+        ("project asset change runs the governance lane", "pull_request",
+         [".codebuddy/rules/session-anchor.md"], False, {"governance": "true", "product": "false"}),
+        ("guard registration change runs the governance lane", "pull_request",
+         ["tests/release-readiness/run_grouped_checks.cmake"], False, {"governance": "true"}),
         # Readiness-consumed surfaces must execute readiness.
         ("release package manifest runs readiness", "pull_request", ["docs/release-package-manifest.md"], False,
          {"readiness_evidence": "true"}),
@@ -621,23 +662,23 @@ def self_test() -> int:
         # path has to make the product job request security explicitly. A green security-off run is not evidence for
         # tests it never compiled.
         ("vnc auth primitive test requests security evidence", "pull_request",
-         ["src/runtime/tests/test_vnc_auth.cpp"], False, {"security_evidence": "true", "product": "true"}),
+         ["src/runtime/tests/hytestvncauth.cpp"], False, {"security_evidence": "true", "product": "true"}),
         ("vnc auth handshake test requests security evidence", "pull_request",
-         ["src/runtime/tests/test_rfb_vnc_auth_handshake.cpp"], False, {"security_evidence": "true"}),
+         ["src/runtime/tests/hytestrfbvncauthhandshake.cpp"], False, {"security_evidence": "true"}),
         ("runtime test registration requests security evidence", "pull_request",
          ["src/runtime/tests/CMakeLists.txt"], False, {"security_evidence": "true"}),
         ("vnc auth implementation requests security evidence", "pull_request",
-         ["src/runtime/src/transport/vnc_auth.cpp"], False, {"security_evidence": "true"}),
+         ["src/runtime/src/transport/hyvncauth.cpp"], False, {"security_evidence": "true"}),
         ("vnc auth header requests security evidence", "pull_request",
-         ["src/runtime/src/transport/vnc_auth.hpp"], False, {"security_evidence": "true"}),
+         ["src/runtime/src/transport/hyvncauth_p.h"], False, {"security_evidence": "true"}),
         ("rfb transport implementation requests security evidence", "pull_request",
-         ["src/runtime/src/transport/rfb_transport.cpp"], False, {"security_evidence": "true"}),
+         ["src/runtime/src/transport/hyrfbtransport.cpp"], False, {"security_evidence": "true"}),
         ("rfb transport header requests security evidence", "pull_request",
-         ["src/runtime/src/transport/rfb_transport.hpp"], False, {"security_evidence": "true"}),
+         ["src/runtime/src/transport/hyrfbtransport_p.h"], False, {"security_evidence": "true"}),
         ("security descriptor source requests security evidence", "pull_request",
-         ["src/runtime/src/detail/security_descriptor.cpp"], False, {"security_evidence": "true"}),
+         ["src/runtime/src/detail/hysecuritydescriptor.cpp"], False, {"security_evidence": "true"}),
         ("security descriptor header requests security evidence", "pull_request",
-         ["src/runtime/src/detail/security_descriptor.hpp"], False, {"security_evidence": "true"}),
+         ["src/runtime/src/detail/hysecuritydescriptor_p.h"], False, {"security_evidence": "true"}),
         ("transport security option requests security evidence", "pull_request",
          ["cmake/HyRemoteProjectOptions.cmake"], False, {"security_evidence": "true"}),
         ("runtime vnc capability registration requests security evidence", "pull_request",
@@ -645,18 +686,18 @@ def self_test() -> int:
         ("cpp facade test registration requests security evidence", "pull_request",
          ["src/integrations/cpp/tests/CMakeLists.txt"], False, {"security_evidence": "true"}),
         ("cpp facade capability contract requests security evidence", "pull_request",
-         ["src/integrations/cpp/tests/test_remote_access.cpp"], False, {"security_evidence": "true"}),
+         ["src/integrations/cpp/tests/hytestremoteaccess.cpp"], False, {"security_evidence": "true"}),
         ("authenticated startup branch requests security evidence", "pull_request",
-         ["src/runtime/src/access_instance.cpp"], False, {"security_evidence": "true"}),
+         ["src/runtime/src/hyaccessinstance.cpp"], False, {"security_evidence": "true"}),
         # ... and nothing beyond that narrow set pays the security-on cost.
         ("unrelated runtime source requests no security evidence", "pull_request",
          ["src/runtime/runtime.cpp"], False, {"security_evidence": "false", "product": "true"}),
         ("unrelated runtime test requests no security evidence", "pull_request",
-         ["src/runtime/tests/test_security_descriptor.cpp"], False, {"security_evidence": "false"}),
+         ["src/runtime/tests/hytestsecuritydescriptor.cpp"], False, {"security_evidence": "false"}),
         ("documentation-only change requests no security evidence", "pull_request",
          ["docs/proposals/notes.md"], False, {"security_evidence": "false"}),
         ("draft security PR requests no security evidence", "pull_request",
-         ["src/runtime/tests/test_vnc_auth.cpp"], True,
+         ["src/runtime/tests/hytestvncauth.cpp"], True,
          {"security_evidence": "false", "product": "false"}),
         ("docs-only merge requests no security evidence", "push", ["docs/proposals/notes.md"], False, {"security_evidence": "false"}),
         # The full gate must not silently become security-on: exact release/candidate security profile selection is
@@ -739,13 +780,13 @@ def self_test() -> int:
 
     for description, event, changed, expected_excluded in (
             ("the Tool product-fit wiring change runs it", "pull_request",
-             ["tools/hyremote-tool/test_rfb_client.cpp"], False),
+             ["tools/hyremote-tool/hytestrfbclient.cpp"], False),
             ("CI workflow wiring runs Tool product fit", "pull_request",
              [".github/workflows/ci.yml"], False),
             ("CI scope classifier wiring runs Tool product fit", "pull_request",
              [".github/scripts/resolve-ci-scope.py"], False),
             ("Tool client contract runs Tool product fit", "pull_request",
-             ["tools/hyremote-tool/rfb_client.cpp"], False),
+             ["tools/hyremote-tool/hyrfbclient.cpp"], False),
             ("an ordinary Tool implementation PR still excludes it", "pull_request",
              ["tools/hyremote-tool/main.cpp"], True),
             ("an unrelated pull request excludes Tool product fit", "pull_request",
@@ -764,9 +805,9 @@ def self_test() -> int:
             ("Tool registration selects installed execution", "pull_request",
              ["tools/hyremote-tool/CMakeLists.txt"], True),
             ("Tool shared branding source selects installed execution", "pull_request",
-             ["examples/hyremote_branding.cpp"], True),
+             ["examples/hyremotebranding.cpp"], True),
             ("Tool shared branding header selects installed execution", "pull_request",
-             ["examples/hyremote_branding.h"], True),
+             ["examples/hyremotebranding.h"], True),
             ("Tool canonical logo qrc selects installed execution", "pull_request",
              ["logo/hyremote-branding.qrc"], True),
             ("Tool canonical logo image selects installed execution", "pull_request",

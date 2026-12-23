@@ -2,14 +2,23 @@
 
 This file is the repository-visible starting point for ChatGPT, CodeBuddy and local/AI agents working on HyRemote.
 
-**Operational role/handoff authority:** [Cloud Owner ↔ Local Owner ↔ Human contract](docs/internal/cloud-local-human-operating-contract.md) (#768).
-Cloud creates and verifies approved machine work orders; an actually running Local Owner Worker
-pulls/ACKs and performs qualified Windows tasks; Human only grants exceptional permissions,
-answers exceptional product decisions or performs unavoidable physical operations. Human must **not**
-be asked to relay each task or ask for instructions. Issue comments are not deliveries, and
-neither a Cloud nor Local ChatGPT conversation automatically runs in the background.
-The [Local Owner inbox setup](tools/local-owner/README.md) is opt-in once per authorized Windows
-environment; until the first real ACK, report `RECORDED_UNDELIVERED` rather than "已下发".
+## 角色与任务接续
+
+Cloud Owner 负责产品设计、版本/WBS、可实施合同、独立审查及集成；在已有授权且工具具备能力时直接实施其负责的仓库变更。Local Owner 负责工程实施、必要测试、PR 与真实本地证据。Work 模式按实际任务承担相应 Owner 职责，不形成第三个等待中的负责人。Human 仅处理重大决策及不可替代的操作。无人值守 Worker 仅适用于已批准的固定机器任务，不是普通研发 Agent。
+
+新会话或新任务读取本文件、[#768 当前调度及 Human 约定](https://github.com/skawu/HyRemote/issues/768)、[#594 版本权威](https://github.com/skawu/HyRemote/issues/594)及所属任务的最新实际结果。先恢复自己尚未完成且仍有效的最高优先级工作，再领取独立 READY 任务；其他 Owner 的有效在办切片不重复实施。会话结束不等于任务完成或持续运行。若原领取者不再执行，依据实际结果、分支和明确交接重新分配，不能仅凭历史 CLAIMED 永久占有，也不能在未确认交接时并行写同一分支。新领取或交接在原工作单简短记录 Owner、任务、版本、基线；同一任务接续不重复 ACK。普通交互式回执与机器 Worker ACK 分开。
+
+在当前会话的可用执行范围内持续实施、验证和集成；局部阻塞后推进独立任务。只在真正需要 Human 决策/权限/物理动作时请求其参与。会话能力耗尽或外部依赖未就绪时保留未完成状态、实际成果和下一具体动作，不伪称完成、自动唤醒或后台执行。不因状态汇报停止仍可进行的工作。CI 仅在有意义的集成节点检查。
+
+现行协作细则见 [Owner 协作协议](docs/internal/cloud-local-human-operating-contract.md)。产品目标与版本以当前路线图、#594、`.github/release/release-trains.json` 和实际证据为准，历史任务快照仅查 Git 历史，不参与调度。
+
+## Design and verification contract (mandatory)
+
+Before assigning a nontrivial implementation slice, the Cloud Owner must define its approved behavior, implementation boundary, and executable verification plan together, in the existing owning Issue/design. The plan identifies acceptance criteria, existing registered test identities or tracked drivers, canonical invocation/profile and environment, when to run each (iteration, integration, candidate), expected oracle, reusable evidence and unqualified cells. Specify new tests or scripts only for a demonstrated coverage gap, with their intended tracked path and oracle before implementation. Do not create another test framework or document for each task. Local Owner confirms actual environment and executes the plan; it does not independently expand product design, compose alternative build/test pipelines, copy probes or add acceptance criteria during implementation. Ordinary diagnostic commands may inspect a real failure without becoming a new acceptance path. If a newly discovered risk invalidates the plan, record the reason, affected contract and minimal proposed adjustment in the owning Issue for Cloud Owner disposition before expanding the test/implementation scope; continue independent approved work. Do not require Human approval for routine work or waive mandatory security/ABI/CI/release gates. Cloud Owner reviews the plan and resulting diff/evidence, including unnecessary implementation and repeat runs. A missing plan is a Cloud Owner responsibility, not permission to improvise.
+
+## Implementation economy (mandatory for agents)
+
+For implementation and code review, apply `.codebuddy/rules/lean-engineering.md` once per task; local IDE rules and local filesystem operations apply only to the capable local execution environment. For nontrivial engineering use the existing `engineering-task-execution` Skill via actual client discovery; for scripts also use `script-planning`. If discovery fails, read the tracked Skill directly and report `NOT_LOADED`, not an invented invocation. Favor the smallest correct implementation, existing Qt/runtime mechanisms, and reused risk-selected tests. No extra abstraction/test executable/CI workflow without a concrete uncovered product risk; do not invent a Human approval step for routine testing. This does **not** reduce current protected security/ABI/release gates. PRs must explain any new test identity and show actual product evidence, not test counts. This section is an execution constraint, not authorization to change approved V15/V8 architecture.
 
 ## Authority order
 
@@ -32,90 +41,11 @@ Do not infer project status from chat memory alone.
 - If Issue prose conflicts with current machine/code/product facts, resolve the governance truth before implementation.
 - Keep one focused Issue/PR/root-cause owner; do not duplicate another Agent's active fix.
 
-## Stop / continuation contract (hard)
-
-Ending a work turn is an explicit state transition, not a normal way to report progress. An Agent may
-end a turn only when one of these is true:
-
-```text
-1. the requested outcome is complete;
-2. a Human must make a product/version/security decision;
-3. a Human must perform a GitHub administrator action;
-4. a required credential or environment is unavailable and no local substitute exists;
-5. an external dependency is genuinely unavailable after the Agent has exhausted safe alternatives.
-```
-
-Before ending any turn, the Agent must record and satisfy this self-check:
-
-```text
-BLOCKER_TYPE=None | HumanDecision | HumanAdmin | Credential | Environment | External
-WHAT_EXACTLY_IS_NEEDED=
-WHY_AGENT_CANNOT_DO_IT=
-ALTERNATIVES_ATTEMPTED=
-NEXT_NONBLOCKED_TASK=
-```
-
-Rules:
-
-- If `BLOCKER_TYPE=None`, the Agent must not end while any nonblocked task remains. It must continue with
-  implementation, evidence collection, a different WBS item, or the next queued action in the same turn.
-- `NOT_RUN`, `NOT_CONFIRMED`, a failed experiment, a red test, a failing review gate, or a pending CI job
-  is an evidence/action gap, not a legal stop condition. Record it and continue with an alternative, a fix,
-  or another nonblocked task.
-- A physical Human action is a legal blocker only after the Agent has exhausted automatable alternatives;
-  state the exact checklist instead of treating a failed automation attempt as Human-required.
-- A status summary or "next steps" paragraph is not a terminal action while a nonblocked task exists.
-- CI polling is not work: inspect checks only at meaningful milestones and use the interval for code,
-  failure remediation, evidence, or another WBS item.
-
-## Product-phase historical snapshot (2026-10-26; not the current work queue)
-
-**As of 2026-11-02:** V0.3.4.0 is the latest published release;
-`release/v0.3.5.0@92c1ab1a354a3e8c9ad93311e308d039da59317f` is a frozen,
-**unpublished** RC2 awaiting exact-SHA L2/local Viewer evidence via #95/#768.
-The V0.3.4.0 task charter and version-specific execution order below describe
-their historical 2026-10-26 development phase, and must not be interpreted as
-new Local Owner assignments. For the live priority use the current release train,
-#95 and the reviewed `.github/local-owner/orders/` inbox, not prior task prose.
-
-**V0.3.0.0 Product Preview** was released on 2026-10-19. **V0.3.3.0 was validly reissued on 2026-10-24** following the documented retraction/remediation incident; the earlier retracted candidate remains historical audit evidence, not the current release. #144/#175 are historical delivered work; #370 remains long-lived performance governance. **Current development Feature = V0.3.4.0**, Windows Qt5.15.2/Qt6.8.3 exact qualified SDK/Runtime product cells (#603/#265/#566), with machine train registered by merged PR #655; a registered train is not release approval. See the [single current roadmap](docs/internal/product-version-delivery-roadmap-2026-10-23.md), [local Owner task charter](docs/internal/v0.3.4.0-windows-qt-lts-development-charter.md), and `.github/release/release-trains.json` for separate planning and activation authority. V0.3.1.0/V0.3.2.0 stay retired; V0.4 RC is inactive and qualification-only; V1 GA is not released.
-
-**Historical V0.3.4.0 Local Owner charter (not today's queue):** use the [2026-10-26 V0.3.4.0 product charter](docs/internal/v0.3.4.0-windows-qt-lts-development-charter.md) and [merged canonical roadmap](docs/internal/product-version-delivery-roadmap-2026-10-23.md) with #603; `docs/internal/owner-execution-brief-2026-10-21.md` and the earlier V0.3.3 retraction/remediation notes are retained as history, not current work queues. Do not let historical text override the actual reissued V0.3.3 Release, product roadmap, machine manifest, Issue, or exact-SHA verification.
-
-2026-10-26 V0.3.4.0 execution order (historical; **do not execute without a new reviewed order**):
-
-```text
-verify latest develop + merged roadmap + machine train + Issue ownership + exact-SHA evidence
- -> implement the current **V0.3.4.0** Windows Qt5.15.2/Qt6.8.3 SDK/Runtime product breadth (#603/#265/#566), with one Core and one Shared Runtime
- -> use focused diagnostics for iteration, then canonical build.cmd build/test/install and current-head PR CI/review; do not assemble a parallel acceptance route in shell snippets
- -> preserve truthful per-cell Qt/Widgets/Quick/C++/QML/Generic/QPA/deploy/Viewer claims; Linux/embedded evidence remains nonblocking for first Windows GA
- -> plan V0.3.5.0 Host config/text watermark, V0.3.6.0 Tool S1 and conditional V0.3.7.0 Docker per merged roadmap, not as active V0.4 work
- -> enter V0.4 qualification-only RC only after explicit Owner/machine activation and accepted pre-GA Windows product scope
- -> promote a qualified V0.4 RC to V1.0 GA through the release authority; post-GA Qt6.5/Qt6.12 are planned under #605
-```
-
-**Latest Owner decision #563 (supersedes #558's platform-validation gate):** Windows x86_64 is the *only mandatory physical/runtime qualification platform* for V0.3.3/V0.4/V1. Linux desktop, Wayland, ARM64/EGLFS and embedded are Qt-based user/community-validation paths; no absent Linux runner, maintained GUI viewer, cross-toolchain or board may block Windows development, candidate freeze or release. Never label an unverified cell Supported. Handle reproducible user-reported port defects through Issue -> bounded fix/maintenance/hotfix with truthful exact-cell evidence and notes. Keep Windows #144/#175/#370 Viewer/SLO and same-SHA L2 hard gates; **Qt5.15 and Qt6.8** exact applicable cells are the only first-GA LTS families. Qt6.5/Qt6.12 must wait until **after V1 GA #605**.  Current exact Feature = V0.3.4.0; subsequent known user outcomes have **PLANNED** numbers in the [single canonical roadmap](docs/internal/product-version-delivery-roadmap-2026-10-23.md), but are not automatically activated or releasable. See [platform validation policy](docs/internal/windows-first-platform-validation-policy-2026-10-22.md).
-
-Qt 6.5 LTS and Qt 6.12 LTS are both **post-V1.0.0.0 GA** support projects #605 (not pre-GA qualification gates); optional historical preflight is not a support claim. Changing GA scope, security promises or the machine release map requires an explicit Product Owner decision and reviewed authority updates.
-
-Cross-cutting test-system work under #393/#394 may progress independently when it does not overlap the active product-path owner; it must not block unrelated V0.3 implementation work merely because its PR is open.
-
-## Requirement classes
-
-### V0.3.0 accepted self-service baseline (historical)
-
-Owned by #234/#333; already released, not the active V0.3.3 task list:
-
-- #264: clean self-service SDK/install/deploy for C++ / QML / Generic / QPA;
-- #240: task-oriented docs and runnable learning paths;
-- #335: minimum self-service diagnostics;
-- exact release-truth obligations and admitted usability defects that block self-service.
-
-### Mandatory pre-GA baseline
+## Mandatory pre-GA baseline
 
 Windows-qualified #343 capability baseline before V0.4 entry; **Linux/embedded evidence listed below is aspirational/user-validation only**, not a release gate (Owner #563):
 
-- **Qt 5.15 + Qt 6.8** product families only for the FIRST GA. Qt 6.5 + Qt 6.12 strictly after V1 GA (#605);
+- **Qt 5.15 + Qt 6.8** remain the mandatory FIRST GA baseline. Qt 6.12 is a high-priority parallel pre-GA qualification target (#605, Human 2026-12-22); do not add a release blocker or Supported claim until approved exact-Kit evidence. Qt 6.5 remains post-GA;
 - **Windows x86_64 / qwindows** as the mandatory actual test/deployment environment;
 - Linux x86_64, ARM64/AArch64, qxcb/Wayland/EGLFS as community/user-validation platform paths, with truthful per-cell states;
 - Widgets + Qt Quick/QML;
@@ -126,17 +56,9 @@ Windows-qualified #343 capability baseline before V0.4 entry; **Linux/embedded e
 
 A planned or registered V0.3.x version does not weaken any accepted product qualification obligation.
 
-### Evidence-driven optional capabilities
+## Evidence-driven optional SDK capabilities
 
-Do not pull these into active scope without their owning evidence/Product Owner decision:
-
-- Session Operations / Session Registry;
-- native TLS/VeNCrypt/certificate lifecycle;
-- network convenience beyond the basic listener contract;
-- cloud/relay/NAT traversal;
-- first-party viewer/browser client;
-- vendor-specific acceleration;
-- Application Control Plane.
+Only extensions that directly belong to the open-source SDK/Runtime contract may be considered. Do not enumerate or describe product scope outside this repository here. Any SDK/Runtime extension requires a concrete user outcome, owning Issue, reviewed design, Product Owner decision, and verifiable evidence; speculative items do not receive roadmap slots.
 
 ## Architecture invariants
 
@@ -238,8 +160,20 @@ When a real viewer/device/environment is required, use **Agent-primary / Human-a
 - Do not merge a stale-head PR whose accepted evidence no longer matches the base/head that will merge.
 - Salvage useful work narrowly from superseded branches; do not merge stale branches wholesale.
 
+## Shared engineering conventions
+
+Owner responsibilities follow the role section above. Reuse mature, suitable Skills before adapting or creating one; verify actual availability, license and safety. New project-owned source files and technical documents use a hy prefix, except established fixed filenames and compatibility-required paths. Use Chinese logical commits. New ordinary feature/hotfix branches use semantic lowercase kebab-case topics without Issue/PR numbers; put exactly one `Issue: #N` in the PR body. Existing numbered branches remain compatible; protected release-preparation and older protected base policies keep their required format until migrated. Preserve existing protection and avoid bulk renaming. Use the always-applied lean-engineering rule for minimum implementation, affected-test reuse and short actual efficiency review; customer maintenance is prioritized and receives its own incremental Maintenance version under the existing release authority.
+
 ## Scope discipline
 
 Prefer the smallest architecture-compatible solution. A bug in one Qt control must not create control-specific product semantics. A platform or performance opportunity must not create a second Runtime. Optional future capabilities must not leak into current release acceptance.
 
 If a change would alter product scope, GA support claims, the one-Runtime architecture, major frontend hierarchy, permissions/system-daemon behavior or desktop-wide/native input semantics, stop at the Product Owner decision boundary instead of silently expanding scope.
+
+## 中文优先与 Git 元数据规范
+
+- 面向 Human、用户和贡献者的 README、Issue/PR 标题与正文、模板、贡献说明和新建技术文档默认中文优先；确有国际协作需要时提供同步英文镜像。
+- Git 提交主题使用 `<type>: <中文摘要>`，提交正文优先中文；例如 `feat: 增加 Qt Quick 目标适配`、`fix: 修复断连后的旧帧残留`、`docs: 更新中文接入说明`。合并标题也使用中文。
+- 分支名是 Git/CI 机器标识，按 Git Flow 使用 ASCII 小写 kebab-case：`feature/<topic>`、`hotfix/<topic>`、`release/vX.Y.Z.W`、`backmerge/vX.Y.Z.W`；不得使用中文、空格或随意增加分支族。语义分支的唯一主责 Issue 按门禁写入 PR 正文的 `Issue: #N` 行。
+- API、C++/QML/CMake 标识符、命令、路径、协议字段、CI 状态值和门禁解析 token 保留正式英文拼写；中文优先不意味着重命名机器接口。
+- 仅适用于新建和实质修改内容；不批量改写历史 Issue/PR、源码注释、已发布发行说明或受门禁保护的历史 token。

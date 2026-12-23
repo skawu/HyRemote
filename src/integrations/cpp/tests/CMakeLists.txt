@@ -2,7 +2,7 @@ get_filename_component(_hyremote_runtime_src
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../runtime/src" ABSOLUTE)
 
 add_executable(hyremote-remoteaccess-test
-    test_remote_access.cpp
+    hytestremoteaccess.cpp
 )
 
 target_link_libraries(hyremote-remoteaccess-test
@@ -25,7 +25,7 @@ endif()
 add_test(NAME hyremote-remoteaccess-test COMMAND hyremote-remoteaccess-test)
 
 add_executable(hyremote-remoteaccess-error-ack-test
-    test_remote_access_error_ack.cpp
+    hytestremoteaccesserrorack.cpp
 )
 target_link_libraries(hyremote-remoteaccess-error-ack-test
     PRIVATE
@@ -41,7 +41,7 @@ add_test(NAME hyremote-remoteaccess-error-ack-test COMMAND hyremote-remoteaccess
 set_tests_properties(hyremote-remoteaccess-error-ack-test PROPERTIES TIMEOUT 15)
 
 add_executable(hyremote-remoteaccess-target-loss-test
-    test_remote_access_target_loss.cpp
+    hytestremoteaccesstargetloss.cpp
 )
 target_link_libraries(hyremote-remoteaccess-target-loss-test
     PRIVATE
@@ -58,7 +58,7 @@ set_tests_properties(hyremote-remoteaccess-target-loss-test PROPERTIES TIMEOUT 1
 
 if(HYREMOTE_WITH_VNC)
     add_executable(hyremote-rfb-test-server
-        rfb_test_server.cpp
+        hyrfbtestserver.cpp
     )
     target_link_libraries(hyremote-rfb-test-server
         PRIVATE
@@ -102,7 +102,7 @@ endif()
 # reachability and interface reconciliation are registered independently from src/runtime/tests.
 if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS)
     add_executable(hyremote-listener-address-matrix-test
-        test_listener_address_matrix.cpp
+        hytestlisteneraddressmatrix.cpp
     )
     target_link_libraries(hyremote-listener-address-matrix-test
         PRIVATE

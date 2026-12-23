@@ -1,5 +1,5 @@
 add_executable(hyremote-qml-module-test
-    test_qml_module.cpp
+    hytestqmlmodule.cpp
 )
 
 target_link_libraries(hyremote-qml-module-test
@@ -37,7 +37,7 @@ add_test(
 # lets this test install the runtime's private test factories - the same seam the C++ facade tests use -
 # so an event can be injected instead of waited for.
 add_executable(hyremote-qml-notifications-test
-    test_qml_notifications.cpp
+    hytestqmlnotifications.cpp
 )
 
 target_compile_features(hyremote-qml-notifications-test PRIVATE cxx_std_17)

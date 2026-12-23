@@ -13,8 +13,8 @@ if(NOT TARGET Qt6::Gui)
 endif()
 
 add_library(hyremote-generic-plugin MODULE
-    hyremote_generic_plugin.cpp
-    generic_config.cpp
+    hyremotegenericplugin.cpp
+    hygenericconfig.cpp
 )
 set_target_properties(hyremote-generic-plugin PROPERTIES
     AUTOMOC ON

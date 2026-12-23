@@ -1,12 +1,12 @@
 # GUI branding matrix — #241 (2026-10-30)
 
-Every HyRemote-owned **runnable GUI** program must show the canonical mark **and** carry both icon layers:
+Every HyRemote-owned **runnable GUI** program carries both native icon layers. 产品桌面窗口使用唯一、正确的产品名称与系统图标；当原生标题栏已显示品牌时，不在工作区、工具栏、页面或状态栏重复摆放 Logo。自研示例保留既有可见标识合同：
 
 - **window icon** — `QGuiApplication::setWindowIcon()` / `setWindowIcon()` from `logo/hyremote-branding.qrc`;
 - **Windows executable icon** — `logo/hyremote-app-icon.rc` compiled into the PE file, which is the only thing Explorer,
   the taskbar and Alt-Tab read for the *file*.
 
-`setWindowIcon()` alone never satisfies the second layer, and the second layer never substitutes for the visible mark.
+`setWindowIcon()` alone never satisfies the second layer. 两者是同一资产的系统呈现渠道，不是两套品牌；产品窗口不另加内容区标识。
 
 ## Canonical assets (one source, no copies)
 
@@ -36,14 +36,14 @@ python -c "from PIL import Image; im=Image.open('logo/huayan-logo-single.png').c
 | `hyremote-learning-03-quick` | example, Quick zero-code | yes | yes | **yes** | same | same |
 | `hyremote-qml-basic` | example, QML | yes (QML mark) | yes (`main.cpp`) | **yes** | same | — |
 | `hyremote-qpa-proxy-existing-app` | example, QPA | yes | yes | **yes** | same | keeps the native platform identity; the proxy is a plugin, not a brand layer |
-| `hyremote-remote-support-showcase` (`hyremote-tool.exe`) | product tool | yes (header mark) | yes, asserted by `--verify-ui` | **yes** | `hyremote-tool-client-ui` + layout gate | — |
+| `hyremote-remote-support-showcase` (`hyremote-tool.exe`) | product tool | 原生标题栏唯一标识；内容区不重复 | yes, asserted by `--verify-ui` / `--verify-workbench` | **yes** | existing UI checks + layout gate | — |
 | `hyremote-installed-qpa-consumer` | installed/source consumer GUI | yes (same E4 source) | yes | **yes** | installed QPA product fit | built from the exact E4 source; no second toy app |
 | `qpa_widget_opengl_capture_smoke` and other internal GUI fixtures | internal test GUI | no | one fixture only | no | n/a | pixel-accuracy fixtures must not gain decorative pixels; they are not shippable programs |
 | headless/unit/transport tests | library tests | n/a | n/a | n/a | n/a | must not link QtGui/Widgets only to draw a mark |
 
 ## Verification actually available in CI
 
-- `hyremote-tool-client-ui` keeps its existing brand assertion (unchanged).
+- `hyremote-tool-client-ui` 与现有工作台验收核对原生图标及正确窗口名称，不要求额外内容区 Logo。
 - `hyremote-release-readiness-repository-layout` now fails if any listed GUI CMakeLists drops either the logo `.qrc` or
   the `.rc`, or if the `.rc`/`.ico` disappear. One check for all targets — deliberately not one CTest per program.
 - Compilation of the `.rc` itself is proven by the Windows lanes building those targets (RC is part of the PE link).

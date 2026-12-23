@@ -38,7 +38,7 @@ The migration may centralize this further, but must preserve the one-source prin
 
 - application/window icon on supported desktop platforms;
 - Widgets, Quick and QML self-authored examples use the same canonical logo;
-- the production showcase visibly presents the HyRemote logo in addition to application/window icon branding;
+- 产品工具的原生窗口标题栏承担品牌呈现；不在工作区重复展示同一 Logo。该规则覆盖历史 production showcase 的额外标识要求；示例仍按原合同使用同一资产；
 - installed-SDK/deployed examples must resolve branding without the original source tree;
 - no independent example-local logo copies;
 - CI/package checks detect missing/stale canonical branding references;

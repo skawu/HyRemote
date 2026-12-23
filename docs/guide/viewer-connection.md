@@ -49,7 +49,7 @@ MyApp -platform hyremote
 
 将标准 VNC/RFB 查看端连接到该地址即可。
 
-HyRemote 当前使用数字 IP 地址。改变为非回环地址会扩大网络信任边界；在修改前请先阅读 [`../security.md`](../security.md)。
+HyRemote 当前使用数字 IP 地址。默认监听本机全部 IPv4 接口；需要限制可达范围时，显式指定本机地址或网卡。部署前请阅读 [`../security.md`](../security.md)。
 
 地址族与平台差异见 [`../known-limitations.md`](../known-limitations.md)。
 

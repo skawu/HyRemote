@@ -17,6 +17,7 @@
 #include <QApplication>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
+#include <QHostAddress>
 #include <QKeyEvent>
 #include <QPixmap>
 #include <QLabel>
@@ -66,6 +67,12 @@ protected:
         QLineEdit::mousePressEvent(event);
     }
 
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        std::cout << "INPUT_MOUSE release button=" << static_cast<int>(event->button()) << std::endl;
+        QLineEdit::mouseReleaseEvent(event);
+    }
+
     void wheelEvent(QWheelEvent *event) override
     {
         const QPoint angle = event->angleDelta();
@@ -98,12 +105,16 @@ int main(int argc, char **argv)
     QCommandLineOption inputOption(
         QStringLiteral("remote-input"),
         QStringLiteral("Enable remote keyboard/pointer input. Without it the application is view-only."));
+    QCommandLineOption loopbackOption(
+        QStringLiteral("loopback"),
+        QStringLiteral("Restrict the listener to this machine (127.0.0.1)."));
     QCommandLineOption secondsOption(QStringLiteral("test-seconds"),
                                      QStringLiteral("Exit by itself after N seconds (used by the smoke test)."),
                                      QStringLiteral("seconds"),
                                      QStringLiteral("0"));
     parser.addOption(portOption);
     parser.addOption(inputOption);
+    parser.addOption(loopbackOption);
     parser.addOption(secondsOption);
     parser.process(app);
 
@@ -114,6 +125,7 @@ int main(int argc, char **argv)
     }
     const int testSeconds = positiveInt(parser, secondsOption, 0);
     const bool remoteInput = parser.isSet(inputOption);
+    const bool loopback = parser.isSet(loopbackOption);
 
     QMainWindow window;
     window.setWindowTitle(QStringLiteral("HyRemote Learning 01 - Widgets + C++"));
@@ -132,10 +144,12 @@ int main(int argc, char **argv)
     layout->addWidget(brand);
     auto *status = new QLabel(central);
     status->setWordWrap(true);
-    status->setText(QStringLiteral("remote control: %1\nlistener: 0.0.0.0:%2\nconnect a VNC viewer to this host's "
-                                   "LAN IPv4 address on port %2")
+    status->setText(QStringLiteral("remote control: %1\nlistener: %2:%3\n%4")
                         .arg(remoteInput ? QStringLiteral("enabled explicitly") : QStringLiteral("view-only (default)"))
-                        .arg(port));
+                        .arg(loopback ? QStringLiteral("127.0.0.1") : QStringLiteral("0.0.0.0"))
+                        .arg(port)
+                        .arg(loopback ? QStringLiteral("connect a local viewer to 127.0.0.1")
+                                      : QStringLiteral("connect a viewer on a trusted LAN")));
     auto *editor = new ValidationLineEdit(central);
     editor->setPlaceholderText(QStringLiteral("Type here to test remote keyboard input"));
     editor->setCursor(Qt::IBeamCursor);
@@ -147,8 +161,11 @@ int main(int argc, char **argv)
 
     HyRemote::RemoteAccess remote(&window);
     remote.setPort(static_cast<quint16>(port));
-    // Remote input stays off unless the user asks for it: the shipped listener is reachable on this host's IPv4
-    // interfaces, which is why it is for a trusted LAN only and the reported security state says so.
+    if (loopback && !remote.setListenAddress(QHostAddress(QHostAddress::LocalHost))) {
+        std::cerr << "LOOPBACK_CONFIG_FAILED" << std::endl;
+        return 2;
+    }
+    // Remote input stays off unless explicitly requested.
     remote.setRemoteInputEnabled(remoteInput);
     if (!remote.start()) {
         const auto error = remote.lastError();
@@ -167,6 +184,7 @@ int main(int argc, char **argv)
         return 3;
     }
     std::cout << "HYREMOTE_START=Running" << std::endl;
+    std::cout << "LISTEN_ADDRESS=" << remote.listenAddress().toString().toStdString() << std::endl;
 
     if (testSeconds > 0)
         QTimer::singleShot(testSeconds * 1000, &app, &QCoreApplication::quit);

@@ -7,11 +7,11 @@ project(HyRemoteInstalledGenericConsumer LANGUAGES CXX)
 find_package(HyRemote CONFIG REQUIRED)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Quick)
 
-add_executable(generic-widgets-consumer generic_widgets_app.cpp)
+add_executable(generic-widgets-consumer hygenericwidgetsapp.cpp)
 target_compile_features(generic-widgets-consumer PRIVATE cxx_std_17)
 target_link_libraries(generic-widgets-consumer PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets)
 
-add_executable(generic-quick-consumer generic_quick_app.cpp)
+add_executable(generic-quick-consumer hygenericquickapp.cpp)
 target_compile_features(generic-quick-consumer PRIVATE cxx_std_17)
 target_link_libraries(generic-quick-consumer PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
 

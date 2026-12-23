@@ -120,7 +120,7 @@ if (!remote.start()) {
 }
 ```
 
-Listener addresses use numeric IP addresses. Binding outside loopback expands the network trust boundary; read [`../../security.md`](../../security.md) before doing so.
+Listener addresses use numeric IP addresses. The default is already reachable on all host IPv4 interfaces; explicitly configure a local address or interface to narrow the network trust boundary. Read [`../../security.md`](../../security.md) before deployment.
 
 ## Runtime state
 

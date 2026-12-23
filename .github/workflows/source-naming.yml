@@ -1,0 +1,39 @@
+name: Source naming audit (advisory)
+
+on:
+  pull_request:
+    branches:
+      - develop
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'src/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'examples/**'
+      - '.github/scripts/check_source_naming.py'
+      - '.github/workflows/source-naming.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  source-naming:
+    name: Source file naming
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Self-test
+        run: python3 .github/scripts/check_source_naming.py --self-test
+      - name: Collect added files
+        run: |
+          git diff --name-only --diff-filter=A \
+            "${{ github.event.pull_request.base.sha }}"...HEAD > added-files.txt
+          cat added-files.txt
+      - name: Audit current tree
+        run: >-
+          python3 .github/scripts/check_source_naming.py
+          --repo .
+          --added-files added-files.txt

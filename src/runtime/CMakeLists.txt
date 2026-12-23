@@ -51,7 +51,7 @@ endif()
 if(HYREMOTE_BUILD_TESTS AND HYREMOTE_ENABLE_CPU_PROBE
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(hyremote-linux-cpu-probe-test
-        tests/test_cpu_probe_linux_clock.cpp
+        tests/hytestcpuprobelinuxclock.cpp
     )
     target_compile_features(hyremote-linux-cpu-probe-test PRIVATE cxx_std_17)
     target_compile_definitions(hyremote-linux-cpu-probe-test PRIVATE HYREMOTE_ENABLE_CPU_PROBE=1)
@@ -236,7 +236,7 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
 
     if(TARGET Qt6::Quick)
         target_sources(hyremote-remoteaccess PRIVATE
-            src/quick/quick_target.cpp
+            src/quick/hyquicktarget.cpp
         )
         target_link_libraries(hyremote-remoteaccess PRIVATE Qt6::Quick)
         target_compile_definitions(hyremote-remoteaccess PRIVATE HYREMOTE_HAS_QUICK_ADAPTER=1)
@@ -268,7 +268,7 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
             endif()
             if(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO)
                 target_sources(hyremote-remoteaccess PRIVATE
-                    src/quick/quick_gl_pbo_capture_source.cpp)
+                    src/quick/hyquickglpbocapturesource.cpp)
                 target_compile_definitions(hyremote-remoteaccess PRIVATE
                     HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO=1)
             endif()
@@ -279,7 +279,7 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
                     "D3D11 staging product capture requires Windows + exact Qt 6.8.3")
             endif()
             target_sources(hyremote-remoteaccess PRIVATE
-                src/quick/quick_d3d11_staging_capture_source.cpp)
+                src/quick/hyquickd3d11stagingcapturesource.cpp)
             target_link_libraries(hyremote-remoteaccess PRIVATE d3d11 dxgi)
             target_compile_definitions(hyremote-remoteaccess PRIVATE
                 HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING=1)
@@ -377,7 +377,7 @@ if(HYREMOTE_BUILD_TESTS)
     # #789: private gate correctness under a slower idle probe. No Qt GUI is
     # needed to assert that remote input and a reconnect wake a blocked worker.
     add_executable(hyremote-viewer-capture-demand-test
-        tests/test_viewer_capture_demand.cpp
+        tests/hytestviewercapturedemand.cpp
     )
     target_compile_features(hyremote-viewer-capture-demand-test PRIVATE cxx_std_17)
     target_compile_definitions(hyremote-viewer-capture-demand-test
@@ -389,7 +389,7 @@ if(HYREMOTE_BUILD_TESTS)
         TIMEOUT 10 LABELS "component;runtime;fast")
 
     add_executable(hyremote-runtime-diagnostics-test
-        tests/test_runtime_diagnostics.cpp
+        tests/hytestruntimediagnostics.cpp
     )
     target_compile_features(hyremote-runtime-diagnostics-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-runtime-diagnostics-test PRIVATE src)

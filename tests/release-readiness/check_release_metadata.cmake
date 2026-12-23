@@ -55,13 +55,13 @@ set(required_files
     "tests/consumer-installed-qpa/CMakeLists.txt"
     "tests/consumer-installed-qpa/product_fit.py"
     "tests/public-api-contract/CMakeLists.txt"
-    "src/integrations/cpp/tests/test_remote_access.cpp"
-    "src/runtime/tests/test_widgets_input_backpressure.cpp"
-    "src/runtime/tests/test_quick_input_backpressure.cpp"
-    "src/runtime/tests/test_rfb_widget_disconnect_backpressure.cpp"
-    "src/runtime/tests/automatic_composite_input_test.cpp"
-    "src/runtime/tests/automatic_composite_capture_test.cpp"
-    "src/runtime/tests/automatic_application_surface_model_test.cpp"
+    "src/integrations/cpp/tests/hytestremoteaccess.cpp"
+    "src/runtime/tests/hytestwidgetsinputbackpressure.cpp"
+    "src/runtime/tests/hytestquickinputbackpressure.cpp"
+    "src/runtime/tests/hytestrfbwidgetdisconnectbackpressure.cpp"
+    "src/runtime/tests/hyautomaticcompositeinputtest.cpp"
+    "src/runtime/tests/hyautomaticcompositecapturetest.cpp"
+    "src/runtime/tests/hyautomaticapplicationsurfacemodeltest.cpp"
 )
 
 foreach(path IN LISTS required_files)
@@ -378,8 +378,8 @@ file(READ "${HYREMOTE_SOURCE_DIR}/src/integrations/cpp/CMakeLists.txt" cpp_cmake
 # Assert the actual facade member and CMake wiring rather than the old inline list.
 file(STRINGS "${HYREMOTE_SOURCE_DIR}/src/hyremote-shared-sources.pri" cpp_sources
     REGEX "^HYREMOTE_CPP_SOURCES [+]= ")
-if(NOT cpp_sources STREQUAL "HYREMOTE_CPP_SOURCES += src/integrations/cpp/src/remote_access.cpp"
-   OR NOT EXISTS "${HYREMOTE_SOURCE_DIR}/src/integrations/cpp/src/remote_access.cpp")
+if(NOT cpp_sources STREQUAL "HYREMOTE_CPP_SOURCES += src/integrations/cpp/src/hyremoteaccess.cpp"
+   OR NOT EXISTS "${HYREMOTE_SOURCE_DIR}/src/integrations/cpp/src/hyremoteaccess.cpp")
     message(FATAL_ERROR "release-readiness: the shared source inventory lost its RemoteAccess implementation")
 endif()
 foreach(required_token
@@ -640,7 +640,7 @@ if(input_shutdown_contract EQUAL -1)
 endif()
 
 # The shared AccessInstance now owns runtime teardown; the Embedded C++ facade only maps public API.
-file(READ "${HYREMOTE_SOURCE_DIR}/src/runtime/src/access_instance.cpp" remoteaccess_source)
+file(READ "${HYREMOTE_SOURCE_DIR}/src/runtime/src/hyaccessinstance.cpp" remoteaccess_source)
 string(FIND "${remoteaccess_source}" "session->stop();" session_stop_pos)
 string(FIND "${remoteaccess_source}" "inputSink->shutdown();" input_shutdown_pos)
 if(session_stop_pos EQUAL -1 OR input_shutdown_pos EQUAL -1 OR input_shutdown_pos LESS session_stop_pos)
@@ -649,8 +649,8 @@ if(session_stop_pos EQUAL -1 OR input_shutdown_pos EQUAL -1 OR input_shutdown_po
 endif()
 
 foreach(adapter_file
-        "src/runtime/src/widgets/widget_target.cpp"
-        "src/runtime/src/quick/quick_target.cpp")
+        "src/runtime/src/widgets/hywidgettarget.cpp"
+        "src/runtime/src/quick/hyquicktarget.cpp")
     file(READ "${HYREMOTE_SOURCE_DIR}/${adapter_file}" adapter_source)
     foreach(required_token
             "void shutdown() noexcept override"
@@ -667,7 +667,7 @@ endforeach()
 
 # The composite target is runtime-owned now: #219 finished moving it out of the QPA frontend, so the terminal
 # child-input behavior is pinned at the canonical Runtime::Automatic path instead of the retired frontend copy.
-file(READ "${HYREMOTE_SOURCE_DIR}/src/runtime/src/automatic/interactive_composite_target.cpp" qpa_input_source)
+file(READ "${HYREMOTE_SOURCE_DIR}/src/runtime/src/automatic/hyinteractivecompositetarget.cpp" qpa_input_source)
 foreach(required_token
         "void shutdown() noexcept override"
         "sink->shutdown()"
@@ -680,11 +680,11 @@ foreach(required_token
 endforeach()
 
 foreach(test_entry
-        "src/integrations/cpp/tests/test_remote_access.cpp|inputShutdowns"
-        "src/runtime/tests/test_widgets_input_backpressure.cpp|testShutdownBalancesDeliveredStateAndDropsPendingInput"
-        "src/runtime/tests/test_quick_input_backpressure.cpp|testShutdownBalancesDeliveredStateAndDropsPendingInput"
-        "src/runtime/tests/test_rfb_widget_disconnect_backpressure.cpp|testDisconnectCleanupCrossesSaturatedAdapterMailbox"
-        "src/runtime/tests/automatic_composite_input_test.cpp|shutdownCalls")
+        "src/integrations/cpp/tests/hytestremoteaccess.cpp|inputShutdowns"
+        "src/runtime/tests/hytestwidgetsinputbackpressure.cpp|testShutdownBalancesDeliveredStateAndDropsPendingInput"
+        "src/runtime/tests/hytestquickinputbackpressure.cpp|testShutdownBalancesDeliveredStateAndDropsPendingInput"
+        "src/runtime/tests/hytestrfbwidgetdisconnectbackpressure.cpp|testDisconnectCleanupCrossesSaturatedAdapterMailbox"
+        "src/runtime/tests/hyautomaticcompositeinputtest.cpp|shutdownCalls")
     string(REPLACE "|" ";" test_parts "${test_entry}")
     list(GET test_parts 0 test_path)
     list(GET test_parts 1 required_token)
