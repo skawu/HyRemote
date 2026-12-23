@@ -4,7 +4,7 @@
 
 > Language / 语言: **English** | [中文](../compatibility.md)
 
-> **Current release status:** The latest published release is [V0.3.5.2](../releases/v0.3.5.2.md) (2026-12-07, source distribution). Neither V0.3.5.1 nor V0.3.5.2 declares additional Qt/platform/integration qualification cells; the exact evidence below remains the baseline. V0.3.6.0 native capture and V0.3.7.0 workbench are not yet published and do not expand support claims.
+> **Current release status:** The latest published release is [V0.3.6.0](../releases/v0.3.6.0.md) (2026-12-23, source distribution). Its applicable environment is Windows x64 Qt 5.15.2 MSVC (C++/Widgets) or Qt 6.8.3 MSVC, with public Qt fallback for applicable native capture. Other Qt versions, Linux, ARM and quantified performance claims are not expanded; the exact evidence below remains the qualification baseline. V0.3.7.0 remains unreleased.
 
 HyRemote states compatibility only for environments with an explicit product status. Similar Qt APIs, a nearby patch version, another operating system, or a comparable graphics backend do not create a support claim.
 
