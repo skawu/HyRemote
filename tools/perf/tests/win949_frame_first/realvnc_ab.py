@@ -471,6 +471,86 @@ def configure_capture_env(env, label, product_resources, outdir):
     return probe, trace
 
 
+def software_observations(marks, samples, start_ms, end_ms, phase_ms):
+    """Conservative source-event -> Viewer content observation, not scanout.
+
+    Require consecutive source marks and a complete ordered colour cycle before
+    scoring. A repeating palette still has a whole-cycle alias assumption.
+    Reject gaps, invalid samples and clock steps rather than hiding slow marks.
+    """
+    marks = sorted(marks, key=lambda m: m["seq"])
+    reasons = []
+    # The frozen fixture logs integer Windows wall-clock milliseconds.
+    # Allow a conservative 20ms clock/granularity guard; no sub-ms claim.
+    clock_guard_ms = 20
+    if not marks or any(b["seq"] != a["seq"] + 1 or
+                        b["state"] % len(MARK_PALETTE) !=
+                        (a["state"] + 1) % len(MARK_PALETTE) or
+                        b["t_ms"] <= a["t_ms"]
+                        for a, b in zip(marks, marks[1:])):
+        reasons.append("invalid-source-sequence")
+    if not samples or any(x["color"] is None or
+                          not any(near(x["color"], c) for c in MARK_PALETTE)
+                          for x in samples):
+        reasons.append("invalid-marker-sample")
+    if any(abs((x["end_ms"] - x["start_ms"]) -
+               (x["mono_end_ms"] - x["mono_start_ms"])) > clock_guard_ms
+           for x in samples) or any(
+               abs((b["start_ms"] - a["start_ms"]) -
+                   (b["mono_start_ms"] - a["mono_start_ms"])) > clock_guard_ms or
+               b["start_ms"] < a["end_ms"] or
+               b["start_ms"] - a["end_ms"] >= phase_ms
+               for a, b in zip(samples, samples[1:])):
+        reasons.append("clock-step-or-observation-gap")
+    if samples and any(abs((x["start_ms"] - samples[0]["start_ms"]) -
+                           (x["mono_start_ms"] - samples[0]["mono_start_ms"])) >
+                       clock_guard_ms for x in samples):
+        reasons.append("cumulative-clock-drift")
+    transitions = [(a, b) for a, b in zip(samples, samples[1:])
+                   if a["color"] is not None and b["color"] is not None
+                   and not near(a["color"], b["color"])]
+    detected = []
+    for i, mark in enumerate(marks[:-1]):
+        # Tail is excluded prospectively, not based on observed latency.
+        if mark["t_ms"] < start_ms - 12 * phase_ms or marks[i+1]["t_ms"] > end_ms:
+            continue
+        if not samples or mark["t_ms"] < samples[0]["end_ms"]:
+            continue
+        target = MARK_PALETTE[mark["state"] % len(MARK_PALETTE)]
+        previous = MARK_PALETTE[(mark["state"] - 1) % len(MARK_PALETTE)]
+        candidates = [(a, b) for a, b in transitions
+                      if near(a["color"], previous) and near(b["color"], target)
+                      and mark["t_ms"] <= b["end_ms"] < marks[i+1]["t_ms"]]
+        if len(candidates) != 1:
+            reasons.append(f"missing-or-ambiguous-transition:{mark['seq']}")
+            continue
+        a, b = candidates[0]
+        detected.append({"seq": mark["seq"], "source_ms": mark["t_ms"],
+                         "lower_ms": round(max(0, a["start_ms"] - mark["t_ms"] - clock_guard_ms), 1),
+                         "detect_ms": round(b["end_ms"] - mark["t_ms"] + clock_guard_ms, 1)})
+    warmup = [d for d in detected if d["source_ms"] < start_ms]
+    measured = [d for d in detected if d["source_ms"] >= start_ms]
+    if len(warmup) < len(MARK_PALETTE):
+        reasons.append("insufficient-ordered-warmup")
+    if len(measured) < 100:
+        reasons.append("insufficient-complete-marks")
+    if not samples or samples[-1]["end_ms"] < end_ms - phase_ms:
+        reasons.append("early-observation-end")
+    percentiles = {}
+    for key in ("lower_ms", "detect_ms"):
+        values = [d[key] for d in measured]
+        percentiles[key] = {"p50": round(statistics.median(values), 1) if values else None,
+                            "p95": observation_percentile(values, .95, 20),
+                            "p99": observation_percentile(values, .99, 100)}
+    return {"status": "INCONCLUSIVE" if reasons else "OBSERVED",
+            "reasons": reasons, "warmup_matches": len(warmup),
+            "measured_matches": len(measured), "percentile_bounds_ms": percentiles,
+            "identity_assumption": "ordered-repeating-palette-no-whole-cycle-alias",
+            "clock": "same-host-epoch-ms-with-monotonic-check",
+            "clock_guard_ms": clock_guard_ms,
+            "samples": samples, "source_marks": marks, "detections": measured}
+
+
 def observation_self_test():
     inherited = {"HYREMOTE_CPU_PROBE_FILE": "old",
                  "HYREMOTE_FRAME_TRACE_FILE": "old",
@@ -590,6 +670,29 @@ def observation_self_test():
     assert right_censored_marks(tail, [{"end_ms": 990}], 0, 1000, 250) == [2, 3]
     assert right_censored_marks([{"seq": 4, "t_ms": 750}],
                                [{"end_ms": 990}], 0, 1000, 250) == []
+    # An ordered stream with a full warmup, 120 scored markers and bounded
+    # capture intervals; crossing a source timestamp widens rather than drops
+    # the software observation interval.
+    marks = [{"seq": i, "state": i % 8, "t_ms": i * 250}
+             for i in range(134)]
+    samples = []
+    for i in range(134):
+        for offset in (20, 80, 140, 200):
+            t = i * 250 + offset
+            samples.append(dict(sample(t, t + 5, MARK_PALETTE[i % 8]),
+                                mono_start_ms=t, mono_end_ms=t + 5))
+    good = software_observations(marks, samples, 3000, 33000, 250)
+    assert good["status"] == "OBSERVED", good["reasons"]
+    assert good["measured_matches"] == 120
+    assert good["percentile_bounds_ms"]["detect_ms"]["p95"] == 45
+    broken = [dict(x) for x in samples]
+    broken[80]["color"] = None
+    assert software_observations(marks, broken, 3000, 33000, 250)["status"] == "INCONCLUSIVE"
+    broken = [dict(x) for x in samples]
+    broken[80]["mono_end_ms"] += 30
+    assert "clock-step-or-observation-gap" in software_observations(
+        marks, broken, 3000, 33000, 250)["reasons"]
+    assert software_observations(marks[:30], samples, 3000, 33000, 250)["status"] == "INCONCLUSIVE"
     print("VIEWER_OBSERVATION_SELF_TEST=PASS")
 
 
@@ -635,6 +738,7 @@ class ScreenWatcher(threading.Thread):
             if self.point is None or self.hwnd is None:
                 self.stop_flag.wait(self.interval)
                 continue
+            mono_start = time.monotonic() * 1000.0
             sample_start = time.time() * 1000.0
             color = None
             try:
@@ -648,6 +752,8 @@ class ScreenWatcher(threading.Thread):
                 pass  # explicit invalid observation, never substitute desktop pixels
             self.observations.append({"start_ms": sample_start,
                                       "end_ms": time.time() * 1000.0,
+                                      "mono_start_ms": mono_start,
+                                      "mono_end_ms": time.monotonic() * 1000.0,
                                       "color": color})
             elapsed_ms = (time.time() * 1000.0) - sample_start
             self.stop_flag.wait(max(0.0, self.interval - elapsed_ms / 1000.0))
@@ -788,7 +894,7 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     env["QML2_IMPORT_PATH"] = str(active / "qml")
     env["QSG_RHI_BACKEND"] = args.backend
     probe_file, trace_file = configure_capture_env(
-        env, label, args.product_resources, outdir)
+        env, label, args.product_resources or args.software_latency, outdir)
     env["QT_LOGGING_RULES"] = "qt.qpa.*=false"
     env["QT_FORCE_STDERR_LOGGING"] = "1"
     env["QT_LOGGING_TO_CONSOLE"] = "1"
@@ -836,12 +942,16 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
             if match is None or not watcher.locate_marker(match[0], fb):
                 log(f"{label}: WARNING viewer window/marker not located; "
                     f"latency samples disabled")
+    if args.software_latency:
+        # Collect a complete ordered colour cycle before the scored interval.
+        time.sleep(3.5)
     # Define the measured interval by source time, not stdout delivery order.
     start_ms = time.time() * 1000.0
     end_ms = start_ms + seconds * 1000.0
     cpu_t = threading.Thread(target=cpu_percent_core,
                              args=(proc, samples, stop), daemon=True)
-    cpu_t.start()
+    if not args.software_latency:
+        cpu_t.start()
     viewer_records = []
     viewer_threads = []
     if args.product_resources:
@@ -863,7 +973,9 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
                                           args=(vp, record["samples"], stop), daemon=True)
                 viewer_threads.append(thread)
                 thread.start()
-    while time.time() * 1000.0 < end_ms:
+    deadline = time.monotonic() + seconds
+    while (time.monotonic() < deadline if args.software_latency
+           else time.time() * 1000.0 < end_ms):
         if proc.poll() is not None:
             raise RuntimeError(f"{label}: fixture exited during measurement")
         time.sleep(0.05)
@@ -874,7 +986,8 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     for vp, record in zip(vnc_procs, viewer_records):
         record["alive_at_end"] = vp.poll() is None
     stop.set()
-    cpu_t.join(timeout=2.0)
+    if not args.software_latency:
+        cpu_t.join(timeout=2.0)
     for thread in viewer_threads:
         thread.join(timeout=2.0)
     if watcher is not None:
@@ -914,9 +1027,10 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
     res = {"label": label, "viewers": viewers, "seconds": seconds,
            "backend": args.backend,
            "requested_capture_backend": ("public" if label.startswith("A")
-                                         else "default" if args.product_resources else "native"),
-           "measurement_mode": "product-resources" if args.product_resources else "diagnostic",
-           "diagnostic_probe_requested": not args.product_resources,
+                                         else "default" if args.product_resources or args.software_latency else "native"),
+           "measurement_mode": ("software-latency" if args.software_latency else
+                                "product-resources" if args.product_resources else "diagnostic"),
+           "diagnostic_probe_requested": not (args.product_resources or args.software_latency),
            "route_transition_lines": route_transition_lines,
            "fixture_sha256": file_sha256(active / "bin" / "win949-frame-fixture.exe"),
            "remoteaccess_sha256": file_sha256(active / "bin" / "HyRemoteRemoteAccess.dll"),
@@ -927,7 +1041,7 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
            "frame_trace_file": str(trace_file) if trace_file is not None else None,
            "frame_trace_sha256": file_sha256(trace_file) if trace_file is not None else None,
            "probe_sha256": file_sha256(probe_file) if probe_file is not None else None,
-           "accepted_frame_counts": None if args.product_resources else {
+           "accepted_frame_counts": None if args.product_resources or args.software_latency else {
                "NATIVE": sum(line.endswith("=NATIVE") for line in accepted_frame_lines),
                "PUBLIC": sum(line.endswith("=PUBLIC") for line in accepted_frame_lines),
            },
@@ -945,7 +1059,34 @@ def run_segment(label, args, viewers, seconds, port, capture_marks, active_dir):
         res["host_resource_samples"] = samples
         res["measurement_start_ms"] = start_ms
         res["measurement_end_ms"] = observed_end_ms
-    if watcher is not None:
+    if watcher is not None and args.software_latency:
+        observed = [x for x in watcher.observations
+                    if start_ms - 12 * args.phase_ms <= x["end_ms"] <= end_ms]
+        evidence = software_observations(reader.marks, observed, start_ms, end_ms,
+                                         args.phase_ms)
+        expected = ("PUBLIC_QT" if label.startswith("A") else
+                    "GL_PBO" if args.backend == "opengl" else "D3D11_STAGING")
+        # PUBLIC_QT_FALLBACK is intentional in the forced-public arms.
+        route_values = {line.split("=", 1)[1] for line in route_transition_lines
+                        if line.startswith(("HYREMOTE_QUICK_CAPTURE=",
+                                            "HYREMOTE_EXPERIMENTAL_QUICK_CAPTURE="))}
+        allowed = ({"PUBLIC_QT", "PUBLIC_QT_FALLBACK"} if label.startswith("A")
+                   else {expected, "GL_RHI_PBO_SOURCE" if args.backend == "opengl"
+                         else "D3D11_STAGING_SOURCE"})
+        if (not route_values or not route_values <= allowed or
+                (not label.startswith("A") and any("FALLBACK" in line
+                                                   for line in route_transition_lines))):
+            evidence["reasons"].append("route-not-proven")
+            evidence["status"] = "INCONCLUSIVE"
+        evidence["viewer_client_rect"] = getattr(watcher, "rect", None)
+        evidence["marker_screen_point"] = watcher.point
+        evidence["viewer_scale"] = getattr(watcher, "scale", None)
+        if not watcher.point:
+            evidence["reasons"].append("viewer-marker-not-located")
+            evidence["status"] = "INCONCLUSIVE"
+        res["software_latency"] = evidence
+        res["physical_presentation_qualification_eligible"] = False
+    elif watcher is not None:
         baseline = [s for s in watcher.observations if s["end_ms"] <= start_ms]
         observations = baseline[-1:] + [s for s in watcher.observations
                                        if start_ms < s["end_ms"] <= end_ms]
@@ -1023,9 +1164,15 @@ def main():
     ap.add_argument("--product-resources", action="store_true",
                     help="same installed tree, no diagnostic probes or window observer; "
                          "resource comparison only, not physical presentation")
+    ap.add_argument("--software-latency", action="store_true",
+                    help="one Viewer, same install, probe/trace off; 40s A/B/A software window observation")
     args = ap.parse_args()
-    if args.product_resources and Path(args.dist_a).resolve() != Path(args.dist_b).resolve():
-        ap.error("--product-resources requires the same directory for --dist-a and --dist-b")
+    if args.software_latency and (args.product_resources or args.gate_scope != "one-viewer"
+                                  or args.phase_ms != 250 or args.size != "1920x1080"
+                                  or args.scenario != "motion"):
+        ap.error("--software-latency requires one-viewer, 1920x1080 motion, 250ms phase, no product-resources")
+    if (args.product_resources or args.software_latency) and Path(args.dist_a).resolve() != Path(args.dist_b).resolve():
+        ap.error("product modes require the same directory for --dist-a and --dist-b")
     args.port = args.port or None
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -1041,13 +1188,15 @@ def main():
     results = []
     partial = outdir / "partial-results.jsonl"
     plan = resource_plan(args.gate_scope, args.product_resources)
+    if args.software_latency:
+        plan = [(label, arm, viewers, 40) for label, arm, viewers, _ in plan]
     dists = {"A": Path(args.dist_a), "B": Path(args.dist_b)}
     for name, dist in dists.items():
         manifest = dist / "HYREMOTE-MANIFEST.txt"
         if not manifest.is_file():
             raise RuntimeError(f"dist-{name} has no HYREMOTE-MANIFEST.txt")
         if f"SOURCE_SHA={args.source_sha}" not in manifest.read_text(
-                encoding="utf-8", errors="replace"):
+                encoding="utf-8", errors="replace").splitlines():
             raise RuntimeError(f"dist-{name} is not bound to {args.source_sha}")
     # Diagnostic mode retains fresh installations at every arm transition.
     # Product resource comparisons change only the capture route, reusing the
@@ -1057,7 +1206,7 @@ def main():
     installed_dir = None
     try:
         for label, arm, viewers, seconds in plan:
-            if installed_dir is None or (not args.product_resources and current != arm):
+            if installed_dir is None or (not (args.product_resources or args.software_latency) and current != arm):
                 installed_dir = Path(f"{args.active_dir}-{install_token}-{label}")
                 log(f"installing dist-{arm} -> {installed_dir}")
                 materialize(dists[arm], installed_dir, Path(args.fixture_exe))
@@ -1082,7 +1231,8 @@ def main():
     summary = {"source_sha_b": args.source_sha,
                "source_sha_a": args.source_sha,
                "backend": args.backend,
-               "measurement_mode": "product-resources" if args.product_resources else "diagnostic",
+               "measurement_mode": ("software-latency" if args.software_latency else
+                                "product-resources" if args.product_resources else "diagnostic"),
                "physical_presentation_qualification_eligible": False,
                "driver_sha256": file_sha256(Path(__file__)),
                "scenario": args.scenario, "size": args.size,
@@ -1099,8 +1249,16 @@ def main():
             f"marks={r['marks_total']} "
             f"detect n={d.get('n')} p50={d.get('p50')} p95={d.get('p95')} "
             f"amb={d.get('ambiguous')}")
+    if args.software_latency:
+        for r in results:
+            e = r["software_latency"]
+            log(f"{r['label']}: {e['status']} n={e['measured_matches']} "
+                f"bounds={e['percentile_bounds_ms']} reasons={e['reasons']}")
+        if any(r["software_latency"]["status"] != "OBSERVED" for r in results):
+            return 2
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
+

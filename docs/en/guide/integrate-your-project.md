@@ -552,9 +552,7 @@ not exist), **only the feature that depends on that path** fails closed with an 
 another writable location. An unusable state directory therefore does not stop a readable descriptor from starting.
 
 Only the descriptor has a public explicit selector today. The state directory and the secret reference are selectable
-through `HYREMOTE_STATE_DIR` / `HYREMOTE_SECRET_FILE` only, and the Runtime has no persistence or credential consumer
-yet: they are resolved, validated and reported truthfully in the diagnostic report, but that is **not** a claim that
-persistence or credential management has shipped.
+through `HYREMOTE_STATE_DIR` / `HYREMOTE_SECRET_FILE` only. Runtime persists the watermark policy in the state directory; the secret reference is resolved, validated and reported, not used for credential management. Actual authentication reads the descriptor's `passwordFile`. See the [host guide](hyhost-service-usage.md).
 
 Report fields: `HOST_CONFIG_FILE` / `HOST_STATE_DIR` / `HOST_SECRET_FILE` with their own `_ORIGIN`
 (`explicit`, `environment`, `config-relative`, `platform-default`, `none`), and `HOST_PATHS_ERROR` on failure. See
@@ -595,9 +593,7 @@ No user name, IP, time or device template is supported or accepted; image logos 
 (`<state dir>/watermark.policy`, containing only text/position/opacity/size/colour - never credentials or descriptor
 contents) and restored on the next start when that process makes no explicit selection of its own. Precedence is
 **explicit this run > persisted policy > shared default**; an explicit disable removes the file, so a watermark cannot
-"come back" after a restart. A hand-edited or out-of-bounds file is **not** restored (the shared resolver rejects it)
-and never blocks the host application from starting - but the state directory is not a hand-written configuration
-entry point.
+"come back" after a restart. A hand-edited or out-of-bounds file fails validation and **refuses remote output** rather than streaming unmarked. The host application can still run. Stop, provide a complete valid policy or explicitly disable it, and restart. The state directory is not a hand-written configuration entry point.
 
 **Refusing to guess (#761).** Turning a stored watermark off is an explicit switch - `watermark-state=off` on the
 Generic route, `hyremote-watermark-state=off` on QPA - and only that switch removes the stored file. A launch that

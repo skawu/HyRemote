@@ -8,6 +8,7 @@
 #include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMetaObject>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimer>
@@ -136,6 +137,7 @@ public:
     quint16 port() const { return m_server.serverPort(); }
     bool sawPointer() const { return m_pointer; }
     bool sawKey() const { return m_key; }
+    void closePeer() { if (m_socket) m_socket->disconnectFromHost(); }
 
 private:
     void readClient()
@@ -445,6 +447,32 @@ void verifyServerNameIsNotControlGrant()
         control.exec();
         CHECK(inputDelivered);
         CHECK(server.sawPointer() && server.sawKey());
+        if (remoteName == QByteArray("view-only")) {
+            // The peer closes the live connection; do not let a local
+            // disconnect call mask stale local control intent.
+            QEventLoop peerClose;
+            QObject::connect(&client, &RfbClient::stateChanged, &peerClose,
+                             [&](RfbClient::State state) {
+                                 if (state == RfbClient::State::Disconnected || state == RfbClient::State::Failed)
+                                     peerClose.quit();
+                             });
+            server.closePeer();
+            QTimer::singleShot(2000, &peerClose, &QEventLoop::quit);
+            if (client.state() == RfbClient::State::Connected)
+                peerClose.exec();
+            CHECK(client.state() == RfbClient::State::Disconnected ||
+                  client.state() == RfbClient::State::Failed);
+            CHECK(!client.remoteControlEnabled());
+        } else if (remoteName == QByteArray("control-enabled")) {
+            // Isolate the disconnected slot while the real test connection
+            // still holds explicit control. A TCP FIN can first invoke
+            // onSocketError()/fail(), which would mask a missing reset here.
+            CHECK(client.state() == RfbClient::State::Connected);
+            CHECK(client.remoteControlEnabled());
+            CHECK(QMetaObject::invokeMethod(&client, "onDisconnected", Qt::DirectConnection));
+            CHECK(client.state() == RfbClient::State::Disconnected);
+            CHECK(!client.remoteControlEnabled());
+        }
         client.disconnectFromHost();
         CHECK(!client.remoteControlEnabled());
     }

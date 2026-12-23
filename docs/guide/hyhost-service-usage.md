@@ -1,0 +1,131 @@
+# 宿主远程服务：接入、认证、状态与水印
+
+> 语言 / Language：**中文** ｜ [English](../en/guide/hyhost-service-usage.md)
+
+本指南针对已有 Qt 应用的开发者和部署人员，使用 V0.3.6.0 已有公开 SDK 能力。四种接入方式共用一个 Runtime；宿主开启服务，独立 Viewer 发起连接，两者的连接状态不是同一个概念。本指南不承诺新接口或新的平台资格。
+
+## 1. 选择接入方式并核对 SDK
+
+| 应用 | 接入方式与可运行示例 |
+| --- | --- |
+| Widgets 或 Quick，可修改 C++ 源码 | [Widgets C++](../../examples/learning/01-widgets-cpp/)，[Quick C++](../../examples/learning/02-quick-cpp/) |
+| Quick，使用声明式 API | [QML](../../examples/learning/04-qml/) |
+| 无需修改业务源码，保持原 Qt 平台 | [Generic Plugin](../../examples/learning/03-generic/) |
+| 需要专用平台入口且满足精确 Qt private ABI | [QPA](../../examples/learning/05-qpa/) |
+
+按[兼容矩阵](../compatibility.md)选择已支持的 Qt、编译器、架构和入口，再按[安装](install.md)及[接入](integrate-your-project.md)完成构建、链接和部署。QPA 要求精确 Qt 版本及 Kit；不要把同一大版本等同于 private ABI 兼容。下面的认证示例需要安装时启用相应前端与传输安全（OpenSSL Crypto），如 Windows：
+
+```powershell
+.\build.cmd install --security
+```
+
+从实际安装根目录的 `HYREMOTE-MANIFEST.txt` 核对 Kit、所选入口及 `TRANSPORT_SECURITY_CAPABILITY`，再核对运行中的报告。构建启用安全能力**不等于**启动时已启用认证。下述以已部署程序、独立 VNC Viewer、同机回环 `127.0.0.1:5921`、只读观看开始。不要使用默认的全 IPv4 监听地址在不可信网络试验。
+
+## 2. 首次配置连接密码
+
+在版本库和应用分发目录之外，为每个宿主实例创建自己的受保护目录，如 Windows 的 `C:\Users\<用户>\HyRemoteHost\app1`；仅运行宿主的账户和经授权的维护人员可以读写，避免继承不必要的共享权限。POSIX 可使用 `umask 077`、目录权限 0700、文件权限 0600。
+
+在此目录写入非秘密的 `security.conf`：
+
+```ini
+version=1
+credentialId=maintenance
+passwordFile=password.txt
+```
+
+用受保护的本地编辑器另外创建 `password.txt`，以 UTF-8 无 BOM 保存自行选择的 **8 个 ASCII 字符**，一行，无其他字段。不要把密码放到命令行、环境变量、描述文件、版本库或日志。现有认证为传统 RFB/VNC 认证，相应文件读取要求是非空、最多 8 字节、单行（可有 LF 或 CRLF 行尾），非法输入会被拒绝，不会静默截断。文件内是原始密码；文件保护由部署方负责。文件路径相对于描述文件目录解析。
+
+此版本没有公开的密码读取、直接设置、在线改密或安全存储 API。`HYREMOTE_SECRET_FILE` 只是路径选择与诊断，不是密码提供者。认证并不加密画面或输入；`AuthenticatedEncrypted` 尚不可用且失败关闭，不能降级为未认证。默认未认证、未加密安全模式只适用于隔离可信环境，**禁止直接暴露至互联网**。[安全说明](../security.md)。
+
+## 3. 四种入口：选择其一运行
+
+**C++**：在已创建、有效的顶层 `QWidget` 或 `QQuickWindow` 的应用中，使用持久存在的对象（例如由窗口的拥有者持有）配置并启动；`configPath` 为上节实际描述文件的绝对路径。在停止态配置所有属性：
+
+```cpp
+#include <HyRemote/RemoteAccess.h>
+// 在现有窗口及 configPath 已初始化的作用域中：
+HyRemote::RemoteAccess remote(&window);
+const bool configured =
+    remote.setListenAddress(QHostAddress(QStringLiteral("127.0.0.1"))) &&
+    remote.setPort(5921) &&
+    remote.setSecurityProfile(HyRemote::RemoteSecurityProfile::Authenticated) &&
+    remote.setSecurityConfigFile(configPath) &&
+    remote.setRemoteInputEnabled(false);
+HyRemote::RemoteWatermark mark;
+mark.text = QStringLiteral("内部资料");
+if (!configured || !remote.setWatermark(mark) || !remote.start()) {
+    // 读取 remote.lastError()，不要忽略失败；
+    // 在用户触发重试前修正配置。
+}
+```
+
+确保对象在事件循环期间存活，退出时 `remote.stop()`。调用方查询 `remote.state()`、`remote.connectedClientCount()`，需要向应用 UI 更新时可用现有 Qt 定时器轮询，而非假设 C++ facade 提供事件信号。
+
+**QML**：在现有窗口内加入以下对象，`configPath` 是应用提供的实际路径。完成配置后再通过应用的启用操作设置 `access.enabled = true`；停止设置为 false。
+
+```qml
+import HyRemote
+
+RemoteAccess {
+    id: access
+    target: mainWindow
+    enabled: false
+    listenAddress: "127.0.0.1"
+    port: 5921
+    securityProfile: RemoteAccess.Authenticated
+    securityConfigFile: configPath
+    remoteInputEnabled: false
+    watermarkText: "内部资料"
+    onStateChanged: console.log("Remote state:", state)
+    onConnectedClientCountChanged: console.log("Clients:", connectedClientCount)
+    onErrorChanged: console.log("Remote error code:", errorCode)
+}
+```
+
+状态与连接数量可直接绑定到应用标签，错误可显示 `errorString`；不要把完整报告或文件内容输出到公开日志。
+
+**Generic / QPA**：在宿主启动进程的 PowerShell 环境中设置描述文件的实际绝对路径与实例专用状态目录（目录父级须存在、可写），使用下面两条命令之一。将 `MyApp.exe` 替换为实际已部署应用路径：
+
+```powershell
+$env:HYREMOTE_CONFIG_FILE = 'C:\ProtectedHost\app1\security.conf'
+$env:HYREMOTE_STATE_DIR = 'C:\ProtectedHost\app1\state'
+.\MyApp.exe -plugin "hyremote:address=127.0.0.1;port=5921;input=false;security=authenticated;watermark=INTERNAL"
+```
+
+QPA 使用同样环境，改用：
+
+```powershell
+.\MyApp.exe -platform "hyremote:hyremote-address=127.0.0.1:hyremote-port=5921:hyremote-input=false:hyremote-security=authenticated:hyremote-watermark=INTERNAL"
+```
+
+推荐使用环境变量传递描述文件路径，避免 Windows 盘符与 QPA 分隔符冲突。互斥运行四个入口，避免占用同一端口。Generic 保留原 Qt 平台，QPA 则需要专用部署载荷。零代码路线通过实际应用进程诊断获知启动状态，而不是调用不存在的管理 API。
+
+## 4. 连接状态、正确与错误认证
+
+1. 从宿主确认 `STATE=Running`、`LISTENER_EFFECTIVE`、`SECURITY_PROFILE` 和 `SECURITY_ENABLED`，并核对远程输入未启用。仅运行状态并不意味着客户端已连接。
+2. 使用独立支持传统 VNC 密码认证的 Viewer，输入回环地址和 5921 端口（不同 Viewer 地址格式可能不同），用正确密码连接并确认实际窗口首帧以及静态水印。公共的 HyRemoteTool 不应作为此认证步骤的证明。
+3. C++ 查询或 QML 绑定的 `connectedClientCount` 在连接后反映聚合数量，断开后回落到 0；这个数字不是账户、客户端 IP 或授权记录，也没有逐客户端枚举或断开 API。零代码入口记录实际日志并观察 Viewer 成功或失败。
+4. 断开后使用错误密码重连，预期不接纳连接、不显示画面；再用正确密码接回。禁止用未认证模式掩盖认证失败。
+
+`Unavailable` 表示运行中的命名网卡失去有效 IPv4 地址、监听暂不可用；网卡恢复后可自动重新建立。它不是 `Stopped`。修改配置前必须停止。初次启动失败可返回 Stopped 并保留错误；不可恢复的运行故障可为 Faulted，应停止再修复。
+
+## 5. 修改密码及远程输入授权
+
+1. 经授权维护人员执行停服务：C++ `stop()`、QML `enabled = false` 并检查 Stopped；在 Generic/QPA 正常退出宿主应用后再操作。所有连接应已断开。
+2. 在保护目录中用安全本地编辑器替换 `password.txt`，遵循首次配置格式。保留描述文件路径和防护权限。
+3. 按原入口重新启动且验证认证仍启用；旧密码应失败、新密码应成功，实际画面及状态应恢复。错误、缺失、不可读的文件或不支持的安全 profile 必须不建立弱安全监听，检查错误并修复后重试。
+4. 如经授权需要控制，停止后将 C++ `setRemoteInputEnabled(true)`、QML `remoteInputEnabled: true`、Generic `input=true` 或 QPA `hyremote-input=true` 配置为启用，再启动并在非生产应用验证。撤销同样先停止再关闭，确认连接已断开、下一次连接只能观看。不能把客户端请求控制等同于宿主授权。
+
+## 6. 水印配置、关闭及重启
+
+水印只影响远端画面，不改变本地 UI。默认关闭；显式文本打开，默认右下角/0.35/16pt/白色。可设置位置、透明度、字号、颜色；见[完整参数](integrate-your-project.md)。在第 3 节的 C++ `mark` 中修改 `position`、`opacity`、`fontPointSize`、`colorRgb`；在 QML 对象相应设置 `watermarkPosition`、`watermarkOpacity`、`watermarkFontPointSize`、`watermarkColor`。全部属性在停止态配置。Generic/QPA 以对应完整启动参数配置。仅改位置等而未提供文字的零代码启动参数不受支持。
+
+停止后明确关闭：C++ `clearWatermark()`；QML `watermarkText = ""`；Generic 将原水印参数替换为 `watermark-state=off`；QPA 替换为 `hyremote-watermark-state=off`。再启动以执行持久化清除，检查远端画面不再显示水印。
+
+显式策略在启动时持久化到 `<状态目录>/watermark.policy`，不是调用 setter 时。下次启动未显式指定时恢复；显式配置或关闭优先。采用独立的 `HYREMOTE_STATE_DIR`（未设置时可由描述文件目录派生），避免不同实例共享策略。若要验证重启恢复，下一次运行去掉显式水印配置，而非每次重新覆盖。文件损坏或策略无效会拒绝远端输出，本地应用仍可运行；停止并提供有效完整策略或明确关闭后再启动，不应删除或忽略错误以掩盖问题。未实现图片、动态变量和模板水印。
+
+## 7. 失败诊断与独立验收
+
+C++ 与 QML 调用 `diagnosticReport()`；Generic/QPA 从实际宿主进程日志读取启动报告，插件未加载不会有 Runtime 报告。核对安装身份、`STATE`、`CONNECTED_CLIENTS`、监听、安全、远程输入和 `WATERMARK_POLICY_ERROR` 等；按[排错指南](troubleshooting.md)处理。水印报告只提供文字长度，不包含文字；发送记录前仍应删除本机路径、端点等不必要的环境信息，绝不上传密码或描述文件内容。
+
+对实际交付的 Qt/Kit 与入口，至少保留首帧、连接成功/失败、停改启的旧新密码、状态恢复、开启/关闭/重启水印和非法配置无弱安全监听的独立用户操作结果。记录源版本、安装身份、入口和实际环境。以上是验收步骤，不是已经完成所有四条路线实机验证的声明。

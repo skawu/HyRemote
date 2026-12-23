@@ -16,6 +16,7 @@ This area provides product integration, deployment, security, compatibility, and
 | Need the specialized `-platform hyremote` zero-code route | [`getting-started/qpa-proxy.md`](getting-started/qpa-proxy.md) | peer route |
 | Install, build, and acquire the SDK | [`guide/install.md`](guide/install.md) · [中文](../guide/install.md) | Product guide |
 | Package and deploy | [`guide/deployment.md`](guide/deployment.md) · [中文](../guide/deployment.md) | Product guide |
+| Host authentication, state, watermark and operational verification | [Host remote service guide](guide/hyhost-service-usage.md) · [中文](../guide/hyhost-service-usage.md) | Product guide |
 | Connect a viewer, enable control, and reconnect | [`guide/viewer-connection.md`](guide/viewer-connection.md) | Product guide |
 | Security model and deployment boundary | [`security.md`](security.md) · [中文](../security.md) | Product guide |
 | Troubleshoot | [`guide/troubleshooting.md`](guide/troubleshooting.md) | Product guide |
