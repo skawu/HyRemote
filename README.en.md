@@ -50,6 +50,8 @@ The four routes are **peers**: none is primary, and every one follows the same
 
 All four frontends converge on the same Runtime/Core implementation. There is no second Session, capture, transport, or input stack hidden behind a different integration mode.
 
+For real connection passwords, client status, watermarks, stop–change–start and recovery, use the [Host remote service guide](docs/en/guide/hyhost-service-usage.md) and deploy for your selected Qt kit and route.
+
 ## Quick start — C++ API
 
 ```cmake

@@ -25,6 +25,7 @@ HyRemote 是面向现有 Qt 应用的远程访问框架。产品提供**一个�
 | 需要 `-platform hyremote` 的专用零代码入口 | [`getting-started/qpa-proxy.md`](getting-started/qpa-proxy.md) |
 | 安装、构建和 SDK 接入 | [`guide/install.md`](guide/install.md) ｜ [English](en/guide/install.md) |
 | 打包与部署 | [`guide/deployment.md`](guide/deployment.md) ｜ [English](en/guide/deployment.md) |
+| 宿主认证、状态、水印及操作验证 | [宿主远程服务使用指南](guide/hyhost-service-usage.md) ｜ [English](en/guide/hyhost-service-usage.md) |
 | 连接查看器、远程控制、重连 | [`guide/viewer-connection.md`](guide/viewer-connection.md) |
 | 安全模型与部署边界 | [`security.md`](security.md) ｜ [English](en/security.md) |
 | 排错 | [`guide/troubleshooting.md`](guide/troubleshooting.md) |
