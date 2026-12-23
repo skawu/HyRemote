@@ -4,17 +4,17 @@ This file is the repository-visible starting point for ChatGPT, CodeBuddy and lo
 
 ## 角色与任务接续
 
-Cloud Owner 负责产品设计、版本/WBS、可实施合同、独立审查及集成；在已有授权且工具具备能力时直接实施其负责的仓库变更。Local Owner 负责工程实施、必要测试、PR 与真实本地证据。Work 模式按实际任务承担相应 Owner 职责，不形成第三个等待中的负责人。Human 仅处理重大决策及不可替代的操作。无人值守 Worker 仅适用于已批准的固定机器任务，不是普通研发 Agent。
+组织内部日常研发唯一任务入口为获授权的禅道 HyRemote 产品 #6 / 项目 #11。本节及下文禅道领取、开工、状态规则适用于组织管理的研发人员/Agent；公开仓外部贡献者按 `CONTRIBUTING.md` 使用公开技术 Issue/PR，无需访问内部项目系统，但仍遵守设计、审查、Git Flow、安全及发行门禁。Cloud Owner（禅道 hyremote-rd）负责产品设计、技术架构、任务编排、功能开发、独立审查和集成，优先在云端持续执行。Local Owner 仅承接实际需要本地 Windows/设备或其他明确独立工程能力的工作，使用其独立获授权账号；未具备项目访问不能假定已领取。Work 模式依实际职责，不另立第三个等待的负责人。Human 保留正式需求评审、重大产品/安全决策及发布许可；不承担日常派单或测试代理。无人值守 Worker 仅限原批准的固定机器任务，不是普通研发 Agent。
 
-新会话或新任务读取本文件、[#768 当前调度及 Human 约定](https://github.com/skawu/HyRemote/issues/768)、[#594 版本权威](https://github.com/skawu/HyRemote/issues/594)及所属任务的最新实际结果。先恢复自己尚未完成且仍有效的最高优先级工作，再领取独立 READY 任务；其他 Owner 的有效在办切片不重复实施。会话结束不等于任务完成或持续运行。若原领取者不再执行，依据实际结果、分支和明确交接重新分配，不能仅凭历史 CLAIMED 永久占有，也不能在未确认交接时并行写同一分支。新领取或交接在原工作单简短记录 Owner、任务、版本、基线；同一任务接续不重复 ACK。普通交互式回执与机器 Worker ACK 分开。
+新会话、Human“继续工作”或新任务先读本文件与当前禅道迭代、本人有效在办任务、评审通过的研发需求和验收条件，再读技术设计、精确 SHA、PR/CI/构件证据。#768 历史调度与 GitHub Issue/PR 评论不再用于领取日常新任务；原 #594、#605 等决策及正式工程合同仍有效，不自动激活需求、拓宽支持范围或授权发布。就绪的独立已授权工作可持续推进，避免重复其他 Owner 在办切片及并行写同一分支。
 
-在当前会话的可用执行范围内持续实施、验证和集成；局部阻塞后推进独立任务。只在真正需要 Human 决策/权限/物理动作时请求其参与。会话能力耗尽或外部依赖未就绪时保留未完成状态、实际成果和下一具体动作，不伪称完成、自动唤醒或后台执行。不因状态汇报停止仍可进行的工作。CI 仅在有意义的集成节点检查。
+双方应先在禅道领取合格任务、执行“开始”并回读进行中，再实施；续办不重复开始或 ACK。执行中记录真实消耗、剩余工时、进展及可访问的技术证据；阻塞时暂停并注明原因/恢复条件，继续其他独立任务；验收满足后完成、责任确认后关闭，不凭 GitHub commit/CI 推断完成。禅道不可用或需求未评审时不得从历史 GitHub 队列绕开接单或虚构状态。GitHub 仅承载代码、技术 Issue/design、分支、PR、CI 和精确证据，保留原 `Issue: #N` 机器门禁及原产品、架构、安全、发布规则；不另建管理台账。
 
-现行协作细则见 [Owner 协作协议](docs/internal/cloud-local-human-operating-contract.md)。产品目标与版本以当前路线图、#594、`.github/release/release-trains.json` 和实际证据为准，历史任务快照仅查 Git 历史，不参与调度。
+现行协作细则见 [Owner 协作协议](docs/internal/cloud-local-human-operating-contract.md)。产品与项目管理以禅道为权威，已审产品设计、公开技术路线、#594/#605 及 `.github/release/release-trains.json` 仍是版本范围、支持资格和机读发行门禁的工程依据。现有历史任务快照只用于追溯；只在实际需要 Human 决策/权限/物理动作时请求参与。会话结束不等于任务完成，也不承诺后台持续运行；CI 只在必要集成节点检查。
 
 ## Design and verification contract (mandatory)
 
-Before assigning a nontrivial implementation slice, the Cloud Owner must define its approved behavior, implementation boundary, and executable verification plan together, in the existing owning Issue/design. The plan identifies acceptance criteria, existing registered test identities or tracked drivers, canonical invocation/profile and environment, when to run each (iteration, integration, candidate), expected oracle, reusable evidence and unqualified cells. Specify new tests or scripts only for a demonstrated coverage gap, with their intended tracked path and oracle before implementation. Do not create another test framework or document for each task. Local Owner confirms actual environment and executes the plan; it does not independently expand product design, compose alternative build/test pipelines, copy probes or add acceptance criteria during implementation. Ordinary diagnostic commands may inspect a real failure without becoming a new acceptance path. If a newly discovered risk invalidates the plan, record the reason, affected contract and minimal proposed adjustment in the owning Issue for Cloud Owner disposition before expanding the test/implementation scope; continue independent approved work. Do not require Human approval for routine work or waive mandatory security/ABI/CI/release gates. Cloud Owner reviews the plan and resulting diff/evidence, including unnecessary implementation and repeat runs. A missing plan is a Cloud Owner responsibility, not permission to improvise.
+Before assigning a nontrivial implementation slice, the Cloud Owner must define its approved behavior, implementation boundary, and executable verification plan together, in the existing owning technical Issue/design, with acceptance criteria linked to the reviewed ZenTao requirement/task for organization-managed work. The plan identifies acceptance criteria, existing registered test identities or tracked drivers, canonical invocation/profile and environment, when to run each (iteration, integration, candidate), expected oracle, reusable evidence and unqualified cells. Specify new tests or scripts only for a demonstrated coverage gap, with their intended tracked path and oracle before implementation. Do not create another test framework or document for each task. Local Owner confirms actual environment and executes the plan; it does not independently expand product design, compose alternative build/test pipelines, copy probes or add acceptance criteria during implementation. Ordinary diagnostic commands may inspect a real failure without becoming a new acceptance path. If a newly discovered risk invalidates the plan, record the reason, affected contract and minimal proposed adjustment in the owning technical Issue and affected ZenTao task for Cloud Owner disposition before expanding the test/implementation scope; continue independent approved work. Do not require Human approval for routine work or waive mandatory security/ABI/CI/release gates. Cloud Owner reviews the plan and resulting diff/evidence, including unnecessary implementation and repeat runs. A missing plan is a Cloud Owner responsibility, not permission to improvise.
 
 ## Implementation economy (mandatory for agents)
 
@@ -24,8 +24,8 @@ For implementation and code review, apply `.codebuddy/rules/lean-engineering.md`
 
 When sources disagree, use this order:
 
-1. current `develop`, target Issue/latest authoritative comments, exact code and accepted exact-SHA evidence;
-2. product authority: **[single current product outcome roadmap](docs/internal/product-version-delivery-roadmap-2026-10-23.md)** / #594 (including latest Owner Qt scope #605), #1, #24 version semantics, #343 pre-GA applicable baseline, active release-scope Issue and #95 release mechanics; exact activated machine scope is `.github/release/release-trains.json`;
+1. for organization-managed work, project management and work selection: the approved ZenTao requirement, version plan, current iteration, assigned task and actual status; current `develop`, technical Issue/design, exact code and accepted exact-SHA evidence establish engineering facts (not another task queue);
+2. approved product/technical design and release authority: **[public product outcome roadmap](docs/internal/product-version-delivery-roadmap-2026-10-23.md)** / #594 (including latest Owner Qt scope #605), #1, #24 version semantics, #343 pre-GA applicable baseline, active release-scope Issue and #95 release mechanics; exact activated machine scope is `.github/release/release-trains.json`;
 3. architecture authority: one Core + one Shared Runtime + `src/integrations/{cpp,qml,generic,qpa}`;
 4. execution authority: this file, `CONTRIBUTING.md`, canonical build/test/release/Git-flow documents;
 5. historical chats, branches, superseded PR prose and proposal-era documents are context only and never override current repository truth.
@@ -35,11 +35,11 @@ Do not infer project status from chat memory alone.
 ## Before starting work
 
 - Read current `develop` unless the target Issue explicitly owns another accepted base.
-- Read the target Issue and its latest authoritative comments.
-- Search open Issues/PRs for overlapping ownership before creating parallel work.
+- For organization-managed work verify the assigned ZenTao task, approved requirement and acceptance criteria; start it and verify the status, then read the target technical Issue/design and latest accepted technical decisions.
+- Check ZenTao task ownership where applicable and open technical Issues/PRs for overlap before creating parallel work.
 - Verify the task has not been superseded or reclassified.
 - If Issue prose conflicts with current machine/code/product facts, resolve the governance truth before implementation.
-- Keep one focused Issue/PR/root-cause owner; do not duplicate another Agent's active fix.
+- Keep one focused ZenTao task where applicable and technical Issue/PR/root-cause owner; do not duplicate another Agent's active fix.
 
 ## Mandatory pre-GA baseline
 
@@ -58,7 +58,7 @@ A planned or registered V0.3.x version does not weaken any accepted product qual
 
 ## Evidence-driven optional SDK capabilities
 
-Only extensions that directly belong to the open-source SDK/Runtime contract may be considered. Do not enumerate or describe product scope outside this repository here. Any SDK/Runtime extension requires a concrete user outcome, owning Issue, reviewed design, Product Owner decision, and verifiable evidence; speculative items do not receive roadmap slots.
+Only extensions that directly belong to the open-source SDK/Runtime contract may be considered. Do not enumerate or describe product scope outside this repository here. Any SDK/Runtime extension requires a concrete user outcome, approved ZenTao requirement for organization-managed work, owning technical Issue, reviewed design, Product Owner decision, and verifiable evidence; speculative items do not receive roadmap slots.
 
 ## Architecture invariants
 

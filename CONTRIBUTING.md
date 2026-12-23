@@ -6,7 +6,7 @@ HyRemote 欢迎符合项目边界的贡献。所有变更必须保持跨平台�
 
 ## 协作速查
 
-- 先使用 Issue 描述用户问题、范围边界和可观察验收标准；一个 PR 只关联一个同仓库主责 Issue。
+- 内部日常研发先从已评审的禅道 HyRemote 产品 #6 / 项目 #11 领取任务并更新真实状态；GitHub Issue 用于报告公开工程问题、记录技术边界和可观察验收标准，一个 PR 仍只关联一个同仓库主责 Issue。外部贡献者正常使用公开 GitHub Issue，不要求访问内部项目系统。
 - 普通开发分支使用 `feature/<lowercase-kebab-case>`，缺陷修复使用 `hotfix/<lowercase-kebab-case>`；发行和回合分支使用 `release/vX.Y.Z.W`、`backmerge/vX.Y.Z.W`。分支名保持 ASCII，遵守 Git Flow；不要使用中文分支名或自行发明分支族。
 - PR 正文必须包含且只包含一行 `Issue: #N` 作为主责关联；Issue/PR 标题、说明、验收与回报优先中文。
 - 提交主题使用 `<type>: <中文摘要>`，正文优先中文；保留 `feat`、`fix`、`perf`、`refactor`、`test`、`docs`、`build`、`ci`、`chore` 等机器可识别类型前缀。
@@ -17,7 +17,7 @@ HyRemote 欢迎符合项目边界的贡献。所有变更必须保持跨平台�
 
 ## Before coding
 
-For non-trivial changes, start with a GitHub Issue describing:
+For non-trivial changes, use the owning GitHub technical Issue/design describing (organization-managed development additionally starts an eligible assigned ZenTao task before implementation):
 
 - the problem or capability;
 - affected application types (Widgets, Quick, mixed UI);
@@ -30,7 +30,7 @@ For non-trivial changes, start with a GitHub Issue describing:
 
 Architecture-affecting changes should be discussed and recorded before implementation.
 
-Before editing, read the current `develop`, the target Issue and its latest authoritative comments, and search open Issues/PRs for overlapping ownership. Current repository/machine facts beat old chat, branch and proposal prose.
+Before editing, check the internal assigned task where applicable, read the current `develop`, the target technical Issue and its latest accepted decisions, and search open Issues/PRs for overlapping ownership. Do not use a rolling Issue comment queue to schedule managed development. Current repository/machine facts beat old chat, branch and proposal prose.
 
 ## Repository and branch ownership
 
@@ -51,7 +51,7 @@ Branches are temporary work cursors. Follow [`docs/internal/branch-lifecycle.md`
 
 ## Product milestones and technical WBS
 
-HyRemote 产品版本由用户可见结果和明确支持范围决定，不由内部实现阶段决定。版本语义见 [`docs/versioning.md`](docs/versioning.md)，当前计划与激活状态以唯一[产品路线图](docs/internal/product-version-delivery-roadmap-2026-10-23.md)和 `.github/release/release-trains.json` 为准。
+HyRemote 产品版本由用户可见结果和明确支持范围决定，不由内部实现阶段决定。版本语义见 [`docs/versioning.md`](docs/versioning.md)，项目计划由禅道维护，版本的技术范围和发行激活状态以[公共产品技术路线图](docs/internal/product-version-delivery-roadmap-2026-10-23.md)和 `.github/release/release-trains.json` 为准。
 
 当前最新正式发行是 **V0.3.6.0**（2026-12-23，源码发行，范围见[发行说明](docs/releases/v0.3.6.0.md)）；后续 V0.3.7.0 仍须完成精确候选验收及发行门禁。`develop` 上存在实现不代表已经发布；不得把 PLANNED 版次写成当前正式版本。
 
