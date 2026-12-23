@@ -1,7 +1,7 @@
 # HyRemote Cloud Owner ↔ Local Owner ↔ Human operational contract
 
 Status: **normative for agent handoff and human-intervention boundaries**.
-Authority: #768 delivery integration, #95 release governance, `AGENTS.md`, the reviewed
+Authority: ZenTao HyRemote product #6 / project #11 for routine development management; #768 historical delivery integration and #95 release governance, `AGENTS.md`, the reviewed
 [Local Owner worker](../../tools/local-owner/README.md), machine release trains and each task's
 exact target SHA. This document is **not** a new product release or permission grant.
 It supersedes conversational "please ask for the next task" practices and old version-specific
@@ -10,17 +10,15 @@ product authority, branch protection, source evidence or official security const
 
 ## 1. Operating rule — Agent primary, Human on exception only
 
-**Human is not the task dispatcher, issue reader, PR reviewer, build runner, status
-poller, evidence archivist, or message courier between two Agents.**
+**Human retains formal requirement review, material product/security decisions and release approval; Human is not the routine task dispatcher, build runner, status poller, evidence archivist or message courier between Agents.**
 
-- **Cloud Owner is accountable** for product outcome, issue/task backlog, task authorization,
-  cloud code changes, independent review, scope/risk decisions, release eligibility and
-  communicating the *verified* overall state. For unattended work it must create machine-readable task orders and verify ACK/result/evidence. For Human-started interactive continuation it maintains the fixed dispatch entry and verifies actual receipt. Publishing a comment alone is not confirmed delivery.
-- **Local Owner is accountable** for the configured Windows machine and its qualified
+- **Cloud Owner is accountable** for product outcome, ZenTao requirements, version/iteration/task planning and actual status,
+  cloud-primary code changes, independent review, scope/risk disposition, release eligibility and
+  communicating the *verified* overall state. For unattended work it must create machine-readable task orders and verify ACK/result/evidence. For Human-started interactive continuation it verifies the assigned, eligible ZenTao task and actual Start/status. Publishing a comment alone is not confirmed delivery.
+- **Local Owner is accountable** only for explicitly assigned, necessary local collaboration on the configured Windows machine and qualified
   Kit, local agent/worker provisioning within authorized privileges, exact-SHA builds,
   local G6, installed examples, physical Viewer coordination, data minimization and
-  truthful machine-specific test evidence. It pulls its next approved order; Human does
-  **not** need to tell it what task to do next after worker provisioning.
+  truthful machine-specific test evidence. It uses its own authorized project identity to start an eligible assigned task in ZenTao. Lack of access is a real blocker, not an assumed receipt. Machine orders remain a separate fixed execution path.
 - **Human is an exception handler**, providing only an explicit product/security/permission
   decision that cannot be made by the Agents, or physical device/Viewer interaction that
   cannot be automated. Human may give one-time consent to install/authorize the worker,
@@ -36,8 +34,8 @@ or scheduled follow-up merely because a GitHub Issue was updated.
 
 | Activity | Cloud Owner | Local Owner | Human |
 | --- | --- | --- | --- |
-| Plan versions, qualify feature scope, approve security/support promises | **A/R** within established mandate; escalate exceptional decisions | C | C only when product mandate changes |
-| Search Issues/PRs, design, independent review and integration | **A/R** | C | — |
+| Plan versions, qualify feature scope, approve security/support promises | **A/R** within established mandate; escalate exceptional decisions | C | A for formal requirements, scope changes and review gates |
+| Check ZenTao assignment, search technical Issues/PRs, design, independent review and integration | **A/R** | C | — |
 | Implement authorized engineering changes | A; R for its own authorized slices within actual capability | **R** for assigned local slices | — |
 | Create, review, register typed work order and choose exact SHA / Kit / gates | **A/R** | C for real machine capability | — |
 | Automatically discover and ACK an approved order | A for delivery contract | **R**, only if a worker is running | — |
@@ -45,7 +43,7 @@ or scheduled follow-up merely because a GitHub Issue was updated.
 | Windows local G6, installed Generic/QPA test, device logs | A for evidence acceptance | **R** | — |
 | Real physical Viewer/image judgment where machine automation cannot establish fact | A for user outcome | **R** for setup/capture/evidence | R *only* for unavoidable visual/physical action |
 | Classify FAIL vs BLOCKED, fix source, decide new candidate and retest scope | **A/R** | R for local reproduction and bounded rerun | — |
-| Protected release→main, annotated tag, Release and backmerge | **A/R** | I | R only for administrator permission unavailable to agent |
+| Protected release→main, annotated tag, Release and backmerge | **A/R** | I | A for formal release permission; R only for administrator action unavailable to agent |
 | Recovery of stopped worker, missing Kit, stale ledger, failed GitHub login | A for task/risk and escalation | **R** for diagnosis and permitted local repair | R only if OS/credential boundary demonstrably requires user |
 | Ongoing communication/status and next task | **A/R**, when actually running or scheduled | **R** through real ACK/status | Not a status dispatcher |
 
@@ -67,15 +65,13 @@ independent ready work and claim the next eligible task after each actual
 completion, without Human relaying routine instructions.
 
 On each real task result, review avoidable handoff, test, rework and idle cost
-using the existing Issue/PR evidence (time only if actually measured).
+using ZenTao actual task status and existing technical Issue/PR evidence (time only if actually measured).
 Apply the smallest useful correction to the existing method, driver or task
 boundary, and verify its effect on the next real applicable task. No extra
 report, recurring timer, new worker capability or governance workstream is
 required. A recorded task or revised rule is not proof of delivery or
 improvement; actual receipt, implementation and accepted evidence are.
-After recording a claim, re-read all applicable claims since the selected
-baseline before writing code, not just the newest comment. The first valid
-claim for the same work wins. Comments provide no atomic mutual exclusion;
+After starting the assigned task, re-read ZenTao task status and the actual branch/PR ownership before writing code. Do not use historical Issue claims as task ownership. A task record is not atomic Git mutual exclusion;
 stop overlapping writes on discovery, reconcile actual results without
 repeating tests, and use the expected branch head for integration updates.
 
@@ -83,7 +79,7 @@ repeating tests, and use the expected branch head for integration updates.
 
 ### Human-started interactive Agent
 
-A Human message “继续工作” starts the addressed interactive Cloud or Local Agent, not the unattended worker. Resume one's own valid unfinished task first; only claim another task after completion or a real dependency. Reconcile stale claims by actual handoff and branch state, not elapsed time alone. As required by root `AGENTS.md`, the Agent reads the current #768 dispatch and #594 version authority, checks task ownership and actual results, posts a task/version/base-SHA receipt in the owning Issue, then implements the authorized scope and reports there. Cloud owns dispatch and verifies actual receipt/results. Human does not relay task text. Do not execute arbitrary shell from Issue comments; all existing privileges, product gates and release restrictions remain. If GitHub is unavailable, report the blocker. This path does not grant a machine worker ACK or unattended execution.
+A Human message “继续工作” starts the addressed interactive Agent, not the unattended worker. Both Agents use the authorized ZenTao HyRemote product #6 / project #11 as the sole routine development management entry. Resume one's own valid unfinished task first; otherwise select an eligible assigned task under a reviewed requirement and iteration. Execute Start and verify the task is in progress before implementation; record actual effort, remaining estimate, progress and exact technical evidence. Pause a blocked task with its recovery condition; complete after acceptance criteria are met and close only after responsible confirmation. Do not fabricate time or statuses. #768 is historical coordination and #594 retains technical decision history; neither is a parallel scheduling queue. Check the actual technical Issue/PR and branch/SHA, preserve `Issue: #N` and every existing product/security/release gate. If ZenTao/access is unavailable, report that blocker without claiming from historical GitHub comments. An interactive task does not grant a machine worker ACK or unattended execution.
 
 ### Unattended machine worker (unchanged)
 
@@ -163,7 +159,7 @@ NEXT_AUTOMATIC_OWNER=Cloud | Local
 
 After that single action, responsibility returns to the requesting Owner; actual execution resumes only when the Agent is invoked or a verified running service receives the result. Human is not responsible for following up to see if the
 Agent continued. If no notification channel is configured, the status remains
-in the owning Issue; never pretend the Human received a push notification.
+in the ZenTao task (with technical evidence in its owning Issue/PR); never pretend Human received a push notification.
 
 ## 5. Escalations, outages and safeguards
 
@@ -190,4 +186,4 @@ is currently implied; those must be connected and validated explicitly.
 
 ## 6. Current applicability
 
-The opt-in worker is restricted to reviewed allowlisted machine orders. Its historical RC2 example is retained in Git history; ordinary interactive development does not require worker provisioning or machine ACK. Follow the current owning Issue and actual execution evidence.
+The opt-in worker is restricted to reviewed allowlisted machine orders. Its historical RC2 example is retained in Git history; ordinary interactive development does not require worker provisioning or machine ACK. For ordinary interactive work follow the eligible assigned ZenTao task and actual technical evidence. For approved machine orders keep the existing Issue #95 ACK and allowlist; link actual proof into the corresponding ZenTao task without creating a second queue.
