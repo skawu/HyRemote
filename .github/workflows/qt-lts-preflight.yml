@@ -227,8 +227,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
           QT_ROOT="${RUNNER_TEMP//\\//}/Qt612"
           QT_PREFIX="$QT_ROOT/6.12.1/msvc2022_64"
-          python -m pip install --disable-pip-version-check aqtinstall ninja
-          aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 --outputdir "$QT_ROOT"
+          # Qt 6.11+ Windows desktop metadata is architecture-split. Use upstream aqt
+          # merged fix #1000, pinned to its reviewed commit (no mirror/checksum bypass).
+          python -m pip install --disable-pip-version-check \
+            'git+https://github.com/miurahr/aqtinstall.git@8c3695d4a4e1ceabf6a74dc6c79681656dc6b74b' ninja
+          python -m aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 --outputdir "$QT_ROOT"
           python .github/scripts/validate-qt-sdk.py --prefix "$QT_PREFIX" --qt-version 6.12.1 --platform windows \
             --need-qpa true --cmake-components Qt6CoreConfig.cmake Qt6GuiConfig.cmake Qt6NetworkConfig.cmake Qt6WidgetsConfig.cmake Qt6GuiPrivateConfig.cmake \
             --private-headers qguiapplication_p.h
