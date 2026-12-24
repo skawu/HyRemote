@@ -113,6 +113,10 @@ public:
     RuntimeNotificationSink &operator=(const RuntimeNotificationSink &) = delete;
 
     RuntimeNotificationToken subscribe(RuntimeNotificationHandlers handlers);
+    // Sample and enqueue the initial status at the same publication boundary as registration.
+    // The private receiver MUST only enqueue (never invoke user code or re-enter this sink).
+    RuntimeNotificationToken subscribeStatus(RuntimeNotificationHandlers handlers,
+                                             const std::function<RuntimeStatusSnapshot()> &sample);
     void unsubscribe(RuntimeNotificationToken token) noexcept;
 
     std::size_t subscriberCount() const noexcept;

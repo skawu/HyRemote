@@ -155,9 +155,10 @@ struct StatusObserverOwner
 struct RemoteAccessStatusSubscription::Impl
     : std::enable_shared_from_this<RemoteAccessStatusSubscription::Impl>
 {
-    Impl(const std::shared_ptr<StatusObserverOwner> &owner,
-         std::function<void(const RemoteAccessStatus &)> callback)
-        : m_owner(owner), m_callback(std::move(callback)),
+    using Callback = std::function<void(const RemoteAccessStatus &)>;
+
+    Impl(const std::shared_ptr<StatusObserverOwner> &owner, Callback callback)
+        : m_owner(owner), m_callback(std::make_shared<Callback>(std::move(callback))),
           m_receiver(new QObject, [](QObject *receiver) { receiver->deleteLater(); })
     {
     }
@@ -229,10 +230,11 @@ struct RemoteAccessStatusSubscription::Impl
                 continue;
             m_lastDelivered = status;
             try {
-                // A self-revoking observer may clear the stored callback while this call runs.
+                // Retain the same callable during delivery, including its mutable capture state.
+                // Self-revocation may clear the stored owner; the in-flight invocation alone keeps it alive.
                 const auto callback = m_callback;
                 if (callback)
-                    callback(mapStatus(status));
+                    (*callback)(mapStatus(status));
             } catch (...) {
                 // Application exceptions must not enter the Runtime or Qt event dispatcher.
             }
@@ -249,7 +251,7 @@ private:
     std::weak_ptr<StatusObserverOwner> m_owner;
     std::atomic<bool> m_active{true};
     std::recursive_mutex m_deliveryMutex;
-    std::function<void(const RemoteAccessStatus &)> m_callback;
+    std::shared_ptr<Callback> m_callback;
     std::optional<Runtime::RuntimeStatusSnapshot> m_lastDelivered;
     // A captured shared state keeps the receiver alive across a concurrent producer enqueue;
     // the final release uses deleteLater so QObject deletion occurs on its own thread.
@@ -494,18 +496,9 @@ RemoteAccessStatusSubscription RemoteAccess::subscribeStatusChanged(
         if (const auto state = weak.lock())
             state->enqueue(notification.snapshot, notification.revision);
     };
-    observer->token = m_impl->access.subscribeNotifications(std::move(handlers));
+    observer->token = m_impl->access.subscribeStatusNotifications(std::move(handlers));
     if (!observer->token.isValid())
         return {};
-
-    // Register first so an adapter change cannot be missed between initial read and registration.
-    // If a newer publication already won the race, revision 0 is discarded by enqueue().
-    try {
-        observer->enqueue(m_impl->access.statusSnapshot(), 0);
-    } catch (...) {
-        observer->revoke();
-        throw;
-    }
     return RemoteAccessStatusSubscription(std::move(observer));
 }
 

@@ -96,6 +96,7 @@ public:
     // is not an application SDK promise: the header is never installed and no Core or public facade
     // type appears here.
     RuntimeNotificationToken subscribeNotifications(RuntimeNotificationHandlers handlers);
+    RuntimeNotificationToken subscribeStatusNotifications(RuntimeNotificationHandlers handlers);
     void unsubscribeNotifications(RuntimeNotificationToken token) noexcept;
 
 private:

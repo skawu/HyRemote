@@ -14,6 +14,8 @@ struct RuntimeNotificationSink::Impl
     {
         std::uint64_t identity = 0;
         RuntimeNotificationHandlers handlers;
+        std::uint64_t initialStatusRevision = 0;
+        std::optional<RuntimeStatusSnapshot> lastStatus;
     };
 
     mutable std::mutex mutex;
@@ -28,9 +30,8 @@ struct RuntimeNotificationSink::Impl
     std::optional<Error> lastError;
     bool errorPublished = false;
 
-    std::optional<RuntimeStatusSnapshot> lastStatus;
     std::uint64_t lastStatusRevision = 0;
-    std::atomic<std::uint64_t> statusRevision{0};
+    std::uint64_t statusRevision = 0;
     std::atomic<bool> hasStatusObservers{false};
     std::atomic<std::size_t> containedExceptions{0};
 };
@@ -90,6 +91,30 @@ RuntimeNotificationToken RuntimeNotificationSink::subscribe(RuntimeNotificationH
     return RuntimeNotificationToken(identity);
 }
 
+RuntimeNotificationToken RuntimeNotificationSink::subscribeStatus(
+    RuntimeNotificationHandlers handlers, const std::function<RuntimeStatusSnapshot()> &sample)
+{
+    const std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (m_impl->subscribers.size() >= maxSubscribers || !handlers.statusChanged || !sample)
+        return {};
+
+    // Enable producers before sampling; any publication which started before this boundary
+    // belongs to an older revision, and any newer publication waits for registration.
+    const bool hadObservers = m_impl->hasStatusObservers.exchange(true, std::memory_order_acq_rel);
+    const std::uint64_t revision = ++m_impl->statusRevision;
+    const std::uint64_t identity = m_impl->nextIdentity++;
+    try {
+        const auto initial = sample();
+        // This private receiver only queues a value. Application code remains outside all sink locks.
+        handlers.statusChanged(RuntimeStatusNotification{initial, revision});
+        m_impl->subscribers.push_back(Impl::Subscriber{identity, std::move(handlers), revision, initial});
+    } catch (...) {
+        m_impl->hasStatusObservers.store(hadObservers, std::memory_order_release);
+        throw;
+    }
+    return RuntimeNotificationToken(identity);
+}
+
 void RuntimeNotificationSink::unsubscribe(RuntimeNotificationToken token) noexcept
 {
     if (!token.isValid()) {
@@ -107,8 +132,6 @@ void RuntimeNotificationSink::unsubscribe(RuntimeNotificationToken token) noexce
         const bool observesStatus = std::any_of(m_impl->subscribers.begin(), m_impl->subscribers.end(),
             [](const auto &subscriber) { return bool(subscriber.handlers.statusChanged); });
         m_impl->hasStatusObservers.store(observesStatus, std::memory_order_release);
-        if (!observesStatus)
-            m_impl->lastStatus.reset();
     } catch (...) {
         // Unsubscribing is a best-effort cleanup on a path that must not throw.
     }
@@ -129,7 +152,12 @@ std::uint64_t RuntimeNotificationSink::reserveStatusRevision() noexcept
 {
     if (!m_impl->hasStatusObservers.load(std::memory_order_acquire))
         return 0;
-    return m_impl->statusRevision.fetch_add(1, std::memory_order_relaxed) + 1;
+    // Reservation cannot race through the initial sample: a producer either reserved before
+    // registration (and is filtered for that observer), or samples after the seed boundary.
+    const std::lock_guard<std::mutex> lock(m_impl->mutex);
+    if (!m_impl->hasStatusObservers.load(std::memory_order_relaxed))
+        return 0;
+    return ++m_impl->statusRevision;
 }
 
 void RuntimeNotificationSink::publishStatus(const RuntimeStatusNotification &notification)
@@ -141,13 +169,14 @@ void RuntimeNotificationSink::publishStatus(const RuntimeStatusNotification &not
             return;
         m_impl->lastStatusRevision = notification.revision;
         const auto &snapshot = notification.snapshot;
-        if (m_impl->lastStatus && *m_impl->lastStatus == snapshot)
-            return;
-        m_impl->lastStatus = snapshot;
         targets.reserve(m_impl->subscribers.size());
-        for (const auto &subscriber : m_impl->subscribers) {
-            if (subscriber.handlers.statusChanged)
-                targets.push_back(subscriber.handlers);
+        for (auto &subscriber : m_impl->subscribers) {
+            if (!subscriber.handlers.statusChanged || notification.revision <= subscriber.initialStatusRevision
+                || (subscriber.lastStatus && *subscriber.lastStatus == snapshot))
+                continue;
+            // The initial snapshot may differ for a newly registered observer; dedup per observer.
+            subscriber.lastStatus = snapshot;
+            targets.push_back(subscriber.handlers);
         }
     }
     deliver(targets, &RuntimeNotificationHandlers::statusChanged, notification, false,

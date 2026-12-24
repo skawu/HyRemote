@@ -1539,6 +1539,15 @@ RuntimeNotificationToken AccessInstance::subscribeNotifications(RuntimeNotificat
     return m_impl->notifications.subscribe(std::move(handlers));
 }
 
+RuntimeNotificationToken AccessInstance::subscribeStatusNotifications(RuntimeNotificationHandlers handlers)
+{
+    if (!m_impl)
+        return {};
+    return m_impl->notifications.subscribeStatus(std::move(handlers), [this] {
+        return m_impl->statusSnapshot();
+    });
+}
+
 void AccessInstance::unsubscribeNotifications(RuntimeNotificationToken token) noexcept
 {
     if (!m_impl)

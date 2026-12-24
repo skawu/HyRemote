@@ -517,6 +517,21 @@ void testTypedStatusSubscription()
     CHECK(selfCalls == 1 && !self.isValid());
     remote.stop();
 
+    // Preserve stateful value captures on the stored callable, not a fresh copy on each notification.
+    // Revocation from the third invocation must prevent the two already queued stop states.
+    RemoteAccessStatusSubscription stateful;
+    std::vector<int> callbackSequence;
+    stateful = remote.subscribeStatusChanged([&, count = 0](const RemoteAccessStatus &) mutable {
+        callbackSequence.push_back(++count);
+        if (count == 3)
+            stateful.reset();
+    });
+    CHECK(remote.start());
+    remote.stop();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK((callbackSequence == std::vector<int>{1, 2, 3}));
+    CHECK(!stateful.isValid());
+
     // Source facade move keeps the observed Runtime, while destruction invalidates any outliving handle.
     int movedOwnerCalls = 0;
     RemoteAccessStatusSubscription surviving;
