@@ -55,6 +55,7 @@ The V1 public C++ surface includes the types and methods explicitly installed as
 - `HyRemote::RemoteAccessState`;
 - `HyRemote::RemoteAccessErrorCode`;
 - `HyRemote::RemoteAccessError`.
+- The V0.3.7.0 development candidate adds `HyRemote::RemoteAccessStatus` and revocable `HyRemote::RemoteAccessStatusSubscription`, retaining released C++ queries and the `RemoteAccess` Pimpl layout. The addition is not yet a formal release or qualification claim; see the [host service guide](guide/hyhost-service-usage.md).
 
 Behavioral invariants intended for V1 stability:
 

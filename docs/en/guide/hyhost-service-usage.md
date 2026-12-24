@@ -58,7 +58,35 @@ if (!configured || !remote.setWatermark(mark) || !remote.start()) {
 }
 ```
 
-Keep the object alive during the event loop and call `remote.stop()` on exit. Query `remote.state()` and `remote.connectedClientCount()`; use an application Qt timer if UI polling is needed. Do not assume the C++ facade has notification signals.
+Keep the object alive during the event loop and call `remote.stop()` on exit. V0.3.6.0 still uses `remote.state()`, `remote.connectedClientCount()` and `remote.lastError()`; the released version does not have the following subscription API.
+
+**V0.3.7.0 development (new SDK on develop, not a formal release)**: read a typed status and subscribe on the same `RemoteAccess` instead of parsing a report or polling. Place this example before `remote.start()` above, on the application thread which constructed `remote`; retain the subscription alongside the UI.
+
+```cpp
+#include <QLabel>
+// remote has already been constructed; the application owns this status label.
+QLabel statusLabel;
+auto subscription = remote.subscribeStatusChanged(
+    [&statusLabel](const HyRemote::RemoteAccessStatus &status) {
+        const QString endpoint = status.effectiveListenAddress && status.effectivePort
+            ? QStringLiteral("%1:%2")
+                  .arg(status.effectiveListenAddress->toString()).arg(*status.effectivePort)
+            : QStringLiteral("Not listening");
+        const bool running = status.state == HyRemote::RemoteAccessState::Running;
+        statusLabel.setText(QStringLiteral("%1 | Bind: %2 | Connected: %3%4")
+            .arg(running ? QStringLiteral("Running") : QStringLiteral("Not running"))
+            .arg(endpoint).arg(static_cast<qulonglong>(status.connectedClientCount))
+            .arg(status.lastError ? QStringLiteral(" | Error") : QString{}));
+    });
+if (!subscription.isValid()) {
+    // No subscription (for example, no application-thread dispatcher or observer capacity).
+    // Read remote.status() and subscribe again once an event loop is available.
+}
+// ... remote.start(); on exit or before releasing the UI:
+subscription.reset();
+```
+
+`status()` and notifications expose the same Runtime status, actual bound address and port, aggregate count and product error. The effective endpoint is present only for a running listener; `0.0.0.0` is a wildcard bind address, not a client destination or evidence of Internet reachability. The callback receives the initial status and distinct later snapshots on the application thread's Qt event loop. Moving the handle transfers ownership; destroying or resetting it revokes queued callbacks, and destroying `RemoteAccess` invalidates its handles. This is bounded current-status observation, not an individual-client event audit log: older snapshots may be discarded if the event loop falls behind. Running does not imply a client is connected, and the count is not identity or authorization. The old query methods are unchanged. Other integration routes in this guide remain unchanged; this development C++ addition does not qualify additional platforms.
 
 **QML**: Add the following object within an existing window; `configPath` is the actual path supplied by your application. After configuration, set `access.enabled = true` using your application's enable action; set it to false to stop.
 

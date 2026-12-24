@@ -3,6 +3,16 @@
 #include "hyaccessinstance_p.h"
 #include "detail/hyruntimediagnostics_p.h"
 
+#include <QAbstractEventDispatcher>
+#include <QCoreApplication>
+#include <QMetaObject>
+#include <QObject>
+#include <QThread>
+
+#include <atomic>
+#include <cstdint>
+#include <deque>
+#include <mutex>
 #include <utility>
 
 namespace HyRemote {
@@ -120,16 +130,194 @@ RemoteAccessError mapError(const Runtime::Error &error)
     return RemoteAccessError{mapErrorCode(error.code), error.message, error.recoverable};
 }
 
+RemoteAccessStatus mapStatus(const Runtime::RuntimeStatusSnapshot &snapshot)
+{
+    RemoteAccessStatus result;
+    result.state = mapState(snapshot.state);
+    result.effectiveListenAddress = snapshot.effectiveListenAddress;
+    result.effectivePort = snapshot.effectivePort;
+    result.connectedClientCount = snapshot.connectedClientCount;
+    if (snapshot.lastError)
+        result.lastError = mapError(*snapshot.lastError);
+    return result;
+}
+
+// The facade owns this authority; handles may outlive it, but never the Runtime pointer.
+struct StatusObserverOwner
+{
+    std::mutex mutex;
+    std::atomic<bool> alive{true};
+    Runtime::AccessInstance *access = nullptr;
+};
+
 }  // namespace
+
+struct RemoteAccessStatusSubscription::Impl
+    : std::enable_shared_from_this<RemoteAccessStatusSubscription::Impl>
+{
+    using Callback = std::function<void(const RemoteAccessStatus &)>;
+
+    Impl(const std::shared_ptr<StatusObserverOwner> &owner, Callback callback)
+        : m_owner(owner), m_callback(std::make_shared<Callback>(std::move(callback))),
+          m_receiver(new QObject, [](QObject *receiver) { receiver->deleteLater(); })
+    {
+    }
+
+    bool isActive() const noexcept
+    {
+        const auto owner = m_owner.lock();
+        return m_active.load(std::memory_order_acquire)
+            && owner && owner->alive.load(std::memory_order_acquire);
+    }
+
+    void revoke() noexcept
+    {
+        m_active.store(false, std::memory_order_release);
+        // No producer takes this mutex. A callback can revoke its own handle or stop the Runtime.
+        {
+            const std::lock_guard<std::recursive_mutex> lock(m_deliveryMutex);
+            m_callback = {};
+        }
+        if (const auto owner = m_owner.lock()) {
+            const std::lock_guard<std::mutex> lock(owner->mutex);
+            if (owner->access)
+                owner->access->unsubscribeNotifications(token);
+        }
+    }
+
+    void enqueue(Runtime::RuntimeStatusSnapshot status, std::uint64_t revision)
+    {
+        const std::lock_guard<std::mutex> lock(m_queueMutex);
+        if (!isActive() || (m_lastRevision && revision <= *m_lastRevision))
+            return;
+        m_lastRevision = revision;
+        if (m_lastQueued && *m_lastQueued == status)
+            return;
+        m_lastQueued = status;
+
+        // Bounded observation, not a per-client event ledger. One pending Qt invocation;
+        // retain the latest states if a stalled application cannot service its event loop.
+        if (m_pending.size() == 64)
+            m_pending.pop_front();
+        m_pending.push_back(std::move(status));
+        if (!m_scheduled)
+            scheduleLocked();
+    }
+
+    void scheduleLocked()
+    {
+        const auto weak = weak_from_this();
+        m_scheduled = QMetaObject::invokeMethod(m_receiver.get(), [weak] {
+            if (const auto state = weak.lock())
+                state->drain();
+        }, Qt::QueuedConnection);
+    }
+
+    void drain()
+    {
+        std::deque<Runtime::RuntimeStatusSnapshot> batch;
+        {
+            const std::lock_guard<std::mutex> lock(m_queueMutex);
+            batch.swap(m_pending);
+        }
+        // Keep m_scheduled set until this whole batch is delivered, even if a consumer
+        // pumps a nested event loop. Reentrant start/stop cannot overtake earlier snapshots.
+        for (const auto &status : batch) {
+            const std::lock_guard<std::recursive_mutex> lock(m_deliveryMutex);
+            if (!isActive())
+                break;
+            if (m_lastDelivered && *m_lastDelivered == status)
+                continue;
+            m_lastDelivered = status;
+            try {
+                // Retain the same callable during delivery, including its mutable capture state.
+                // Self-revocation may clear the stored owner; the in-flight invocation alone keeps it alive.
+                const auto callback = m_callback;
+                if (callback)
+                    (*callback)(mapStatus(status));
+            } catch (...) {
+                // Application exceptions must not enter the Runtime or Qt event dispatcher.
+            }
+        }
+        const std::lock_guard<std::mutex> lock(m_queueMutex);
+        m_scheduled = false;
+        if (isActive() && !m_pending.empty())
+            scheduleLocked();
+    }
+
+    Runtime::RuntimeNotificationToken token;
+
+private:
+    std::weak_ptr<StatusObserverOwner> m_owner;
+    std::atomic<bool> m_active{true};
+    std::recursive_mutex m_deliveryMutex;
+    std::shared_ptr<Callback> m_callback;
+    std::optional<Runtime::RuntimeStatusSnapshot> m_lastDelivered;
+    // A captured shared state keeps the receiver alive across a concurrent producer enqueue;
+    // the final release uses deleteLater so QObject deletion occurs on its own thread.
+    std::shared_ptr<QObject> m_receiver;
+    std::mutex m_queueMutex;
+    std::optional<std::uint64_t> m_lastRevision;
+    std::optional<Runtime::RuntimeStatusSnapshot> m_lastQueued;
+    std::deque<Runtime::RuntimeStatusSnapshot> m_pending;
+    bool m_scheduled = false;
+};
+
+RemoteAccessStatusSubscription::RemoteAccessStatusSubscription() noexcept = default;
+
+RemoteAccessStatusSubscription::RemoteAccessStatusSubscription(std::shared_ptr<Impl> impl) noexcept
+    : m_impl(std::move(impl))
+{
+}
+
+RemoteAccessStatusSubscription::~RemoteAccessStatusSubscription()
+{
+    reset();
+}
+
+RemoteAccessStatusSubscription::RemoteAccessStatusSubscription(RemoteAccessStatusSubscription &&) noexcept = default;
+
+RemoteAccessStatusSubscription &
+RemoteAccessStatusSubscription::operator=(RemoteAccessStatusSubscription &&other) noexcept
+{
+    if (this != &other) {
+        reset();
+        m_impl = std::move(other.m_impl);
+    }
+    return *this;
+}
+
+bool RemoteAccessStatusSubscription::isValid() const noexcept
+{
+    return m_impl && m_impl->token.isValid() && m_impl->isActive();
+}
+
+void RemoteAccessStatusSubscription::reset() noexcept
+{
+    if (auto impl = std::move(m_impl))
+        impl->revoke();
+}
 
 struct RemoteAccess::Impl
 {
     explicit Impl(QObject *target)
-        : access(target)
+        : access(target), observerOwner(std::make_shared<StatusObserverOwner>())
     {
+        observerOwner->access = &access;
+    }
+
+    ~Impl() { invalidateObservers(); }
+
+    void invalidateObservers() noexcept
+    {
+        const std::lock_guard<std::mutex> lock(observerOwner->mutex);
+        observerOwner->alive.store(false, std::memory_order_release);
+        observerOwner->access = nullptr;
     }
 
     Runtime::AccessInstance access;
+    QThread *const ownerThread = QThread::currentThread();
+    std::shared_ptr<StatusObserverOwner> observerOwner;
 };
 
 RemoteAccess::RemoteAccess(QObject *target)
@@ -139,6 +327,8 @@ RemoteAccess::RemoteAccess(QObject *target)
 
 RemoteAccess::~RemoteAccess()
 {
+    if (m_impl)
+        m_impl->invalidateObservers();
     stop();
 }
 
@@ -284,6 +474,32 @@ std::optional<RemoteAccessError> RemoteAccess::lastError() const
         return std::nullopt;
     const std::optional<Runtime::Error> error = m_impl->access.lastError();
     return error ? std::optional<RemoteAccessError>{mapError(*error)} : std::nullopt;
+}
+
+RemoteAccessStatus RemoteAccess::status() const
+{
+    return m_impl ? mapStatus(m_impl->access.statusSnapshot()) : RemoteAccessStatus{};
+}
+
+RemoteAccessStatusSubscription RemoteAccess::subscribeStatusChanged(
+    std::function<void(const RemoteAccessStatus &)> callback)
+{
+    if (!m_impl || !callback || QThread::currentThread() != m_impl->ownerThread
+        || !QCoreApplication::instance() || !QAbstractEventDispatcher::instance())
+        return {};
+
+    auto observer = std::make_shared<RemoteAccessStatusSubscription::Impl>(
+        m_impl->observerOwner, std::move(callback));
+    Runtime::RuntimeNotificationHandlers handlers;
+    handlers.statusChanged = [weak = std::weak_ptr<RemoteAccessStatusSubscription::Impl>(observer)](
+                                 const Runtime::RuntimeStatusNotification &notification) {
+        if (const auto state = weak.lock())
+            state->enqueue(notification.snapshot, notification.revision);
+    };
+    observer->token = m_impl->access.subscribeStatusNotifications(std::move(handlers));
+    if (!observer->token.isValid())
+        return {};
+    return RemoteAccessStatusSubscription(std::move(observer));
 }
 
 QString RemoteAccess::diagnosticReport() const

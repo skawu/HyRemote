@@ -90,6 +90,7 @@ if(HYREMOTE_AUTOMATIC_RUNTIME_AVAILABLE)
     # than by a timer or a wall-clock wait.
     add_executable(hyremote-runtime-notifications-test
         hyaccessinstancenotificationstest.cpp
+        ../src/detail/hyruntimenotifications.cpp
     )
     target_compile_features(hyremote-runtime-notifications-test PRIVATE cxx_std_17)
     target_include_directories(hyremote-runtime-notifications-test PRIVATE ../src)

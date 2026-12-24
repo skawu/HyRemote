@@ -14,6 +14,16 @@ namespace {
 using HyRemote::RemoteAccess;
 using HyRemote::RemoteAccessError;
 using HyRemote::RemoteAccessState;
+using HyRemote::RemoteAccessStatus;
+using HyRemote::RemoteAccessStatusSubscription;
+
+static_assert(!std::is_copy_constructible_v<RemoteAccessStatusSubscription>);
+static_assert(!std::is_copy_assignable_v<RemoteAccessStatusSubscription>);
+static_assert(std::is_nothrow_move_constructible_v<RemoteAccessStatusSubscription>);
+static_assert(std::is_nothrow_move_assignable_v<RemoteAccessStatusSubscription>);
+static_assert(std::is_same_v<decltype(std::declval<const RemoteAccess &>().status()), RemoteAccessStatus>);
+static_assert(std::is_same_v<decltype(std::declval<RemoteAccess &>().subscribeStatusChanged({})),
+                            RemoteAccessStatusSubscription>);
 
 static_assert(!std::is_copy_constructible_v<RemoteAccess>);
 static_assert(!std::is_copy_assignable_v<RemoteAccess>);

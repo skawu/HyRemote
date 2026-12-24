@@ -28,6 +28,8 @@
 
 #include "../hyaccesstypes_p.h"
 
+#include <QHostAddress>
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -35,6 +37,34 @@
 #include <optional>
 
 namespace HyRemote::Runtime {
+
+// A read-only product status projection. Effective endpoint fields are present only for a
+// running listener; a wildcard is a bind address, never evidence of Internet reachability.
+struct RuntimeStatusSnapshot
+{
+    AccessState state = AccessState::Stopped;
+    std::optional<QHostAddress> effectiveListenAddress;
+    std::optional<quint16> effectivePort;
+    std::size_t connectedClientCount = 0;
+    std::optional<Error> lastError;
+};
+
+inline bool operator==(const RuntimeStatusSnapshot &a, const RuntimeStatusSnapshot &b)
+{
+    const bool sameError = (!a.lastError && !b.lastError)
+        || (a.lastError && b.lastError && a.lastError->code == b.lastError->code
+            && a.lastError->message == b.lastError->message
+            && a.lastError->recoverable == b.lastError->recoverable);
+    return a.state == b.state && a.effectiveListenAddress == b.effectiveListenAddress
+        && a.effectivePort == b.effectivePort
+        && a.connectedClientCount == b.connectedClientCount && sameError;
+}
+
+struct RuntimeStatusNotification
+{
+    RuntimeStatusSnapshot snapshot;
+    std::uint64_t revision = 0;
+};
 
 struct RuntimeNotificationHandlers
 {
@@ -44,6 +74,9 @@ struct RuntimeNotificationHandlers
     std::function<void(std::optional<Error>)> errorChanged;
     // Frontends may defer adapter-originated callbacks without changing explicit lifecycle delivery.
     std::function<void(std::function<void()>)> deferAdapterNotification;
+    // Whole-value publication for the public C++ facade. The receiver only enqueues the value;
+    // it never invokes application code on a Runtime worker thread.
+    std::function<void(const RuntimeStatusNotification &)> statusChanged;
 };
 
 // Opaque, copyable subscription identity. A token is only meaningful for the sink that produced it;
@@ -80,6 +113,10 @@ public:
     RuntimeNotificationSink &operator=(const RuntimeNotificationSink &) = delete;
 
     RuntimeNotificationToken subscribe(RuntimeNotificationHandlers handlers);
+    // Sample and enqueue the initial status at the same publication boundary as registration.
+    // The private receiver MUST only enqueue (never invoke user code or re-enter this sink).
+    RuntimeNotificationToken subscribeStatus(RuntimeNotificationHandlers handlers,
+                                             const std::function<RuntimeStatusSnapshot()> &sample);
     void unsubscribe(RuntimeNotificationToken token) noexcept;
 
     std::size_t subscriberCount() const noexcept;
@@ -90,6 +127,10 @@ public:
 
     // Producer side. Only the shared Runtime publishes here; a frontend can subscribe but cannot
     // inject a notification, so there is exactly one source of truth for every value.
+    // Reserve before sampling the Runtime; an older concurrent sample cannot overwrite a newer one.
+    // Zero means no whole-status observer, so the legacy routes incur no extra sampling.
+    std::uint64_t reserveStatusRevision() noexcept;
+    void publishStatus(const RuntimeStatusNotification &notification);
     void publishState(AccessState state, bool fromAdapter = false);
     void publishConnectedClientCount(std::size_t count, bool fromAdapter = false);
     // `newOccurrence` forces delivery of an unchanged error, and is only meaningful when `error` is

@@ -83,6 +83,9 @@ public:
     // can expose effective listener facts without adding frontend-facing getters or duplicating state.
     DiagnosticSnapshot diagnosticSnapshot() const;
 
+    // Same status facts used by diagnosticSnapshot(), without resolving host paths or formatting.
+    RuntimeStatusSnapshot statusSnapshot() const;
+
     // Private Runtime notification seam (#259). A frontend subscribes instead of polling: the handlers
     // are typed (see detail/hyruntimenotifications_p.h), the returned token unregisters them, and the
     // values are published from the event boundaries that already exist in this class - the start/stop
@@ -93,6 +96,7 @@ public:
     // is not an application SDK promise: the header is never installed and no Core or public facade
     // type appears here.
     RuntimeNotificationToken subscribeNotifications(RuntimeNotificationHandlers handlers);
+    RuntimeNotificationToken subscribeStatusNotifications(RuntimeNotificationHandlers handlers);
     void unsubscribeNotifications(RuntimeNotificationToken token) noexcept;
 
 private:

@@ -785,7 +785,21 @@ struct AccessInstance::Impl
     // race an edit the user made in the meantime. `effectiveAddress` is where the current Session actually listens -
     // an observation, never a setting; the configured identity stays `listenInterface`.
     bool desiredActive = false;
+    // The status notification seam also observes the bound address on adapter threads.
+    mutable std::mutex effectiveAddressMutex;
     std::optional<QHostAddress> effectiveAddress;
+
+    std::optional<QHostAddress> boundAddress() const
+    {
+        const std::lock_guard<std::mutex> lock(effectiveAddressMutex);
+        return effectiveAddress;
+    }
+
+    void setBoundAddress(std::optional<QHostAddress> address)
+    {
+        const std::lock_guard<std::mutex> lock(effectiveAddressMutex);
+        effectiveAddress = std::move(address);
+    }
     // The transport security derived from configuration. It is kept only so the rebind path composes exactly what
     // the current run composed: while desiredActive is true the configuration cannot change, so it cannot go stale.
     std::optional<detail::RfbSecurityConfig> activeTransportSecurity;
@@ -981,12 +995,28 @@ struct AccessInstance::Impl
         return stats.inputPostFailures + stats.captureEventsNonRecoverable + stats.transportEventsFatal;
     }
 
+    RuntimeStatusSnapshot statusSnapshot() const
+    {
+        RuntimeStatusSnapshot result;
+        result.state = projectedState();
+        result.connectedClientCount = connectedClients->load(std::memory_order_relaxed);
+        result.lastError = effectiveError();
+        if (result.state == AccessState::Running) {
+            result.effectiveListenAddress = boundAddress();
+            if (result.effectiveListenAddress)
+                result.effectivePort = port;
+        }
+        return result;
+    }
+
     void publishSnapshot(bool fromAdapter = false)
     {
         const std::uint64_t revision = failureRevision();
         const bool newErrorOccurrence = revision != lastFailureRevision;
         lastFailureRevision = revision;
 
+        if (const auto revision = notifications.reserveStatusRevision())
+            notifications.publishStatus(RuntimeStatusNotification{statusSnapshot(), revision});
         // Order: client count, error, state. An observer that receives a state already holds the value
         // that explains it, which is the ordering #259 freezes (a Faulted/Stopped notification arrives
         // with a meaningful lastError).
@@ -1363,7 +1393,7 @@ bool AccessInstance::start()
     // From here the configuration is fixed until stop(): the listener is either running, or waiting for the
     // interface it was told to use.
     m_impl->desiredActive = true;
-    m_impl->effectiveAddress = effectiveAddress;
+    m_impl->setBoundAddress(effectiveAddress);
     if (bindingMode == detail::ListenerMode::Interface)
         m_impl->startInterfaceWatcher();
     return true;
@@ -1386,12 +1416,12 @@ void AccessInstance::stop() noexcept
     // compose a Session again.
     m_impl->desiredActive = false;
     m_impl->stopInterfaceWatcher();
-    m_impl->effectiveAddress.reset();
     m_impl->activeTransportSecurity.reset();
 
     if (!m_impl->session) {
         // Nothing is running. The state still has to be published: leaving Unavailable behind would tell the user
         // they are still waiting for an interface to come back when they have explicitly stopped.
+        m_impl->setBoundAddress(std::nullopt);
         m_impl->transitionState.reset();
         m_impl->publishSnapshotNoexcept();
         return;
@@ -1399,6 +1429,7 @@ void AccessInstance::stop() noexcept
 
     // #259 frozen stop order: Stopping, then a client count of 0 if it was not already 0, then Stopped.
     m_impl->transitionState = AccessState::Stopping;
+    m_impl->setBoundAddress(std::nullopt);
     m_impl->publishSnapshotNoexcept();
 
     try {
@@ -1455,16 +1486,15 @@ DiagnosticSnapshot AccessInstance::diagnosticSnapshot() const
         result.uiFamily = UiFamily::Widgets;
     else if (targetObject && targetObject->inherits("QQuickWindow"))
         result.uiFamily = UiFamily::Quick;
-    result.state = m_impl->projectedState();
+    const auto status = m_impl->statusSnapshot();
+    result.state = status.state;
     result.configuredListenAddress = m_impl->listenAddress;
     result.configuredListenInterface = m_impl->listenInterface;
     result.configuredPort = m_impl->port;
     result.configuredSecurityProfile = m_impl->securityProfile;
     result.remoteInputEnabled = m_impl->remoteInputEnabled;
-    result.connectedClientCount = m_impl->connectedClients
-                                      ? m_impl->connectedClients->load(std::memory_order_relaxed)
-                                      : 0;
-    result.lastError = m_impl->effectiveError();
+    result.connectedClientCount = status.connectedClientCount;
+    result.lastError = status.lastError;
 
     // #591: the same resolution start() consumes, so a support report answers "which configuration, state
     // and secret locations were selected, and by what" for every integration route from one implementation.
@@ -1478,13 +1508,18 @@ DiagnosticSnapshot AccessInstance::diagnosticSnapshot() const
     // #335: effective values are observations of a live successful run, never configuration guesses.
     // Runtime start is fail-closed for security, so Running proves the configured profile is the one
     // actually satisfied; Starting/Unavailable/failure/stop intentionally expose no effective facts.
-    if (result.state == AccessState::Running && m_impl->effectiveAddress) {
-        result.effectiveListenAddress = m_impl->effectiveAddress;
-        result.effectivePort = m_impl->port;
+    if (status.effectiveListenAddress) {
+        result.effectiveListenAddress = status.effectiveListenAddress;
+        result.effectivePort = status.effectivePort;
         result.effectiveSecurityProfile = m_impl->securityProfile;
     }
 
     return result;
+}
+
+RuntimeStatusSnapshot AccessInstance::statusSnapshot() const
+{
+    return m_impl ? m_impl->statusSnapshot() : RuntimeStatusSnapshot{};
 }
 
 void AccessInstance::clearError()
@@ -1502,6 +1537,15 @@ RuntimeNotificationToken AccessInstance::subscribeNotifications(RuntimeNotificat
     if (!m_impl)
         return RuntimeNotificationToken{};
     return m_impl->notifications.subscribe(std::move(handlers));
+}
+
+RuntimeNotificationToken AccessInstance::subscribeStatusNotifications(RuntimeNotificationHandlers handlers)
+{
+    if (!m_impl)
+        return {};
+    return m_impl->notifications.subscribeStatus(std::move(handlers), [this] {
+        return m_impl->statusSnapshot();
+    });
 }
 
 void AccessInstance::unsubscribeNotifications(RuntimeNotificationToken token) noexcept
@@ -1887,18 +1931,18 @@ bool AccessInstance::Impl::rebindTo(const QHostAddress &address)
         activeTransportSecurity ? *activeTransportSecurity : detail::RfbSecurityConfig{};
 
     if (composeAndStart(address, security)) {
-        effectiveAddress = address;
+        setBoundAddress(address);
         error.reset();
     } else {
         // The interface answered but a listener for it could not be composed. That is reported as unavailable
         // rather than guessed at, and the watcher keeps the same identity so the next tick retries the same
         // endpoint. Nothing here moves to another address.
-        effectiveAddress.reset();
+        setBoundAddress(std::nullopt);
     }
 
     transitionState.reset();
     publishSnapshotNoexcept();
-    return effectiveAddress.has_value() && *effectiveAddress == address;
+    return boundAddress() == std::optional<QHostAddress>{address};
 }
 
 void AccessInstance::Impl::reconcileBinding()
@@ -1913,7 +1957,7 @@ void AccessInstance::Impl::reconcileBinding()
     const detail::InterfaceResolutionResult resolution = detail::resolveInterfaceAddress(listenInterface);
 
     if (resolution.status == detail::InterfaceResolution::Found) {
-        if (effectiveAddress && *effectiveAddress == resolution.address)
+        if (boundAddress() == std::optional<QHostAddress>{resolution.address})
             return;  // A -> A: nothing changed, so nothing is torn down
         rebindTo(resolution.address);
         return;
@@ -1923,7 +1967,7 @@ void AccessInstance::Impl::reconcileBinding()
     // serving the address it used to have, and it does not move to the wildcard, to loopback or to another
     // interface - but the user has not stopped, so the intent stays and the watcher keeps following this identity.
     shutdownRuntime();
-    effectiveAddress.reset();
+    setBoundAddress(std::nullopt);
     setError(ErrorCode::TransportUnavailable, resolution.error);
     publishSnapshotNoexcept();  // StateChanged(Unavailable), with the reason visible
 }

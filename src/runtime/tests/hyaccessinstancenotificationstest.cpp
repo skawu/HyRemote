@@ -1319,6 +1319,68 @@ void testStaleRunCallbackCannotPolluteTheNextRun()
     HyRemote::detail::resetFactories();
 }
 
+void testStatusSubscriptionInitialPublicationBoundary()
+{
+    using namespace HyRemote::Runtime;
+    RuntimeNotificationSink sink;
+    RuntimeStatusSnapshot oldStatus;
+    oldStatus.state = AccessState::Stopped;
+    RuntimeStatusSnapshot currentStatus;
+    currentStatus.state = AccessState::Running;
+    currentStatus.connectedClientCount = 1;
+
+    RuntimeNotificationHandlers existing;
+    existing.statusChanged = [](const RuntimeStatusNotification &) {};
+    const auto first = sink.subscribeStatus(std::move(existing), [&] { return oldStatus; });
+    CHECK(first.isValid());
+
+    // Reserve and sample the old status before the new registration, but hold its publication
+    // until the newer subscriber has received its initial value from the same sink boundary.
+    std::mutex mutex;
+    std::condition_variable condition;
+    bool sampled = false;
+    bool registered = false;
+    std::thread producer([&] {
+        const auto revision = sink.reserveStatusRevision();
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            sampled = true;
+            condition.notify_one();
+            condition.wait(lock, [&] { return registered; });
+        }
+        sink.publishStatus(RuntimeStatusNotification{oldStatus, revision});
+    });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        condition.wait(lock, [&] { return sampled; });
+    }
+    std::vector<RuntimeStatusNotification> seen;
+    RuntimeNotificationHandlers next;
+    next.statusChanged = [&](const RuntimeStatusNotification &value) { seen.push_back(value); };
+    const auto second = sink.subscribeStatus(std::move(next), [&] { return currentStatus; });
+    CHECK(second.isValid());
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        registered = true;
+    }
+    condition.notify_one();
+    producer.join();
+    CHECK(seen.size() == 1);
+    if (!seen.empty())
+        CHECK(seen.front().snapshot == currentStatus);
+
+    // The next real sample returns to the original value A. It is a new change for this
+    // subscriber even though the existing observer already knew A. Equal values dedup only per observer.
+    sink.publishStatus(RuntimeStatusNotification{oldStatus, sink.reserveStatusRevision()});
+    sink.publishStatus(RuntimeStatusNotification{oldStatus, sink.reserveStatusRevision()});
+    CHECK(seen.size() == 2);
+    if (seen.size() == 2) {
+        CHECK(seen[0].snapshot == currentStatus);
+        CHECK(seen[1].snapshot == oldStatus);
+        CHECK(seen[0].revision < seen[1].revision);
+    }
+}
+
 void testNoCallbackAfterOwnerDestruction()
 {
     const auto state = std::make_shared<RuntimeState>();
@@ -1374,6 +1436,7 @@ int main(int argc, char **argv)
     testThrowingConsumerIsContained();
     testUnsubscribeStopsDelivery();
     testStaleRunCallbackCannotPolluteTheNextRun();
+    testStatusSubscriptionInitialPublicationBoundary();
     testNoCallbackAfterOwnerDestruction();
 
     if (failures == 0) {

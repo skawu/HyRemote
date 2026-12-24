@@ -59,7 +59,35 @@ if (!configured || !remote.setWatermark(mark) || !remote.start()) {
 }
 ```
 
-确保对象在事件循环期间存活，退出时 `remote.stop()`。调用方查询 `remote.state()`、`remote.connectedClientCount()`，需要向应用 UI 更新时可用现有 Qt 定时器轮询，而非假设 C++ facade 提供事件信号。
+确保对象在事件循环期间存活，退出时 `remote.stop()`。V0.3.6.0 调用方仍使用 `remote.state()`、`remote.connectedClientCount()` 与 `remote.lastError()` 查询；该正式版不包含下面的订阅接口。
+
+**V0.3.7.0 研发展开（develop 新 SDK，未正式发行）**：可使用同一个 `RemoteAccess` 读取类型化状态并订阅，而不解析诊断文本或使用轮询。将以下示例放在上面的 `remote.start()` 之前、创建 `remote` 的同一应用线程；订阅句柄应与应用 UI 保持一致的生命周期。
+
+```cpp
+#include <QLabel>
+// 已构造 remote；状态标签由接入应用持有。
+QLabel statusLabel;
+auto subscription = remote.subscribeStatusChanged(
+    [&statusLabel](const HyRemote::RemoteAccessStatus &status) {
+        const QString endpoint = status.effectiveListenAddress && status.effectivePort
+            ? QStringLiteral("%1:%2")
+                  .arg(status.effectiveListenAddress->toString()).arg(*status.effectivePort)
+            : QStringLiteral("未监听");
+        const bool running = status.state == HyRemote::RemoteAccessState::Running;
+        statusLabel.setText(QStringLiteral("%1 | 绑定：%2 | 已连接：%3%4")
+            .arg(running ? QStringLiteral("运行中") : QStringLiteral("未运行"))
+            .arg(endpoint).arg(static_cast<qulonglong>(status.connectedClientCount))
+            .arg(status.lastError ? QStringLiteral(" | 有错误") : QString{}));
+    });
+if (!subscription.isValid()) {
+    // 未建立订阅（如无应用线程事件调度器或观察者容量已满）。
+    // 可读取 remote.status()，并在具备事件循环时重新注册。
+}
+// ... remote.start()；退出或释放 UI 前：
+subscription.reset();
+```
+
+`status()` 和订阅返回同源 Runtime 状态、实际绑定地址/端口、聚合连接数及产品级错误。只在 Running 且确有监听时提供有效端点；`0.0.0.0` 是绑定通配符，不是客户端应连接的地址，更不表示公网可达。回调在宿主应用线程的 Qt 事件循环中投递初始及去重后的状态；句柄移动转移所有权，销毁或 `reset()` 会撤销已排队回调，`RemoteAccess` 销毁同样撤销。它是有界当前状态观察，不是逐客户端事件审计流，事件循环堆积时可能舍弃较旧快照。Running 不等于有连接；连接数量不表示身份或授权。旧查询方法保持不变。QML 等入口仍使用本页原有方式，不把此 C++ 研发展开视为新平台资格。
 
 **QML**：在现有窗口内加入以下对象，`configPath` 是应用提供的实际路径。完成配置后再通过应用的启用操作设置 `access.enabled = true`；停止设置为 false。
 
