@@ -19,7 +19,7 @@
 .\build.cmd install --security
 ```
 
-从实际安装根目录的 `HYREMOTE-MANIFEST.txt` 核对 Kit、所选入口及 `TRANSPORT_SECURITY_CAPABILITY`，再核对运行中的报告。构建启用安全能力**不等于**启动时已启用认证。下述以已部署程序、独立 VNC Viewer、同机回环 `127.0.0.1:5921`、只读观看开始。不要使用默认的全 IPv4 监听地址在不可信网络试验。
+Qt6/CMake 用户从实际安装根目录的 `HYREMOTE-MANIFEST.txt` 核对 Kit、所选入口及 `TRANSPORT_SECURITY_CAPABILITY`。Qt5.15 Windows C++/Widgets 用户按 [qmake 源码构建与应用接入](install.md#qt-515qmake-源码构建与应用接入) 使用原生 qmake（不是上面的 build.cmd），在同一 MSVC Kit 构建前设 `HYREMOTE_WITH_TRANSPORT_SECURITY=1` 和匹配的 OpenSSL Crypto 开发/运行库路径 `OPENSSL_ROOT`；安装前缀没有 Manifest，按安装指南核对头文件、导入库、DLL 和 `hyremote.pri`，部署匹配的 Crypto DLL。两条路线都须核对实际运行报告。构建启用安全能力**不等于**启动时已启用认证。下述以已部署程序、独立 VNC Viewer、同机回环 `127.0.0.1:5921`、只读观看开始。不要使用默认的全 IPv4 监听地址在不可信网络试验。
 
 ## 2. 首次配置连接密码
 

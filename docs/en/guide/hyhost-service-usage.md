@@ -19,7 +19,7 @@ Choose a supported Qt/compiler/architecture/route using the [compatibility matri
 .\build.cmd install --security
 ```
 
-Check the actual installation's `HYREMOTE-MANIFEST.txt` for kit, frontend and `TRANSPORT_SECURITY_CAPABILITY`, then verify the running report. Build capability does **not** activate authentication by itself. Start below with a deployed application, independent VNC Viewer, loopback `127.0.0.1:5921` and view-only access. Do not experiment with the default all-IPv4 listener on an untrusted network.
+For Qt6/CMake, check the actual installation's `HYREMOTE-MANIFEST.txt` for kit, frontend and `TRANSPORT_SECURITY_CAPABILITY`. Qt5.15 Windows C++/Widgets users follow [qmake source build and integration](install.md#qt-515-qmake-source-build-and-application-integration) using native qmake, not build.cmd above. Before building in the same MSVC Kit, set `HYREMOTE_WITH_TRANSPORT_SECURITY=1` and `OPENSSL_ROOT` to the matching OpenSSL Crypto development/runtime package; the qmake installation has no manifest. Check installed headers, import library, DLL and `hyremote.pri`, and deploy the matching Crypto DLL. Verify the actual running report on both routes. Build capability does **not** activate authentication by itself. Start below with a deployed application, independent VNC Viewer, loopback `127.0.0.1:5921` and view-only access. Do not experiment with the default all-IPv4 listener on an untrusted network.
 
 ## 2. Set the first connection password
 

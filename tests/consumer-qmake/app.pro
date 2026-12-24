@@ -9,4 +9,4 @@ SOURCES += main.cpp
 #   set HYREMOTE_PREFIX=C:\path\to\hyremote-qmake-prefix
 HYREMOTE_PREFIX = $$(HYREMOTE_PREFIX)
 isEmpty(HYREMOTE_PREFIX): error("HYREMOTE_PREFIX must point at the installed HyRemote prefix")
-include($$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri)
+include("$$HYREMOTE_PREFIX/lib/cmake/HyRemote/hyremote.pri")
