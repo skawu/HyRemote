@@ -1,6 +1,9 @@
 #include <HyRemote/RemoteAccess.h>
 
+#include <QCoreApplication>
+#include <QEvent>
 #include <QFile>
+#include <QThread>
 #include <QObject>
 #include <QTemporaryDir>
 
@@ -9,6 +12,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <vector>
 #include <utility>
 
 #include "detail/hycomponentfactories_p.h"
@@ -424,6 +429,125 @@ void testConnectedClientCountUsesTransportNeutralEvents()
     CHECK(!counters->transportEventHandler);
 }
 
+void testTypedStatusSubscription()
+{
+    using namespace HyRemote;
+    HyRemote::detail::resetFactories();
+    auto counters = std::make_shared<RuntimeCounters>();
+    installFakeRuntime(counters);
+
+    QObject target;
+    RemoteAccess remote(&target);
+    std::vector<RemoteAccessStatus> seen;
+    const QThread *const owner = QThread::currentThread();
+    auto subscription = remote.subscribeStatusChanged([&](const RemoteAccessStatus &status) {
+        CHECK(QThread::currentThread() == owner);
+        seen.push_back(status);
+    });
+    CHECK(subscription.isValid());
+    CHECK(!remote.subscribeStatusChanged({}).isValid());
+    // Deliberately do not process events between transitions: the observer retains ordered snapshots.
+    CHECK(remote.start());
+    const auto running = remote.status();
+    CHECK(running.state == remote.state());
+    CHECK(running.effectiveListenAddress == std::optional<QHostAddress>{QHostAddress(QHostAddress::AnyIPv4)});
+    CHECK(running.effectivePort == std::optional<quint16>{remote.port()});
+    CHECK(running.connectedClientCount == remote.connectedClientCount());
+    CHECK(!running.lastError);
+    std::thread producer([&] {
+        emitTransportEvent(counters, hyremote::TransportEventCode::ClientConnected);
+        emitTransportEvent(counters, hyremote::TransportEventCode::ClientDisconnected);
+        // Duplicate count=0 and no new error must not publish another whole status.
+        emitTransportEvent(counters, hyremote::TransportEventCode::ClientDisconnected);
+    });
+    producer.join();
+    remote.stop();
+    CHECK(seen.empty()); // no callback synchronously enters the application from start/stop/worker
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK(seen.size() == 7);
+    if (seen.size() == 7) {
+        CHECK(seen[0].state == RemoteAccessState::Stopped);
+        CHECK(seen[1].state == RemoteAccessState::Starting);
+        CHECK(seen[2].state == RemoteAccessState::Running && seen[2].connectedClientCount == 0);
+        CHECK(seen[3].state == RemoteAccessState::Running && seen[3].connectedClientCount == 1);
+        CHECK(seen[4].state == RemoteAccessState::Running && seen[4].connectedClientCount == 0);
+        CHECK(seen[5].state == RemoteAccessState::Stopping);
+        CHECK(seen[6].state == RemoteAccessState::Stopped);
+        for (const auto &status : seen) {
+            if (status.state == RemoteAccessState::Running) {
+                CHECK(status.effectiveListenAddress == running.effectiveListenAddress);
+                CHECK(status.effectivePort == running.effectivePort);
+            } else {
+                CHECK(!status.effectiveListenAddress && !status.effectivePort);
+            }
+        }
+    }
+    CHECK(!remote.status().effectiveListenAddress && !remote.status().effectivePort);
+
+    // Invalid configuration reports the same typed error and no listener; clearing it propagates.
+    CHECK(!remote.setPort(0));
+    CHECK(remote.status().lastError && remote.lastError());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK(!seen.empty() && seen.back().lastError
+          && seen.back().lastError->code == RemoteAccessErrorCode::InvalidConfiguration);
+    remote.clearError();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK(!seen.empty() && !seen.back().lastError);
+
+    // Move a live subscription, then revoke before an already-queued callback can run.
+    auto moved = std::move(subscription);
+    CHECK(!subscription.isValid() && moved.isValid());
+    const auto delivered = seen.size();
+    CHECK(remote.start());
+    moved.reset();
+    CHECK(!moved.isValid());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK(seen.size() == delivered);
+    remote.stop();
+
+    // Callbacks may revoke themselves from within delivery. No later queued value can follow.
+    RemoteAccessStatusSubscription self;
+    int selfCalls = 0;
+    self = remote.subscribeStatusChanged([&](const RemoteAccessStatus &) {
+        ++selfCalls;
+        self.reset();
+    });
+    CHECK(remote.start());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK(selfCalls == 1 && !self.isValid());
+    remote.stop();
+
+    // Source facade move keeps the observed Runtime, while destruction invalidates any outliving handle.
+    int movedOwnerCalls = 0;
+    RemoteAccessStatusSubscription surviving;
+    {
+        RemoteAccess source(&target);
+        surviving = source.subscribeStatusChanged([&](const RemoteAccessStatus &) {
+            ++movedOwnerCalls;
+        });
+        RemoteAccess destination(std::move(source));
+        CHECK(surviving.isValid());
+        CHECK(destination.start());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        CHECK(movedOwnerCalls == 3);
+        destination.stop(); // leave stopping/stopped snapshots queued
+    }
+    CHECK(!surviving.isValid());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK(movedOwnerCalls == 3);
+    surviving.reset();
+
+    // Subscription allocation is bounded and capacity must be reusable after reset.
+    std::vector<RemoteAccessStatusSubscription> handles;
+    for (int i = 0; i < 8; ++i) {
+        handles.push_back(remote.subscribeStatusChanged([](const RemoteAccessStatus &) {}));
+        CHECK(handles.back().isValid());
+    }
+    CHECK(!remote.subscribeStatusChanged([](const RemoteAccessStatus &) {}).isValid());
+    handles.front().reset();
+    CHECK(remote.subscribeStatusChanged([](const RemoteAccessStatus &) {}).isValid());
+}
+
 void testRemoteInputIsIndependentAndOffByDefault()
 {
     HyRemote::detail::resetFactories();
@@ -834,8 +958,9 @@ void testWatermarkPolicySurface()
     CHECK(counters->transportStarts.load() == 0);
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    QCoreApplication app(argc, argv);
     // #812: the product deliberately fails closed on a corrupt persisted watermark. Tests that
     // exercise default/secure Runtime startup must not consume another process's saved policy
     // from the shared build/run directory. Isolate the persistent store for this entire test.
@@ -854,6 +979,7 @@ int main()
     testAuthenticatedEncryptedFailsClosedBeforeListen();
     testMoveTransfersOwnershipAndQuiescesReplacedRuntime();
     testConnectedClientCountUsesTransportNeutralEvents();
+    testTypedStatusSubscription();
     testRemoteInputIsIndependentAndOffByDefault();
     testRecoverableRuntimeErrorCanBeAcknowledgedAndReappearsOnNewFailure();
     testFaultedRuntimeRequiresExplicitStopAndKeepsFatalDiagnostic();

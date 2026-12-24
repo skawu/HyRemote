@@ -4,6 +4,7 @@
 #include <QString>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -54,6 +55,41 @@ struct RemoteAccessError
     RemoteAccessErrorCode code = RemoteAccessErrorCode::RuntimeFailure;
     QString message;
     bool recoverable = false;
+};
+
+// A value snapshot of the shared Runtime, not a transport/session identity.
+struct RemoteAccessStatus
+{
+    RemoteAccessState state = RemoteAccessState::Stopped;
+    // Present only when a listener is actually Running. AnyIPv4 (0.0.0.0) is a wildcard
+    // bind address, not a client destination or proof of public-network reachability.
+    std::optional<QHostAddress> effectiveListenAddress;
+    std::optional<quint16> effectivePort;
+    std::size_t connectedClientCount = 0;
+    std::optional<RemoteAccessError> lastError;
+};
+
+// Move-only RAII handle for one status observer. Destruction or reset() revokes delivery,
+// including queued callbacks. Moving transfers the subscription. A default handle is invalid.
+class HYREMOTE_REMOTEACCESS_EXPORT RemoteAccessStatusSubscription
+{
+public:
+    RemoteAccessStatusSubscription() noexcept;
+    ~RemoteAccessStatusSubscription();
+
+    RemoteAccessStatusSubscription(const RemoteAccessStatusSubscription &) = delete;
+    RemoteAccessStatusSubscription &operator=(const RemoteAccessStatusSubscription &) = delete;
+    RemoteAccessStatusSubscription(RemoteAccessStatusSubscription &&) noexcept;
+    RemoteAccessStatusSubscription &operator=(RemoteAccessStatusSubscription &&) noexcept;
+
+    bool isValid() const noexcept;
+    void reset() noexcept;
+
+private:
+    friend class RemoteAccess;
+    struct Impl;
+    explicit RemoteAccessStatusSubscription(std::shared_ptr<Impl> impl) noexcept;
+    std::shared_ptr<Impl> m_impl;
 };
 
 // #589: where the server-side text watermark is drawn on the *remote* picture. Every position is a single line
@@ -166,6 +202,19 @@ public:
     std::size_t connectedClientCount() const noexcept;
 
     std::optional<RemoteAccessError> lastError() const;
+
+    // Typed equivalent of the product status diagnostics; use on the RemoteAccess owner thread.
+    // Existing state()/connectedClientCount()/lastError() and configuration getters are unchanged.
+    RemoteAccessStatus status() const;
+
+    // Register on the thread that constructed RemoteAccess, with a running Qt event loop.
+    // Delivers the initial status and distinct later snapshots on that thread, in order, never
+    // synchronously from a transport/capture callback. This is bounded current status observation,
+    // not an audit log: if the event loop is overwhelmed, older queued snapshots may be discarded.
+    // A valid handle remains usable across RemoteAccess moves, and is invalidated on its destruction.
+    // Empty callback, missing dispatcher or exhausted observer capacity returns an invalid handle.
+    RemoteAccessStatusSubscription subscribeStatusChanged(
+        std::function<void(const RemoteAccessStatus &)> callback);
 
     // #335: bounded support report from the one Shared Runtime diagnostic snapshot/formatter.
     // The report contains product-support facts only and never exposes backend objects, credential

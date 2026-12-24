@@ -6,12 +6,14 @@
 // the rows remain deterministic and do not collide with a developer's machine.
 
 #include <QApplication>
+#include <QEvent>
 #include <QTcpServer>
 #include <QWidget>
 
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include <HyRemote/RemoteAccess.h>
 
@@ -82,11 +84,28 @@ void testLoopbackBindsAndStopReleasesTheEndpoint()
     HyRemote::RemoteAccess remote(&target);
     CHECK(remote.setListenAddress(QHostAddress(QHostAddress::LocalHost)));
     CHECK(remote.setPort(probe.port()));
+    std::vector<HyRemote::RemoteAccessStatus> statuses;
+    auto subscription = remote.subscribeStatusChanged([&](const auto &status) { statuses.push_back(status); });
+    CHECK(subscription.isValid());
 
     CHECK(remote.start());
     CHECK(remote.state() == HyRemote::RemoteAccessState::Running);
+    const auto running = remote.status();
+    CHECK(running.effectiveListenAddress == std::optional<QHostAddress>{QHostAddress(QHostAddress::LocalHost)});
+    CHECK(running.effectivePort == std::optional<quint16>{probe.port()});
+    CHECK(running.connectedClientCount == 0 && !running.lastError);
     remote.stop();
     CHECK(remote.state() == HyRemote::RemoteAccessState::Stopped);
+    CHECK(!remote.status().effectiveListenAddress && !remote.status().effectivePort);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK(statuses.size() == 5);
+    if (statuses.size() == 5) {
+        CHECK(statuses[2].state == HyRemote::RemoteAccessState::Running);
+        CHECK(statuses[2].effectiveListenAddress == running.effectiveListenAddress);
+        CHECK(statuses[2].effectivePort == running.effectivePort);
+        CHECK(statuses.back().state == HyRemote::RemoteAccessState::Stopped);
+        CHECK(!statuses.back().effectiveListenAddress && !statuses.back().effectivePort);
+    }
 
     QTcpServer rebind;
     CHECK(rebind.listen(QHostAddress::LocalHost, probe.port()));
@@ -106,9 +125,18 @@ void testOccupiedPortFailsBeforeRunning()
     CHECK(remote.setPort(probe.port()));
     remote.clearError();
 
+    std::vector<HyRemote::RemoteAccessStatus> statuses;
+    auto subscription = remote.subscribeStatusChanged([&](const auto &status) { statuses.push_back(status); });
+    CHECK(subscription.isValid());
     CHECK(!remote.start());
     CHECK(remote.state() == HyRemote::RemoteAccessState::Stopped);
     const std::optional<HyRemote::RemoteAccessError> error = remote.lastError();
+    const auto failed = remote.status();
+    CHECK(!failed.effectiveListenAddress && !failed.effectivePort);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    CHECK(!statuses.empty() && statuses.back().lastError && failed.lastError);
+    if (!statuses.empty() && statuses.back().lastError && failed.lastError)
+        CHECK(statuses.back().lastError->code == failed.lastError->code);
     CHECK(error.has_value());
     if (error) {
         CHECK(!error->message.isEmpty());

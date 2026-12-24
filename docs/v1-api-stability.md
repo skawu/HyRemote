@@ -55,6 +55,7 @@ V1 公共 C++ 面包括 V1 GA 时明确安装为公共 API 的类型和方法。
 - `HyRemote::RemoteAccessState`；
 - `HyRemote::RemoteAccessErrorCode`；
 - `HyRemote::RemoteAccessError`。
+- V0.3.7.0 研发候选新增 `HyRemote::RemoteAccessStatus` 和可撤销的 `HyRemote::RemoteAccessStatusSubscription`，保留已发行 C++ 查询接口和 `RemoteAccess` Pimpl 布局。新接口尚未经正式版本发行及资格确认，见[宿主服务指南](guide/hyhost-service-usage.md)。
 
 计划在 V1 稳定的行为不变量：
 

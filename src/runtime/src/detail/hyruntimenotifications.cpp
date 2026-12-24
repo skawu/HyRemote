@@ -28,6 +28,10 @@ struct RuntimeNotificationSink::Impl
     std::optional<Error> lastError;
     bool errorPublished = false;
 
+    std::optional<RuntimeStatusSnapshot> lastStatus;
+    std::uint64_t lastStatusRevision = 0;
+    std::atomic<std::uint64_t> statusRevision{0};
+    std::atomic<bool> hasStatusObservers{false};
     std::atomic<std::size_t> containedExceptions{0};
 };
 
@@ -79,7 +83,10 @@ RuntimeNotificationToken RuntimeNotificationSink::subscribe(RuntimeNotificationH
     }
 
     const std::uint64_t identity = m_impl->nextIdentity++;
+    const bool observesStatus = bool(handlers.statusChanged);
     m_impl->subscribers.push_back(Impl::Subscriber{identity, std::move(handlers)});
+    if (observesStatus)
+        m_impl->hasStatusObservers.store(true, std::memory_order_release);
     return RuntimeNotificationToken(identity);
 }
 
@@ -97,6 +104,11 @@ void RuntimeNotificationSink::unsubscribe(RuntimeNotificationToken token) noexce
                                                 return subscriber.identity == token.identity();
                                             });
         m_impl->subscribers.erase(removed, m_impl->subscribers.end());
+        const bool observesStatus = std::any_of(m_impl->subscribers.begin(), m_impl->subscribers.end(),
+            [](const auto &subscriber) { return bool(subscriber.handlers.statusChanged); });
+        m_impl->hasStatusObservers.store(observesStatus, std::memory_order_release);
+        if (!observesStatus)
+            m_impl->lastStatus.reset();
     } catch (...) {
         // Unsubscribing is a best-effort cleanup on a path that must not throw.
     }
@@ -111,6 +123,35 @@ std::size_t RuntimeNotificationSink::subscriberCount() const noexcept
 std::size_t RuntimeNotificationSink::containedCallbackExceptions() const noexcept
 {
     return m_impl->containedExceptions.load(std::memory_order_relaxed);
+}
+
+std::uint64_t RuntimeNotificationSink::reserveStatusRevision() noexcept
+{
+    if (!m_impl->hasStatusObservers.load(std::memory_order_acquire))
+        return 0;
+    return m_impl->statusRevision.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
+void RuntimeNotificationSink::publishStatus(const RuntimeStatusNotification &notification)
+{
+    std::vector<RuntimeNotificationHandlers> targets;
+    {
+        const std::lock_guard<std::mutex> lock(m_impl->mutex);
+        if (notification.revision <= m_impl->lastStatusRevision)
+            return;
+        m_impl->lastStatusRevision = notification.revision;
+        const auto &snapshot = notification.snapshot;
+        if (m_impl->lastStatus && *m_impl->lastStatus == snapshot)
+            return;
+        m_impl->lastStatus = snapshot;
+        targets.reserve(m_impl->subscribers.size());
+        for (const auto &subscriber : m_impl->subscribers) {
+            if (subscriber.handlers.statusChanged)
+                targets.push_back(subscriber.handlers);
+        }
+    }
+    deliver(targets, &RuntimeNotificationHandlers::statusChanged, notification, false,
+            m_impl->containedExceptions);
 }
 
 void RuntimeNotificationSink::publishState(AccessState state, bool fromAdapter)
