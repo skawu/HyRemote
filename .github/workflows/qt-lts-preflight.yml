@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'tests/preflight/qt-lts/**'
+      - 'tests/consumer-qmake/**'
       - '.github/workflows/qt-lts-preflight.yml'
   workflow_dispatch:
 
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   qt-lts:
     # The dedicated Qt 6.12 SDK candidate below must not also launch the historical matrix.
-    if: github.event_name != 'pull_request' || github.head_ref != 'feature/qt-private-input-kit-discovery' || github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name != 'pull_request' || (github.head_ref != 'feature/qt-private-input-kit-discovery' && github.head_ref != 'feature/qt5-qmake-sdk-consumer') || github.event.pull_request.head.repo.full_name != github.repository
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     # Owner #563: available Linux hosted output is advisory; only Windows is a release blocker.
@@ -322,3 +323,47 @@ jobs:
             qt612-installed-rfb.txt
           if-no-files-found: warn
           retention-days: 7
+
+
+  qt5-windows-qmake-sdk-candidate:
+    # One authorized native consumer candidate, not the historical matrix or a release gate.
+    if: github.event_name == 'pull_request' && github.head_ref == 'feature/qt5-qmake-sdk-consumer' && github.event.pull_request.head.repo.full_name == github.repository
+    name: Windows x86_64 / Qt 5.15.2 / native qmake SDK consumer
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Install exact Qt5 Kit and Crypto runtime/development files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          QT_ROOT="${RUNNER_TEMP//\\//}/Qt5Qmake"
+          python -m pip install --disable-pip-version-check aqtinstall
+          python -m aqt install-qt windows desktop 5.15.2 win64_msvc2019_64 --outputdir "$QT_ROOT"
+          aqt install-tool windows desktop tools_opensslv3_x64 --outputdir "$QT_ROOT"
+          python -m pip install --disable-pip-version-check -r src/integrations/cpp/tests/candidate-test-requirements.txt
+          echo "QT_PREFIX=$QT_ROOT/5.15.2/msvc2019_64" >> "$GITHUB_ENV"
+          echo "OPENSSL_PREFIX=$QT_ROOT/Tools/OpenSSLv3/Win_x64" >> "$GITHUB_ENV"
+      - name: Native qmake install and authenticated independent consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tests/consumer-qmake/hyqmakeconsumerprobe.py --qt-prefix "$QT_PREFIX" \
+            --openssl-prefix "$OPENSSL_PREFIX" --work-root "${RUNNER_TEMP//\\//}/hyremote-qmake-candidate" \
+            --source-sha "${{ github.event.pull_request.head.sha }}"
+      - name: Upload non-secret candidate evidence
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt5-native-qmake-sdk-consumer-evidence
+          path: ${{ runner.temp }}/hyremote-qmake-candidate/evidence.txt
+          if-no-files-found: error

@@ -68,17 +68,34 @@ int main(int argc, char **argv)
 
     bool portConfigured = false;
     const int configuredPort = qEnvironmentVariableIntValue("HYREMOTE_QMAKE_CONSUMER_PORT", &portConfigured);
-    if (!portConfigured) {
+    if (!portConfigured || configuredPort < 1 || configuredPort > 65535) {
         std::fprintf(stderr, "FAIL: HYREMOTE_QMAKE_CONSUMER_PORT must select a free port\n");
         return 2;
     }
-    if (!remote.setPort(static_cast<quint16>(configuredPort))) {
+    if (!remote.setListenAddress(QHostAddress::LocalHost) ||
+        !remote.setPort(static_cast<quint16>(configuredPort))) {
         std::fprintf(stderr, "FAIL: qmake source build refused setPort(%d)\n", configuredPort);
         return 2;
     }
     if (remote.target() != &window) {
         std::fprintf(stderr, "FAIL: qmake source build did not retain the Widgets window as the capture target\n");
         return 3;
+    }
+    const QString securityConfig = qEnvironmentVariable("HYREMOTE_QMAKE_SECURITY_CONFIG");
+    if (!securityConfig.isEmpty() &&
+        (!remote.setSecurityProfile(HyRemote::RemoteSecurityProfile::Authenticated) ||
+         !remote.setSecurityConfigFile(securityConfig))) {
+        std::fprintf(stderr, "FAIL: authenticated qmake consumer configuration rejected\n");
+        return 4;
+    }
+    bool notifiedConnected = false;
+    auto subscription = remote.subscribeStatusChanged([&](const HyRemote::RemoteAccessStatus &status) {
+        if (status.state == HyRemote::RemoteAccessState::Running && status.connectedClientCount > 0)
+            notifiedConnected = true;
+    });
+    if (!subscription.isValid()) {
+        std::fprintf(stderr, "FAIL: installed status subscription unavailable\n");
+        return 4;
     }
     if (!remote.start()) {
         const auto error = remote.lastError();
@@ -92,12 +109,23 @@ int main(int argc, char **argv)
         return 5;
     }
 
+    const auto running = remote.status();
+    if (running.state != HyRemote::RemoteAccessState::Running ||
+        running.effectiveListenAddress != QHostAddress(QHostAddress::LocalHost) ||
+        running.effectivePort != static_cast<quint16>(configuredPort)) {
+        std::fprintf(stderr, "FAIL: installed typed status did not describe the bound loopback listener\n");
+        return 5;
+    }
     const QString diagnostics = remote.diagnosticReport();
     if (!diagnostics.contains(QStringLiteral("INTEGRATION_ROUTE=cpp\n"))
         || !diagnostics.contains(QStringLiteral("UI_FAMILY=widgets\n"))
         || !diagnostics.contains(QStringLiteral("STATE=Running\n"))) {
         std::fprintf(stderr, "FAIL: qmake source build diagnostic report misclassified the widgets target\n");
         remote.stop();
+        return 6;
+    }
+    if (!securityConfig.isEmpty() && !diagnostics.contains(QStringLiteral("SECURITY_ENABLED=true\n"))) {
+        std::fprintf(stderr, "FAIL: requested security was not active\n");
         return 6;
     }
     const QString buildIdentity = diagnosticField(diagnostics, QStringLiteral("BUILD_IDENTITY="));
@@ -133,6 +161,12 @@ int main(int argc, char **argv)
         return 8;
     }
     if (sawClient) {
+        pumpFor(100);
+        if (!notifiedConnected) {
+            std::fprintf(stderr, "FAIL: installed typed subscription missed the connected state\n");
+            return 8;
+        }
+        std::printf("HYREMOTE_QMAKE_CONSUMER_STATUS_SUBSCRIPTION=PASS\n");
         std::printf("HYREMOTE_QMAKE_CONSUMER_CLIENTS_ON_CONNECT=%zu\n", remote.connectedClientCount());
     }
     const int holdMs = qEnvironmentVariableIntValue("HYREMOTE_QMAKE_CONSUMER_HOLD_MS");
@@ -148,8 +182,9 @@ int main(int argc, char **argv)
         return 9;
     }
 
+    subscription.reset();
     remote.stop();
-    if (remote.state() != HyRemote::RemoteAccessState::Stopped) {
+    if (remote.status().state != HyRemote::RemoteAccessState::Stopped || remote.state() != HyRemote::RemoteAccessState::Stopped) {
         std::fprintf(stderr, "FAIL: stop() did not return the runtime to Stopped\n");
         return 10;
     }
