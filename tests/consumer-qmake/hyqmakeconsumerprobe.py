@@ -28,7 +28,8 @@ def native_msvc_environment(env, qt_bin, crypto_bin):
     # Git Bash prepends its own usr/bin, which contains POSIX link.exe. qmake's
     # generated MSVC Makefile dispatches plain `link`, so rely on the selected
     # vcvars toolset rather than whichever executable happens to be first.
-    value = env.get('VCToolsInstallDir')
+    # Windows os.environ uppercases keys; copy() returns an ordinary case-sensitive dict.
+    value = env.get('VCTOOLSINSTALLDIR')
     if not value or env.get('VSCMD_ARG_TGT_ARCH', '').lower() != 'x64':
         raise RuntimeError('The x64 MSVC developer environment is not initialized')
     toolset = Path(value).resolve()
@@ -122,7 +123,7 @@ def main():
     for key in list(clean):
         if key.upper().startswith(('QT_', 'QML_', 'QML2_', 'HYREMOTE_')):
             clean.pop(key)
-    root = Path(os.environ['SystemRoot'])
+    root = Path(os.environ['SYSTEMROOT'])
     if not root.is_absolute() or not (root / 'System32').is_dir():
         raise RuntimeError('Invalid Windows SystemRoot')
     clean['PATH'] = os.pathsep.join(map(str, (deploy, root / 'System32', root)))
