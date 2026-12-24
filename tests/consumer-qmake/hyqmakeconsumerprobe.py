@@ -16,11 +16,27 @@ import subprocess
 import tempfile
 import time
 
+from PIL import Image
 from vncdotool import api
 
 
 def run(args, cwd, env):
     subprocess.run([str(x) for x in args], cwd=cwd, env=env, check=True)
+
+
+def verify_frame(path):
+    # Fixture has a 480x320 client surface: dominant #c0392b red with white label text.
+    # A PNG container, black frame or wrong window is not product evidence.
+    with Image.open(path) as image:
+        if image.size != (480, 320):
+            raise RuntimeError(f'Unexpected fixture framebuffer size: {image.size}')
+        pixels = image.convert('RGB').getdata()
+        red = white = 0
+        for r, g, b in pixels:
+            red += int(r >= 160 and g <= 100 and b <= 100 and r >= g + 60)
+            white += int(r >= 220 and g >= 220 and b >= 220)
+        if red < 480 * 320 * 0.6 or white < 30:
+            raise RuntimeError('Authenticated RFB frame did not contain the expected fixture background and text')
 
 
 def main():
@@ -108,8 +124,8 @@ def main():
             deadline = time.monotonic() + 12
             while True:
                 try:
-                    with socket.create_connection(('127.0.0.1', port), timeout=0.2):
-                        break
+                    peer = socket.create_connection(('127.0.0.1', port), timeout=0.2)
+                    break
                 except OSError:
                     if process.poll() is not None:
                         output, _ = process.communicate(timeout=2)
@@ -117,12 +133,22 @@ def main():
                     if time.monotonic() >= deadline:
                         raise RuntimeError('Deployed authenticated consumer did not open its listener')
                     time.sleep(0.05)
+            # Read the server's actual security offer, not merely SECURITY_ENABLED text.
+            # The authenticated fixture must never advertise SecurityType None.
+            with peer:
+                peer.settimeout(2)
+                with peer.makefile('rb') as wire:
+                    if wire.read(12) != b'RFB 003.008\n':
+                        raise RuntimeError('Unexpected RFB server version')
+                    peer.sendall(b'RFB 003.008\n')
+                    count = wire.read(1)
+                    if count != b'\x01' or wire.read(1) != b'\x02':
+                        raise RuntimeError('Authenticated listener did not offer exclusively VNC Authentication')
             # An independent standard VNC client must authenticate and read a real framebuffer.
             with api.connect(f'127.0.0.1::{port}', password=password, timeout=6) as client:
                 frame = auth / 'frame.png'
                 client.captureScreen(str(frame))
-                if not frame.is_file() or frame.stat().st_size == 0:
-                    raise RuntimeError('Authenticated independent client received no frame')
+                verify_frame(frame)
                 time.sleep(0.2)
             output, _ = process.communicate(timeout=10)
             requirements = ('HYREMOTE_QMAKE_CONSUMER_START=Running',
@@ -133,9 +159,17 @@ def main():
             if process.returncode != 0 or not all(x in output for x in requirements):
                 raise RuntimeError('Installed qmake consumer lifecycle/status evidence failed:\n' + output.replace(password, '<redacted>'))
             # Never preserve password/config/frame or raw error text from the auth fixture.
+            markers = ('HYREMOTE_QMAKE_CONSUMER_START=', 'HYREMOTE_QMAKE_CONSUMER_BUILD_IDENTITY=',
+                       'HYREMOTE_QMAKE_CONSUMER_BUILD_SOURCE_ORIGIN=', 'HYREMOTE_QMAKE_CONSUMER_QT_VERSION=',
+                       'HYREMOTE_QMAKE_CONSUMER_PLATFORM=', 'HYREMOTE_QMAKE_CONSUMER_PORT=',
+                       'HYREMOTE_QMAKE_CONSUMER_STATUS_SUBSCRIPTION=', 'HYREMOTE_QMAKE_CONSUMER_CLIENTS_ON_CONNECT=',
+                       'HYREMOTE_QMAKE_CONSUMER_SAW_CLIENT=', 'HYREMOTE_QMAKE_CONSUMER_CLIENTS_AT_END=',
+                       'HYREMOTE_QMAKE_CONSUMER_STOP=')
+            public_output = '\n'.join(line for line in output.splitlines() if line.startswith(markers))
             result = (f'SOURCE_SHA={actual_sha}\nQT_VERSION={qt_version}\n'
                       'NATIVE_QMAKE_INSTALL=PASS\nINDEPENDENT_QMAKE_CONSUMER=PASS\n'
-                      'AUTHENTICATED_RFB_FRAME=PASS\nPHYSICAL_VIEWER=NOT_VERIFIED\n' + output)
+                      'RFB_SECURITY_VNC_ONLY=PASS\nAUTHENTICATED_RFB_FRAME=PASS\n'
+                      'FRAMEBUFFER_SIZE=480x320\nPHYSICAL_VIEWER=NOT_VERIFIED\n' + public_output + '\n')
             if password in result:
                 raise RuntimeError('Secret appeared in evidence; suppress output')
             (base / 'evidence.txt').write_text(result, encoding='utf-8')

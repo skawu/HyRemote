@@ -32,8 +32,8 @@ bool generateVncAuthChallenge(QByteArray &challenge, QString &error)
     return true;
 }
 
-bool computeVncAuthResponse(QByteArrayView password,
-                            QByteArrayView challenge,
+bool computeVncAuthResponse(const QByteArray &password,
+                            const QByteArray &challenge,
                             QByteArray &response,
                             QString &error)
 {
@@ -77,9 +77,9 @@ bool computeVncAuthResponse(QByteArrayView password,
     return true;
 }
 
-bool verifyVncAuthResponse(QByteArrayView password,
-                           QByteArrayView challenge,
-                           QByteArrayView candidate,
+bool verifyVncAuthResponse(const QByteArray &password,
+                           const QByteArray &challenge,
+                           const QByteArray &candidate,
                            QString &error)
 {
     if (candidate.size() != kVncAuthChallengeBytes) {

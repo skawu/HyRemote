@@ -4,7 +4,6 @@ on:
   pull_request:
     paths:
       - 'tests/preflight/qt-lts/**'
-      - 'tests/consumer-qmake/**'
       - '.github/workflows/qt-lts-preflight.yml'
   workflow_dispatch:
 
