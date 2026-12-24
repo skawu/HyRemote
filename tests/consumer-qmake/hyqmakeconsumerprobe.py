@@ -167,11 +167,18 @@ def main():
                     if count != b'\x01' or wire.read(1) != b'\x02':
                         raise RuntimeError('Authenticated listener did not offer exclusively VNC Authentication')
             # An independent standard VNC client must authenticate and read a real framebuffer.
-            with api.connect(f'127.0.0.1::{port}', password=password, timeout=6) as client:
-                frame = auth / 'frame.png'
-                client.captureScreen(str(frame))
-                verify_frame(frame)
-                time.sleep(0.2)
+            try:
+                with api.connect(f'127.0.0.1::{port}', password=password, timeout=6) as client:
+                    frame = auth / 'frame.png'
+                    client.captureScreen(str(frame))
+                    verify_frame(frame)
+                    time.sleep(0.2)
+            finally:
+                # Disconnect alone does not stop vncdotool's Twisted reactor/thread pool.
+                # Match the existing product-fit driver's official cleanup on success and failure.
+                print('VNC_CLIENT_REACTOR_SHUTDOWN=BEGIN', flush=True)
+                api.shutdown()
+            print('VNC_CLIENT_REACTOR_SHUTDOWN=PASS', flush=True)
             output, _ = process.communicate(timeout=10)
             requirements = ('HYREMOTE_QMAKE_CONSUMER_START=Running',
                             'HYREMOTE_QMAKE_CONSUMER_STATUS_SUBSCRIPTION=PASS',
@@ -191,7 +198,8 @@ def main():
             result = (f'SOURCE_SHA={actual_sha}\nQT_VERSION={qt_version}\n'
                       'NATIVE_QMAKE_INSTALL=PASS\nINDEPENDENT_QMAKE_CONSUMER=PASS\n'
                       'RFB_SECURITY_VNC_ONLY=PASS\nAUTHENTICATED_RFB_FRAME=PASS\n'
-                      'FRAMEBUFFER_SIZE=480x320\nPHYSICAL_VIEWER=NOT_VERIFIED\n' + public_output + '\n')
+                      'FRAMEBUFFER_SIZE=480x320\nVNC_CLIENT_REACTOR_SHUTDOWN=PASS\n'
+                      'PHYSICAL_VIEWER=NOT_VERIFIED\n' + public_output + '\n')
             if password in result:
                 raise RuntimeError('Secret appeared in evidence; suppress output')
             (base / 'evidence.txt').write_text(result, encoding='utf-8')

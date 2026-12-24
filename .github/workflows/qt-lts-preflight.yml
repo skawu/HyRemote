@@ -353,8 +353,10 @@ jobs:
           echo "QT_PREFIX=$QT_ROOT/5.15.2/msvc2019_64" >> "$GITHUB_ENV"
           echo "OPENSSL_PREFIX=$QT_ROOT/Tools/OpenSSLv3/Win_x64" >> "$GITHUB_ENV"
       - name: Native qmake install and authenticated independent consumer
-        # Use a native Windows shell, not Git Bash (its POSIX link.exe shadows MSVC).
+        # Use a native Windows shell and bound the real build/client/cleanup stage.
+        # This remains fail-closed if tools or the client's reactor ever hang.
         shell: pwsh
+        timeout-minutes: 10
         run: |
           python tests/consumer-qmake/hyqmakeconsumerprobe.py --qt-prefix "$env:QT_PREFIX" `
             --openssl-prefix "$env:OPENSSL_PREFIX" --work-root (Join-Path $env:RUNNER_TEMP 'hyremote-qmake-candidate') `
