@@ -353,12 +353,13 @@ jobs:
           echo "QT_PREFIX=$QT_ROOT/5.15.2/msvc2019_64" >> "$GITHUB_ENV"
           echo "OPENSSL_PREFIX=$QT_ROOT/Tools/OpenSSLv3/Win_x64" >> "$GITHUB_ENV"
       - name: Native qmake install and authenticated independent consumer
-        shell: bash
+        # Use a native Windows shell, not Git Bash (its POSIX link.exe shadows MSVC).
+        shell: pwsh
         run: |
-          set -euo pipefail
-          python tests/consumer-qmake/hyqmakeconsumerprobe.py --qt-prefix "$QT_PREFIX" \
-            --openssl-prefix "$OPENSSL_PREFIX" --work-root "${RUNNER_TEMP//\\//}/hyremote-qmake-candidate" \
+          python tests/consumer-qmake/hyqmakeconsumerprobe.py --qt-prefix "$env:QT_PREFIX" `
+            --openssl-prefix "$env:OPENSSL_PREFIX" --work-root (Join-Path $env:RUNNER_TEMP 'hyremote-qmake-candidate') `
             --source-sha "${{ github.event.pull_request.head.sha }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload non-secret candidate evidence
         if: success()
         uses: actions/upload-artifact@v4

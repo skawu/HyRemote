@@ -24,6 +24,27 @@ def run(args, cwd, env):
     subprocess.run([str(x) for x in args], cwd=cwd, env=env, check=True)
 
 
+def native_msvc_environment(env, qt_bin, crypto_bin):
+    # Git Bash prepends its own usr/bin, which contains POSIX link.exe. qmake's
+    # generated MSVC Makefile dispatches plain `link`, so rely on the selected
+    # vcvars toolset rather than whichever executable happens to be first.
+    value = env.get('VCToolsInstallDir')
+    if not value or env.get('VSCMD_ARG_TGT_ARCH', '').lower() != 'x64':
+        raise RuntimeError('The x64 MSVC developer environment is not initialized')
+    toolset = Path(value).resolve()
+    tool_bin = toolset / 'bin/Hostx64/x64'
+    tools = {name: tool_bin / (name + '.exe') for name in ('cl', 'nmake', 'link')}
+    if not all(path.is_file() for path in tools.values()):
+        raise RuntimeError('Selected x64 MSVC toolset is incomplete')
+    env['PATH'] = os.pathsep.join(map(str, (tool_bin, qt_bin, crypto_bin, env.get('PATH', ''))))
+    for name, expected in tools.items():
+        resolved = shutil.which(name + '.exe', path=env['PATH'])
+        if not resolved or Path(resolved).resolve() != expected.resolve():
+            raise RuntimeError(f'MSVC {name}.exe would be resolved from a different toolset')
+    print(f'MSVC_TOOLSET={toolset.name}; cl/nmake/link from one native x64 toolset', flush=True)
+    return tools['nmake']
+
+
 def verify_frame(path):
     # Fixture has a 480x320 client surface: dominant #c0392b red with white label text.
     # A PNG container, black frame or wrong window is not product evidence.
@@ -71,10 +92,10 @@ def main():
     env = os.environ.copy()
     env.update(HYREMOTE_PREFIX=str(prefix), HYREMOTE_SOURCE_SHA=actual_sha,
                HYREMOTE_WITH_TRANSPORT_SECURITY='1', OPENSSL_ROOT=str(openssl))
-    env['PATH'] = os.pathsep.join((str(bin_dir), str(openssl / 'bin'), env.get('PATH', '')))
+    nmake = native_msvc_environment(env, bin_dir, openssl / 'bin')
     run([qmake, repo / 'hyremote.pro', 'CONFIG+=release', 'CONFIG-=debug'], sdk_build, env)
-    run(['nmake'], sdk_build, env)
-    run(['nmake', 'install'], sdk_build, env)
+    run([nmake], sdk_build, env)
+    run([nmake, 'install'], sdk_build, env)
     for relative in ('include/HyRemote/RemoteAccess.h', 'include/HyRemote/RemoteAccessExport.h',
                      'lib/HyRemoteRemoteAccess.lib', 'lib/HyRemoteRemoteAccess.dll',
                      'lib/cmake/HyRemote/hyremote.pri'):
@@ -86,15 +107,15 @@ def main():
         shutil.copy2(Path(__file__).with_name(filename), consumer_src / filename)
     # These are independent application sources and an independently installed prefix.
     run([qmake, consumer_src / 'app.pro', 'CONFIG+=release', 'CONFIG-=debug'], consumer_build, env)
-    run(['nmake'], consumer_build, env)
+    run([nmake], consumer_build, env)
     exe = deploy / 'hyremote-qmake-consumer.exe'
     shutil.copy2(consumer_build / 'release' / exe.name, exe)
     shutil.copy2(prefix / 'lib/HyRemoteRemoteAccess.dll', deploy)
     crypto = list((openssl / 'bin').glob('libcrypto*.dll'))
     if len(crypto) != 1:
         raise RuntimeError('Expected one matching dynamic Crypto runtime')
-    shutil.copy2(crypto[0], deploy)
     run([bin_dir / 'windeployqt.exe', '--release', '--no-translations', exe], deploy, env)
+    shutil.copy2(crypto[0], deploy)  # retain the exact Crypto DLL after deployment
     if not (deploy / 'platforms/qwindows.dll').is_file():
         raise RuntimeError('Installed consumer lacks the deployed Windows Qt platform plugin')
     clean = os.environ.copy()
