@@ -155,3 +155,92 @@ typedef HyResult (HY_CALL *HyQuery)(
 A01 审签判据：确定单实例静态显式注册、无动态自动装载、现有 SDK 兼容边界和首期平台建议；A02 审签判据：接受上述明确布局、函数、能力/状态/错误与所有权/取消/线程模型，确认 P03–P06 各表仍独立设计并为实际运行硬前置。后续工程验收矩阵至少包括同平台纯 C 头布局与实际安装产物消费、未知 major/短表/缺函数/未知能力/错 Kit 拒绝，双实例单独生命周期、同步或并发取消、旧代次回调、重复 release、非零活动账本不得销毁、缺产品数据表不能监听，默认 RFB 独立四入口按原实际适用标准回归。复用源码既有测试与真实安装消费者；本轮完成设计源码对照，文档示意声明在云端 Linux x86-64 C11 语法及7个结构 sizeof、5个关键 offsetof 检查通过（不涉及产品 SDK、Windows ABI、符号/链接或真实行为）；所有新增正式 ABI/扩展产品测试 **NOT_RUN**。A04/A05 仍需单独批准实施范围及版本/资格、既有 Gate-D/Gate-I 不变。没有正式实施、签名动态装配、正式支持或发布授权。
 
 顺序：先审签该装配和拒绝边界，再分解既有接口改动与实际消费验证；不先发布扩展契约，不改本期 SDK 基线、已在办候选或发行权限。
+
+## P03：会话身份、宿主授权与撤权控制（独立设计增量，尚未审签）
+
+**批准边界和目标。** A01/A02 原设计冻结于 `5bff6cb86a9537da1edf2192b20661e918b86846`，本节只追加协议中立会话表候选，不改变已批准内容、Provider/Host 控制表的布局或 v1.0 既有字段。P03 归属产品研发需求 SR122，依赖 P01/P02；首期服务仍在宿主既有唯一Runtime中，未选择可选后端时公开SDK标准RFB保持原语义。P03只定义 Host 权威会话身份、授权及撤权的接口与状态；不规定具体远端身份认证协议、商用身份服务、密钥交换、网络发现或新加密方案，不把匿名RFB会话当个人身份。正式产品可选后端运行必须另有可信实际验证机制和P04–P06适用数据表，A04/A05及Gate-D/Gate-I仍为实施/版本门禁。
+
+### 1. 实际生产差额（同源 develop@5985feb5）
+
+| 代码证据 | 保留不变量与P03差额 |
+| --- | --- |
+| [RFB 安全配置启动](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/hyaccessinstance.cpp#L1310-L1396) | Host在建立传输前验证安全profile和凭据配置；未实现的加密模式确定性拒绝，不回退未加密/无认证。当前受信RFB实现内部使用专用配置及验证机制，不能把密码、文件路径、私有身份对象或其配置类型暴露成公共ABI。 |
+| [RFB 3.8安全协商](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/transport/hyrfbtransport.cpp#L1289-L1373) 与 [ServerInit/Normal](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/transport/hyrfbtransport.cpp#L1642-L1677) | 只有实际完成配置要求的安全协商、ClientInit和正常阶段后才匿名计“已连接”，错误版本或认证不进入正常会话；握手中的半连接不得算有效客户端。现有IP/Socket状态、连通性或Provider自报事件不是通用Host身份授权。 |
+| [有界客户端/断连](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/transport/hyrfbtransport.cpp#L991-L1083)、[输出保护失败处理](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/transport/hyrfbtransport.cpp#L891-L925) | 当前每客户端在受信实现内持有Socket和输入状态，断连或输出保护失败释放已按下键鼠、清会话后才报告断开；P03不能允许新Provider只报告关闭而不结算数据/输入/资源。 |
+| [共享计数层](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/hyaccessinstance.cpp#L348-L461)、[Host stop](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/hyaccessinstance.cpp#L1408-L1458) | 当前匿名ClientConnected/Disconnected增减聚合计数、驱动需求，Host stop先取消运行意图/监听恢复；可选后端需按Host授权会话账本派生唯一计数及实际需求，禁止另设Runtime或将未授权、重复、旧代次事件计入。显式stop后旧凭据/证据/消息不能复活会话。 |
+
+### 2. P03 v1.0 表：身份不是认证凭据
+
+保持A01/A02的 `HyHeader`、`HyResult`、`HyRun`、`HyInstance`、调用约定、x64自然对齐及既有返回码。下列为独立候选声明，非产品头文件。Provider查询 `query_table(run, kind=3, major=1, minor=0)` 获得 `HySessionProviderV1`；Host作为控制线程在create之后、prepare之前调用bind一次，为该Run注入 `HySessionHostV1`（kind=0x80000003 为Host侧表类型标识，不作为capability bit）。两表全部函数非空、版本1.0及最小尺寸检查通过才接受 SESSION 能力；任何缺表、错版本、短表、无可信Host验证器、无受保护输出或适用数据表时产品准备拒绝且不开监听。原控制表完全不变。
+
+```c
+/* Reuse the exact approved A01/A02 C scalar and header declarations. */
+typedef struct {
+    uint32_t size; uint32_t reserved;
+    HyInstance instance; uint64_t epoch; uint64_t session_id;
+} HySessionRefV1; /* 32; host-issued */
+typedef struct {
+    uint32_t size; uint32_t requested_rights;
+    uint64_t channel_id; uint32_t flags; uint32_t reserved;
+} HySessionRequestV1; /* 24; channel_id provider-local, never identity */
+typedef struct {
+    uint32_t size; uint32_t state;
+    uint64_t epoch; uint64_t session_id; uint64_t policy_revision;
+    uint32_t granted_rights; int32_t reason;
+    uint32_t flags; uint32_t reserved;
+} HySessionDecisionV1; /* 48; host-authoritative snapshot */
+typedef struct {
+    uint32_t size; uint32_t state;
+    uint64_t epoch; uint64_t session_id;
+    uint32_t pending_io; uint32_t callbacks_inflight;
+} HySessionPeerV1; /* 32; provider reports actual channel close for host settlement */
+typedef struct {
+    HyHeader h;
+    HyResult (HY_CALL *begin)(HyInstance, uint64_t epoch,
+                               const HySessionRequestV1 *, HySessionRefV1 *);
+    HyResult (HY_CALL *request_admission)(const HySessionRefV1 *);
+    HyResult (HY_CALL *read_decision)(const HySessionRefV1 *, HySessionDecisionV1 *);
+    HyResult (HY_CALL *activate)(const HySessionRefV1 *, uint64_t policy_revision);
+    HyResult (HY_CALL *note_peer_closed)(const HySessionRefV1 *, int32_t reason);
+} HySessionHostV1; /* 56 */
+typedef struct {
+    HyHeader h;
+    HyResult (HY_CALL *bind_host_session)(HyRun, const HySessionHostV1 *);
+    HyResult (HY_CALL *request_revoke)(HyRun, const HySessionRefV1 *, int32_t reason);
+    HyResult (HY_CALL *poll_peer)(HyRun, const HySessionRefV1 *, HySessionPeerV1 *);
+} HySessionProviderV1; /* 40 */
+```
+
+| 布局项 | 具体检查 |
+| --- | --- |
+| Ref32 | size@0、reserved@4、instance@8、epoch@16、session_id@24，Host非零、不重用的会话ID。全部读写按Ref三元组、真实注册Run和当前代次一起验证，不以指针、IP、用户显示名或channel_id代替身份。 |
+| Request24 | size@0、rights@4、channel_id@8、flags@16、reserved@20；后两字段为0，channel_id为Provider自身该Run内不重用的非零关联标识，不是身份、权限或认证结论。请求rights只表达希望获得的能力。 |
+| Decision48 | size/state@0/4、epoch@8、session_id@16、policy_revision@24、rights/reason@32/36、flags/reserved@40/44；由Host原子快照输出。revision非零且仅Host按会话单调更新，溢出即撤权、不重用；不等同用户真实身份。 |
+| Peer32 | size/state@0/4、epoch@8、session_id@16、pending_io/callbacks@24/28；供Host查实际对端状态，Provider报告非最终Host授权/结算证明。 |
+| 两函数表 | Host kind 0x80000003、size≥56、5函数偏移16/24/32/40/48；Provider kind3、size≥40、3函数偏移16/24/32。按共同版本表长访问，未知或短表fail closed，不跨ABI释放内存。所有输入结构只借用到调用返回，各输出由调用方提供，失败不得读部分输出。所有表与ref仅在所属Run生命周期内有效；跨实例、旧epoch、已关闭或未知ref不得重新授权。 |
+
+### 3. Host权威与会话事务
+
+- **身份账本与证据来源：** Host在 `begin` 成功时以实例/epoch签发非零匿名session_id，限定每Run的待决/有效会话数，任何重试按同一channel_id及相同请求去重（不创建第二ID，不把已关闭channel_id重启）。Host内部保留channel绑定与授权记录，必须由已登记、与本机已选信任策略匹配的验证器在独立Host掌控路径验证实际通道/握手/证据后写入。验证记录绑定本候选Ref、真实通道、安全策略/版本、当前代次及有效期限，并单次消费；Provider的连接通知、URL、匿名ID、自报“authenticated”、请求rights、自己生成的channel_id、裸远端声明、任意字符串均不是验证证据或认证票据。**此公共ABI刻意没有向Provider授予“认证成功”提交入口、密码或私钥查询、可信证据ID铸造接口。** 具体密码、TLS或其他身份验证实现留各自独立受审产品合同；若不能在真实应用中取得绑定到该通道的Host控制验证结果，则 SESSION 不得完成实际远程授权，不用本候选虚构认证机制。此设计是同进程可信Provider契约，不声称能抵御恶意宿主插件越过进程内隔离。
+- **授权判定：** request_admission只请求Host首次决策，允许非阻塞PENDING，Host根据真实验证、当前配置、目标/用户是否允许、输出保护、资源预算及会话权限审批给出全真或拒绝。初始无权；至少View权方可进入可选后端数据会话；Input权只有Host明确允许且后续P06有效，未知rights拒绝、不得默认放行。requested rights若不满足则明确POLICY_DENIED，不暗中把远程控制降成观察或把安全模式降低；用户明示重新请求观察应创建新会话。缺可信验证器、证据无效/过期/重复消费、过时revision、未就绪数据面均拒绝，Host不把Provider返回OK视为Host已审批。认证拒绝、协议/网络失败、Host策略拒绝分别分类，不把网络失败等同密码错误，不输出凭据、证据内文或对端原始reason。
+- **激活与计数：** read_decision返回Host原子快照，仅AUTHORIZED时可提出activate；Host在activate检查Ref、policy_revision未变、当前代次、实际安全通道就绪和后续数据表/Guard均已准入，原子转换ACTIVE。Provider只能在Host确认ACTIVE且该次权限仍有效时进入允许的数据传输：握手前不暴露画面、输入或敏感目标元数据。只有ACTIVE计入Host唯一匿名客户端计数和共享帧需求；授权待决、重复/旧事件、已撤权与已关闭不计数。授权时尚未进入ACTIVE不能请求实际frame lease；P04–P06在每次请求及真正投递之前以同一Ref和当前revision做最终检查，而不是仅使用一次缓存的授权结果。
+- **撤权与权限栅栏：** Host策略变化、服务stop、输出保护故障、真实断连、证据/资格失效、资源耗尽触发Host原子revoke；先使会话的权限成为0、推进policy_revision、停止新frame/输入admission与需求，一次性从计数移除，再异步调用request_revoke关闭对应通道，不能关闭同实例的其他有效会话。副本/异步投递在真正交付前核同一revision及Guard，已排队数据必须丢弃或完成经证明允许的受控结算；输入撤销由Host拥有权/安全释放驱动，不由断开方自行声称完成。已真正发送给远端的数据无法追回，撤权承诺从本地fence后不再准入/投递，不声称抹去远端历史。无实际可信协议和P05/P06栅栏证据时不发布“撤权已生效”资格。
+- **安全收口：** request_revoke非阻塞、幂等，在控制线程调用，不在session Host callback中回调Provider。note_peer_closed只通知真实对端已断开及原因，Host随即撤权，且不等于已清全部资源。poll_peer返回 Provider所见真实channel状态及尚未结束的IO/callback，Host结合A02线程及本次Ref自身lease、frame/输入未完成账本和实际target输入释放结果方可Closed；超时Quarantined，拒绝该会话任何新活动但不得假完成、销毁仍被持有对象或强行卸载。单一Run最终停止仍满足A02实际所有计数(线程、回调、lease、listener)结算。Closed或Quarantined的ID不可复活，须重连新begin/新session/新证据。
+
+### 4. 候选编号、状态、时序和预算
+
+| 类型 | 确定候选值和边界 |
+| --- | --- |
+| rights | bit0 VIEW=1，bit1 INPUT=2（必须同时VIEW且P06获审/可用），0是无权；未知位拒绝。Host政策可在新会话请求时拒绝组合，运行中撤权先移除所有有效权限；首期不在线升级或切换授权。 |
+| Decision.state | 0 PENDING（无权）、1 AUTHORIZED（已Host审查，未Active）、2 ACTIVE（唯一计数入口）、3 REVOKING（无权）、4 CLOSED（已结算，终态）、5 QUARANTINED（无权，安全收口未证实，禁止复活）。初始begin生成PENDING；PENDING失败、超期、断连、stop直接到REVOKING，不能伪造AUTHORIZED。任何失效从AUTHORIZED/ACTIVE进入REVOKING，只有实际结算到CLOSED，预算超时进入QUARANTINED。 |
+| Peer.state | 0 OPEN_OR_CLOSING、1 CLOSED_PROVEN（Provider确认本channel无未完成IO/callback）、2 UNCONFIRMED；异常状态拒绝。Provider不拥有最终Decision.state。 |
+| reason | 0 NONE，1 VERIFIER_UNAVAILABLE，2 AUTH_REJECTED，3 POLICY_DENIED，4 STALE_OR_REPLAY，5 DEADLINE，6 TRANSPORT_LOST，7 RESOURCE_LIMIT，8 HOST_STOP，9 OUTPUT_PROTECTION_FAILED；其他未知以内部失败处理，保留A02 HyResult全部取值，不新增非协议中立错误数据。主动正常断开可reason=0，实际连接/安全故障应归类，不能把APP/网络拒绝改称AUTH_REJECTED；Provider只提供断开原因候选，Host只有掌握真实认证拒绝证据才可输出AUTH_REJECTED。 |
+| 每Run实际限制 | 候选基础策略待决+有效+撤回中最多8个（参照当前公开RFB上限，单独可选配置更低，无法分配直接RESOURCE_LIMIT；不得因撤权中未清理而释放其资源槽位）；一个Run只允许一个channel_id→Ref，ID单调不重用，闭合ID不需保存无限墓碑，按该Run的单调channel序列的最大已接纳值及当前有界索引拒绝重放。分配请求必须由Provider绑定的串行短入口排序。默认Host待决/已授权未激活合计10秒，以Host单调时钟从begin开始，超期拒绝和清理；仅候选可选Provider，不覆盖内建RFB原阶段时限。关闭预算复用已审A02、不得强行清理；真实平台资格再测。 |
+
+函数结果约定：begin只在Ref与待决账本实际创建成功时返回OK，同一请求的有界重试允许返回同一仍有效Ref；request_admission返回PENDING表示已提交决策、OK也只表示已接受请求（必须read_decision），read_decision成功返回OK与当前一致快照。activate在Host已经确认ACTIVE及传入revision未变时返回OK，同一Ref/revision重复调用仅幂等成功；否则按实际权限/版本/状态返回A02错误，失败不产生计数。note_peer_closed接受已关联Ref的实际断开通知后返回OK并触发Host撤权，已进入撤权的重复通知不重复结算；旧epoch不重新激活。request_revoke重复调用只收同一会话，poll_peer返回OK表示快照有效，不表示终态。所有非OK必须按A02定义处理，输出buffer不得在失败时读取。
+
+时序：bind并验证接口/能力/可信验证器 → begin(PENDING，无权) → Host掌握的真实验证与request_admission → AUTHORIZED（不可发frame/input） → activate(真实链路已就绪且当前revision) → ACTIVE。然后Host revoke/对端正常断连/失败 → 原子fence（无权、去计数）→ Provider request_revoke/poll_peer → Host和Provider的资源/输入双重真实结算 → CLOSED；不能证实则QUARANTINED。Host session函数由Provider worker非阻塞进入线程安全的有界账本，输出来自单次锁或一致快照；不得阻塞网络或等待控制线程/用户，返回PENDING后有限轮询或经内部事件唤醒，避免忙等。Host动作调用Provider仅在外层串行控制路径，不在callback/锁内重入。运行代次/版本/fence的顺序先于任何业务数据，Ref只标识会话不等同授权或认证凭据。
+
+### 5. P03审签验收与后续依赖
+
+P03独立设计出口是审查Ref签发、可信验证器权威、权限状态/撤权与会话容量、表及线程合同的完整性；不要求把P04帧格式、P05Guard契约、P06输入映射或正式身份验证机制偷做成占位实现。后续实际P03验证至少包含：合法可验证通道完整Pending→Authorized→Active→Revoking→Closed；匿名/错误/已过期证据、无验证器、伪造Provider自报、重复session/旧epoch/ref、跨实例、过时policy_revision、半开状态与容量耗尽均不得计数/输出；未配置依真实公开RFB的既有正反认证及独立安装路径回归；缺合格P04/P05/P06适用数据表无监听；撤权后无新frame/input及安全结算，由P04–P06接续真实契约和适用测试。不允许只靠PoC或虚构验证器宣称已具产品身份授权/公网能力。设计检查：将冻结A01/A02与本节的文档示意C声明组合，在云端Linux x86-64 C11的语法检查、6个新增结构sizeof与6个关键offset断言均通过；这不是产品源码、独立安装SDK、Windows ABI或真实鉴权/撤权行为证据，正式实现测试均NOT_RUN。冻结A01/A02证据保持不变。本节仅为新增技术审签候选。
