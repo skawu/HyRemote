@@ -244,3 +244,164 @@ typedef struct {
 ### 5. P03审签验收与后续依赖
 
 P03独立设计出口是审查Ref签发、可信验证器权威、权限状态/撤权与会话容量、表及线程合同的完整性；不要求把P04帧格式、P05Guard契约、P06输入映射或正式身份验证机制偷做成占位实现。后续实际P03验证至少包含：合法可验证通道完整Pending→Authorized→Active→Revoking→Closed；匿名/错误/已过期证据、无验证器、伪造Provider自报、重复session/旧epoch/ref、跨实例、过时policy_revision、半开状态与容量耗尽均不得计数/输出；未配置依真实公开RFB的既有正反认证及独立安装路径回归；缺合格P04/P05/P06适用数据表无监听；撤权后无新frame/input及安全结算，由P04–P06接续真实契约和适用测试。不允许只靠PoC或虚构验证器宣称已具产品身份授权/公网能力。设计检查：将冻结A01/A02与本节的文档示意C声明组合，在云端Linux x86-64 C11的语法检查、6个新增结构sizeof与6个关键offset断言均通过；这不是产品源码、独立安装SDK、Windows ABI或真实鉴权/撤权行为证据，正式实现测试均NOT_RUN。冻结A01/A02证据保持不变。本节仅为新增技术审签候选。
+
+## P04–P06：保护画面、交付Guard与宿主安全输入（联合独立审签候选）
+
+本增量归属 SR122，接续 P03 设计候选 `58420ae4e130e62f7b5cb667c7ec7e42f73d966f`，不修改 A01/A02 已批准字节或 P03 候选。首期仅受信同进程、显式登记、单实例单传输后端，平台/Kit资格方案沿已批准A01/A02；不引入协议、商业实现、GPU跨ABI、终端硬件性能承诺或新无条件支持配置。下列 C 声明均为设计文档示意，沿 A01/A02/P03 已定义的类型、x64自然对齐、共同版本/表长检查及 HyResult 值；不是产品头文件。实际用户远程会话只有在 P03 的真实Host验证器及本节适用表、实际安全契约、正式安装/Kit资格均满足才能启用。不能用签名/PoC/静态布局结果替代上述真实资格。
+
+### 1. 真实生产路径与必须保留的不变量
+
+| 现有源码（精确 develop@5985feb5） | 设计映射/不足 |
+| --- | --- |
+| [RemoteFrame](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/core/include/hyremote/core/frame.hpp) / [FrameStorage](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/core/include/hyremote/core/storage.hpp) | 当前immutable storage anchor允许最后引用在任意线程释放，裸plane pointer不能超出storage寿命；PTS是内容时间，requestTime仅诊断；damage Unknown/FullFrame/Regions空列表不可混用。跨界不传C++对象，Host须掌握真实storage与租约。 |
+| [水印帧装饰器](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/detail/hywatermarkframedecorator.cpp) / [RFB served frame](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/transport/hyrfbtransport.cpp#L804-L866) | RGBA plane宽高/stride/bytes验证、合成后独立不可变存储、失败拒绝输出；源damage不再代表合成像素，现RFB按实际served picture重新比较。可选后端不能接到raw capture，也不能自行宣布掩膜或水印已生效；公开默认RFB不因本设计退化。 |
+| [Transport](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/core/include/hyremote/core/transport.hpp) / [Runtime计数及需求](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/hyaccessinstance.cpp#L348-L461) | existing `enqueueFrame` 必须bounded/nonblocking，Core容量为waiting+dispatch持有；传输侧另负慢端/排队责任。Host可选保护处理沿唯一Runtime受控有界工作，不另起Core Session或全局capture调度器。 |
+| [中立输入](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/core/include/hyremote/core/input.hpp) / [Core输入投递](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/core/src/hysession.cpp#L468-L500) | source pixel grid、DPR仅元数据、逻辑键与UTF-8文本分离；Core的sink->post不是实际GUI事件已交付，不能用此计数关闭输入撤权。 |
+| [RFB键鼠持有与释放](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/transport/hyrfbtransport.cpp#L1832-L1907) / [共享输入队列准入](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/detail/hyinputmailboxadmission_p.h) | 现RFB跨客户端按持有计数释放，正常队列64、受保护释放储备136；保留其默认公开行为。首期可选输入采用Host单一owner（多owner扩展另审），必须从实际已交付的持有账本完成释放、不能盲发任意释放或报告已清零。 |
+
+### 2. 共同注册、会话/代次/保护版本和前置
+
+| 表 | 提议 v1.0 准入 |
+| --- | --- |
+| Provider FRAME kind4（cap bit2） | query_table 返回 Host→Provider frame offer 表；只接收 P04 保护完成的 metadata+唯一lease，不直接拷出raw图像。必须与Guard kind5共同验证。 |
+| Provider GUARD kind5（cap bit3） | 提供按Ref绑定Host Guard、撤回pending与真实使用读回；绑定Host表kind 0x80000005，Host侧kind不作为能力位。借用现有 A02 Host release_lease 回调，旧控制表尺寸不变。 |
+| Provider INPUT kind6（cap bit4） | Host→Provider bind_host_input，注入Host表kind 0x80000006。只在P03明确请求INPUT、真实Host互斥owner和目标释放机制可用时启用；视图仍必须有SESSION/FRAME/GUARD。 |
+| 调用顺序 | A02 inspect/create → query各所需表并检查header/kind/签名/size/能力位一致 → bind P03/P05/必要P06 Host表（同Run，生命周期内immutable、不得跨实例）→ Host根据P03真实验证器、输出保护、适用输入目标、资源预算验证prepare/start。任一必要表缺失、未知major、短表、错误Kit、无Host保护或真实授权，显式选择fail closed/offline，不回落RFB。未选择可选后端仍走既有内建RFB。 |
+
+Ref使用P03三元组，所有数据调用需另核当前policy_revision；viewport_revision由Host按规范化画面几何及实际目标变化生成非零、递增且不重用；每个epoch内每Run的offer_seq、lease_id、guard_id分别由Host唯一发行且不跨Ref重复；输入sequence按Ref由唯一Provider入口串行接纳，不从指针/时钟推断ID。防重放检查绑定Run/Ref/epoch/当前权限版本，计数溢出拒绝新事务并重建新代次。只允许当前有效Host授权和对应保护数据；政策/目标变化先撤权和fence，不假设旧frame缓存自动合规。
+
+### 3. P04：保护后的 CPU 帧表与真实像素契约
+
+Host在现有Runtime的数据边界先完成：源storage/尺寸/格式/布局/PTS合法检查 → 在目标对应物理像素坐标系上归一化旋转镜像及透明度 → 按Host实际选定保护策略（敏感区域覆盖、输出限制及水印）进行合成 → 产生不可变的最终CPU storage → 按最终保护像素及相同policy/viewport比较或退化为整帧damage → 再签发Ref绑定的offer/lease。若策略明确“不需要”某项保护才允许省略；策略缺失、坐标不确定、区域越界/溢出、转换/掩膜/水印失败不能输出未保护帧，禁止传原始plane或仅提示警告。掩膜覆盖先完成，后水印只可叠加自身允许的文字，不得读取或恢复被覆盖区域；保护后的CPU每像素alpha必须不透明、RGB不保留原敏感色值，紧密行无源padding/未初始化字节。若Host尚未具备真实敏感区域权威或所需策略不能执行，则该配置未资格并拒绝可选运行、不得以当前RFB的水印能力冒称已有完整敏感屏蔽。
+
+```c
+typedef struct { uint32_t x, y, width, height; } HyDamageRectV1; /* 16 */
+typedef struct {
+    uint32_t size; uint32_t flags;
+    uint64_t epoch, session_id, policy_revision, frame_id;
+    uint64_t offer_seq, viewport_revision, pts_ns; HyLease lease;
+    uint32_t width, height, stride, pixel_format, alpha_mode;
+    uint32_t damage_kind, damage_count, pts_source, dpr_num, dpr_den;
+    uint64_t bytes; const HyDamageRectV1 *damage;
+} HyProtectedFrameV1; /* 128 */
+typedef struct {
+    HyHeader h;
+    HyResult (HY_CALL *offer_frame)(HyRun,const HySessionRefV1 *,
+                                    const HyProtectedFrameV1 *);
+} HyFrameProviderV1; /* 24 */
+```
+
+| 布局/编码 | 固定候选值 |
+| --- | --- |
+| Frame128 | size/flags@0/4；epoch/session/revision/frame_id@8/16/24/32；offer_seq/viewport_revision/pts_ns/lease@40/48/56/64；width/height/stride/pixel_format/alpha_mode@72/76/80/84/88；damage_kind/count/pts_source/dpr_num/dpr_den@92/96/100/104/108；bytes@112，damage pointer@120。flags及所有未定义位0。frame_id保留Core接受后的非零内容身份，offer_seq另标识本次交付，不能用时间或地址代替。 |
+| 像素与几何 | 唯一首期格式 pixel_format=1 RGBA8888（内存R,G,B,A，每像素4字节）、alpha_mode=1 OPAQUE，width/height正值、stride=width*4、bytes=stride*height，以64位checked multiplication并核宿主实际内存/预算；Host输出upright像素及与之匹配的viewport，不传裸GPU或底层原始storage。DPR为正的约化有理数num/den（1..65535），只做元数据；坐标真实width/height权威。不能安全表示转换后的几何时拒绝。 |
+| PTS / damage | PTS始于本Host monotonic域，pts_ns为相对Run建立时选定的Host monotonic共同零点的内容ns（零点不得在当前Run内重置）；source=1 completion、2 render、3 presentation，合法源时间若早于共同零点或无法无损表示为非负ns则拒绝。不能用request time冒充内容；offer_seq不由PTS排序。damage_kind=0 Unknown、1 FullFrame、2 Regions；前两种count=0/pointer=NULL；Regions count=0准确表示完成可比的最终画面无变化（pointer=NULL），大于0必须每个rect正宽高、在目标边界内、checked x+width/y+height，最多256个；比较不足、保护/geometry变化或超限使用FullFrame，未知不得被解释成不变。 |
+| 借用及资格 | frame描述/rects只借用到offer_frame返回；Provider只能复制经保护的metadata，FrameProvider header最小24、函数@16。它没有raw buffer入口。共享相同policy/viewport保护产物只允许Host内部复用immutable同一storage，仍为每个有效Ref单独计lease/guard/权限；不同保护策略、实例或代次不得复用。真实敏感覆盖边界、帧几何/PTS/damage、保护前后对比及故障拒绝属于正式测试，尚非通过。 |
+
+offer_frame由既有有界Runtime数据接线调用，Core dispatch不等待掩膜/编码/网络/GUI。若保护处理无法在已有线程受控完成，Host使用有界本实例处理队列（不另建采集Session），对慢端丢弃旧waiting保护候选并优先新画面；不能在Core dispatch上阻塞等待工作线程。frame状态另由P05 ledger保护，P04不承诺显示/时延或物理呈现。
+
+### 4. P05：只读 lease、最终交付 Guard 与真实撤权结算
+
+```c
+typedef struct {
+    uint32_t size; uint32_t flags;
+    HyLease lease; uint64_t bytes; uint32_t stride, reserved;
+    const uint8_t *data;
+} HyMappedPlaneV1; /* 40 */
+typedef struct {
+    uint32_t size; uint32_t flags;
+    HyLease lease; uint64_t epoch, session_id, policy_revision, offer_seq;
+    uint64_t requested_wire_bytes;
+} HyDeliveryRequestV1; /* 56 */
+typedef struct {
+    uint32_t size; uint32_t reserved;
+    uint64_t guard_id; HyLease lease; uint64_t wire_budget;
+} HyDeliveryGuardV1; /* 32 */
+typedef struct {
+    uint32_t size; uint32_t outcome;
+    uint64_t guard_id, actual_wire_bytes, pending_wire_bytes;
+} HyDeliveryEndV1; /* 32 */
+typedef struct {
+    uint32_t size; uint32_t state;
+    uint64_t epoch, session_id;
+    uint32_t queued_frames, held_leases, in_flight_guards, pending_io;
+    uint64_t held_bytes, pending_wire_bytes;
+} HyFrameUsageV1; /* 56 */
+typedef struct {
+    HyHeader h;
+    HyResult (HY_CALL *map_read)(const HySessionRefV1 *,uint64_t policy_revision,
+                                  HyLease,HyMappedPlaneV1 *);
+    HyResult (HY_CALL *begin_delivery)(const HySessionRefV1 *,
+                                      const HyDeliveryRequestV1 *,HyDeliveryGuardV1 *);
+    HyResult (HY_CALL *end_delivery)(const HySessionRefV1 *,const HyDeliveryEndV1 *);
+} HyGuardHostV1; /* 40 */
+typedef struct {
+    HyHeader h;
+    HyResult (HY_CALL *bind_host_guard)(HyRun,const HyGuardHostV1 *);
+    HyResult (HY_CALL *request_drop)(HyRun,const HySessionRefV1 *,uint64_t old_revision);
+    HyResult (HY_CALL *poll_usage)(HyRun,const HySessionRefV1 *,HyFrameUsageV1 *);
+} HyGuardProviderV1; /* 40 */
+```
+
+| 布局/值 | 规则 |
+| --- | --- |
+| Map40 | size/flags@0/4、lease/bytes@8/16、stride/reserved@24/28、data@32；指针只读有效至该确切lease安全归还，且只能映射P04保护产物，不能从lease获得源FrameStorage或修改像素。 |
+| Request56、Guard32、End32 | Request size/flags@0/4、lease/epoch/session/revision/offer_seq/requested_wire_bytes@8/16/24/32/40/48；Guard size/reserved@0/4、guard_id/lease/budget@8/16/24；End size/outcome@0/4、guard_id/actual/pending@8/16/24。所有未知flags/reserved拒绝。End outcome=0 no_write、1 partial_or_accepted、2 transport_error，actual≤预算，no_write需actual=0；只证明该次本地非阻塞传输提交实际接受字节，不表示网络ACK或远端呈现。 |
+| Usage56及表 | size/state@0/4、epoch/session@8/16、queued/leases/guards/pending_io@24/28/32/36、held/pending wire bytes@40/48；state=0 running、1 draining、2 quiescent、3 unconfirmed。两个函数表size≥40、函数@16/24/32。Provider使用快照不是Host最终结算判据，映射不跨分配/free。 |
+
+**Lease 状态与所有权。** Host从已保护的immutable storage持有真实shared lifetime锚，登记Ref+revision+offer_seq与唯一lease，先处于OFFERING；offer_frame必须bounded/nonblocking且不主动递归调用Host，OK为承诺接收所有权，随后Host标记HELD；WOULD_BLOCK或错误则不得保存描述/lease，Host释放provisional记录。Provider worker在返回同步与Host提交间遇OFFERING（map_read、begin_delivery或release）只返回PENDING，按有限退避/工作唤醒重试，不能忙等、不能提前读取。HELD时 map仅在当前Ref/权限revision有效时提供只读plane，允许按约定跨worker持有直到匹配release；每个映射借用期必须由Provider真实结算。一旦取得lease，归还必须使用已批准A02的 `release_lease(instance, epoch, lease)` 一次成功归还（该ID在Host账本绑定到原Ref，不以当前权限变化阻止合法清理），重复或不匹配返回STALE_EPOCH/BAD_STATE且不再次free；若仍有guard/异步使用未完，返回BAD_STATE、不能提前归还。编码/复制/队列并不解除原lease责任：任何衍生可发送数据必须仍绑定同一Ref/保护版本/offer及有效lease；完整丢弃或完成所有发送/借用后归还。如果实际Provider必须持久缓存或跨帧压缩参考，另审其可撤回及资源上限；本候选未授权脱离lease的缓存。Host只能在所有真实引用清零后回收storage，并由所有者处理实际线程亲和性。无账本、错误Kit、无安全保护版本或旧epoch的读/交付请求拒绝。
+
+**Guard 最终交付与撤权两阶段。** 每次向实际socket或经资格证明的最终本地非阻塞传输提交点写入保护数据（包括每块局部发送），必须持有Host签发的一次性guard。编码/应用队列接纳不是最终发送；不得在取得guard后只把数据放进无fence的Provider异步队列再延迟实际write，后续真实write仍需当时新guard。begin_delivery在Host与P03同一个原子准入栅栏上核ACTIVE、VIEW、当前revision、offer/lease、最终保护产物及byte-budget；只接受正字节且≤本次预算，guard只允许一次有界非阻塞write，不可网络等待、不跨线程移转、不跨回调保留，不得用一个guard循环发多个包。成功grant不是用户已接收；end_delivery必须报告本次实际结果并在所有退出/异常路径归还guard（旧revision仍允许结算，不得凭旧guard申请下一次发送）；字节超额、重复/未知guard或事实不一致故障，撤权而不能继续发送。
+
+F0：P03 Host原子撤销rights、提高revision、关闭新frame/guard/map/input准入并去计数；此前未进入guard的编码和pending queue必须丢弃，不许再取得旧guard。F1：已在F0前取得guard的极短有界提交属于唯一在途区，必须真实end_delivery（允许未发送返回）并按策略取消/丢弃Provider和传输待发队列、关闭旧通道、归还所有leases，结合P06实际释放及Host in-flight账本结算后才确认本地撤权完成。**F0关闭新准入，F1完成最终本地输出栅栏**；不得提前声称已关闭/撤权完成，也不承诺撤回F0前已提交到OS或远端的数据。没有证明在途结束/队列关闭与引用结清，只能按P03/A02 Quarantined保留对象、禁止新运行/卸载，不能强杀对象、回收仍持有storage或把Provider声明当证明。Host无法对同地址空间恶意Provider强制阻止它自建网络或复制数据，本设计以经审查、受信且符合Guard合同的装配为前提，不是操作系统隔离或DRM。资格测试必须实际注入F0与write竞态，证明旧数据在F1后无本地提交，并诚实区分已在途的数据。
+
+**最小明确预算（首期候选，A04/A05根据实际资格冻结）：** Host已有dispatch waiting容量不变；可选保护工作队列每实例最多2个waiting，处理中最多1个；每有效Ref最多2个HELD/OFFERING leases、同一时间最多1个guard；每Run最多3个独立最终CPU缓冲且全部保护工作/最终buffer总增量预算≤64MiB（已计入provisional、处理中、共享storage不可重复计成释放，每Ref引用亦独立计数）；单次guard≤64KiB。Provider每Ref衍生编码队列≤4MiB、未完成socket数据≤1MiB，按可编解码分片/队列上界预先验证，不够则WOULD_BLOCK、丢弃未交付旧帧或拒绝本配置，不盲扩内存、关保护或等待Core；可用byte预算及实际采用值由Host/Provider共同验证，不能靠Provider虚报低值。以上用于首期受控1080p CPU测试的有界候选，并非4K、所有Kit或吞吐/时延承诺。慢端隔离在同一个Runtime内，每Ref上限、丢弃/需求从真实有效session和当前可用容量得出；任一慢端/断连不得导致其他已授权观看者或整个采集服务误停，同一帧未能保护时则按Host全体保护策略拒绝相关输出。相关量测以实际队列/分配/关闭证据为准。
+
+### 5. P06：中立输入与真正目标端释放栅栏
+
+```c
+typedef struct {
+    uint32_t size, kind;
+    uint64_t epoch, session_id, policy_revision, sequence, viewport_revision;
+    uint32_t width, height, dpr_num, dpr_den;
+    int64_t x_q32, y_q32, scroll_x_q32, scroll_y_q32;
+    uint32_t key, button, action, modifiers, text_bytes, reserved;
+    const uint8_t *text_utf8;
+} HyInputV1; /* 128 */
+typedef struct {
+    uint32_t size, state;
+    uint64_t epoch, session_id, policy_revision, accepted_seq, delivered_seq;
+    uint32_t queued, held_keys, held_buttons, pending_releases;
+} HyInputOutcomeV1; /* 64 */
+typedef struct {
+    HyHeader h;
+    HyResult (HY_CALL *post_input)(const HySessionRefV1 *,const HyInputV1 *);
+    HyResult (HY_CALL *read_input_outcome)(const HySessionRefV1 *,HyInputOutcomeV1 *);
+} HyInputHostV1; /* 32 */
+typedef struct {
+    HyHeader h;
+    HyResult (HY_CALL *bind_host_input)(HyRun,const HyInputHostV1 *);
+} HyInputProviderV1; /* 24 */
+```
+
+| 布局/值 | 严格候选定义 |
+| --- | --- |
+| Input128 | size/kind@0/4；epoch/session/revision/sequence/viewport_revision@8/16/24/32/40；width/height/dpr_num/dpr_den@48/52/56/60；x/y/scrollx/scrolly signed Q32.32@64/72/80/88；key/button/action/modifiers/text_bytes/reserved@96/100/104/108/112/116；text pointer@120。Q32.32为物理帧像素坐标、wheel为逻辑步长；已核实真实viewport下按现有边缘夹紧/映射规则，无二次DPR。超出控制支持范围、不合理wheel绝对值>120步/事件、未知值、未用字段非0、无效或旧viewport均拒绝。 |
+| Kind/键 | kind=1 MOVE,2 BUTTON,3 SCROLL,4 KEY,5 TEXT；button=1 LEFT,2 MIDDLE,3 RIGHT；action=0 none,1 DOWN,2 UP,3 REPEAT（只KEY且必须已有真实owner持有）；modifiers bit0 Shift、1 Control、2 Alt、3 Meta、4 CapsLock、5 NumLock，未知位拒绝，Host以自身实际持有/锁状态决定有效值，不相信Provider自报。key=0无效，1..21依次 Enter/Escape/Tab/Backspace/DeleteForward/Insert/Home/End/PageUp/PageDown/Left/Right/Up/Down/Space/Shift/Control/Alt/Meta/CapsLock/NumLock；22..31 Digit0..9，32..57 A..Z，58..69 F1..12，与现有逻辑键对应，不暴露平台VK/keysym/Qt Key。 |
+| 事件字段与文本 | MOVE只坐标、viewport与modifiers；BUTTON另button和DOWN/UP；SCROLL另wheel（至少一轴非0）；KEY只逻辑键/action/modifiers；TEXT仅严格合法UTF-8非空、modifiers=0、≤4096字节（无NUL、不接受未配对码点或非法编码），文本不推导键/修饰状态、不记录。非Pointer事件viewport_revision/width/height/dpr及coordinates均为0；非TEXT text_bytes=0/text=NULL。所有reserved=0；输入文本只在调用内借用，Host接纳前有界复制到本实例队列，不记录凭据、键入原文或对端消息；清理后不保留原文。 |
+| Outcome64/表 | size/state@0/4，epoch/session/revision/accepted/delivered@8/16/24/32/40，queued/held keys/buttons/pending release@48/52/56/60；state=0 idle,1 active,2 draining,3 settled,4 quarantined。此快照由Host实际递送账本产生，不引用Provider自报或Core posted计数。两表kind分别0x80000006/6、size≥32/24，Host函数@16/24、Provider函数@16。 |
+
+**最终输入权威。** Host在P03审批INPUT时原子保留同一Runtime实例唯一的输入owner，其他观察会话无输入权限；忙时拒绝请求INPUT而非自动降级。现有内建RFB多客户端按持有引用释放的实现保持原样，不能借此宣称新可选Provider支持多owner。post_input只允许ACTIVE、当前Ref/current-policy revision、实际Host授予的INPUT/owner及目标仍有效，sequence由Provider在该Ref有界串行提交、Host严格连续接纳（从1、重复拒绝；WOULD_BLOCK不前移，Provider不得无声跳过按键/释放，只能有限重试或结束会话），验收真实输入对象及最新已向本Ref发放的保护viewport；geometry改变则拒绝旧grid的pointer消息，对安全终端释放仍按实际已交付账本执行。不能用Provider声称的DPR、地理位置或设备标识替代Host权限。真实交付前目标/UI线程再核Ref/epoch/policy/owner/focus/viewport；输入在队列接受与真正GUI dispatch之间授权失效就丢弃未交付事件。接受返回OK只表示Host接纳，对应accepted_seq；实际目标完成逻辑派发才更新delivered_seq/held ledger（丢弃与失败需单独可观测，delivered_seq是最后实际完成号，不得被用作所有较早序号都成功的证明）。目标不可达、丢焦点、安全异常、用户撤权、stop或通道断连触发P03撤权；具体适配器必须有真实GUI派发/释放完成内部确认，现有Core InputSink::post 的计数不够。不得因此更改已发布Core虚表或伪造目标ack。
+
+**释放与有界队列。** 普通输入候选队列64，Host按现有逻辑键69+按钮3、普通在途最多64证明受保护释放储备136适用于单owner（已实际检查InputMailboxAdmission代码）；需要区分未执行press、实际Target已交付press与待清理release，不能把队列接受当实际按下。逻辑状态从实际已交付到目标的KeyDown/ButtonDown更新，重复KEY不增加持有计数，普通UP按同Ref已接纳的逻辑影子账本（包含已入列但尚未派发的DOWN）识别匹配并保留释放储备；实际GUI持有账本与该影子账本独立，不能用影子状态冒称已派发。若DOWN在F0前实际未派发，清理时不得为此合成无匹配release。队列压力不得吞掉真实匹配release。F0先关外部输入准入，丢弃未交付普通事件（保留实际交付记录），只由Host内部产生已交付远程按下状态对应的匹配release，在目标所属线程按顺序释放、不外推任意本机OS按键释放，也不清理非本Ref所属的本地/其他用户输入，不赋予任何Provider“合成Host释放”权限。撤权F1必须实际确认全部Host生成release已派发/目标状态清零；在进入目标分发的竞态必须用Host admission gate串行fence与投递账本：F0前已进入的有限UI dispatch允许结算并随后释放，F0后不进入新的非release dispatch。Host不得等待同步GUI调用阻塞Core；在有限关闭预算超时或目标已销毁且无法证明持有态消失时标记quarantine，禁止新owner、不能声称释放完成。只有匹配Ref的实际held=0、pending释放=0、in-flight callbacks=0、旧队列不可再进入，且P05与P03其余资源真实结清，才确认关闭或允许新owner。
+
+### 6. 一次性联合设计复审与真实实施验收入口
+
+| 联合场景 | 必须观察到的结果（后续正式验收，不是本次已验证） |
+| --- | --- |
+| A01/A02+P03准入正反 | 精确平台/Kit、独立安装C ABI真实符号和版本、短表/错major/错Kit/无可信验证器/缺必需table拒绝无监听；实际合法通道Pending→Authorized→Active与真实匿名标准RFB默认，未授权/伪造Provider通知/重放零画面零输入。 |
+| P04保护画面 | 测试图+敏感区域+水印真实保护后的像素与宿主本机不修改；同一raw帧不同保护策略不复用，rect/stride/bytes overflow、策略不可用、透明/行padding、resize/rotation、PTS和三态damage正反例；断言不可取得raw lease，旧策略缓存不得发送。 |
+| P05 Guard/lease/backpressure | 无匹配Ref/跨实例/旧代次/旧revision无法map与begin，provisional及双release不产生free/UAF；慢端/队列满时真实bytes上界、其他viewer持续、Core不等待。P03撤权并发真实write：F0拒绝新guard、F1目标队列实际关闭且在途结算，在F1之后无本地提交，尚未释放/线程未退失败为Quarantined无卸载；不把内核/远端呈现混为通过。 |
+| P06输入 | 实际目标press/release、未按键释放、TEXT UTF-8与恶意长度、错viewport/revision/owner、队列满和异步fence，GUI收到真实匹配release且无后续旧按键/按钮，其他会话/本机输入不被误释放；目标失效未实际完成则隔离而非“全清”。复用现有Widgets/Quick/独立标准RFB适用真实测试。 |
+| 发布资格 | A04/A05明确实际实施范围和预算、支持平台与真实消费矩阵后再准入；Windows x64 MSVC Qt6.8.3为首个候选、6.12.1与Linux GCC x86-64后续独立、Qt5.15.2现有默认回归不等于扩展资格，ARM/其他ABI仍未纳入。P04–P06只作为独立增量技术审签，不改A01/A02已批准选择，不授权正式实现/合入/发行。本轮将A01/A02+P03及P04–P06文档示例声明联合做Linux x86-64 C11语法检查，P04–P06新增14个sizeof、16个关键offset断言均通过；正式新ABI/保护/Guard/输入与实际安装产品资格均NOT_RUN。 |
+
