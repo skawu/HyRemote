@@ -1041,7 +1041,11 @@ struct AccessInstance::Impl
         }
         QString storeError;
         std::unique_ptr<QLockFile> legacyLock;
-        if (!instanceScope && QFileInfo(storePath).exists()) {
+        if (!instanceScope) {
+            // Do not open a path observed absent: a named claimant could create
+            // a marker and policy between the existence check and an unlocked read.
+            if (!QFileInfo(storePath).exists())
+                return;
             legacyLock = lockLegacyStore(paths.stateDir.value);
             if (!legacyLock) {
                 watermarkRestored = false; // a transient external lock must be retryable while stopped
@@ -1476,18 +1480,25 @@ bool AccessInstance::start()
         const detail::HostPaths paths = m_impl->hostPaths();
         std::unique_ptr<QLockFile> legacyLock;
         bool allowed = paths.stateDir.isSet() && paths.stateDir.ok();
+        bool noPolicyToClear = false;
         if (allowed && !m_impl->instanceScope) {
             const QString directory = paths.stateDir.value;
             if (m_impl->watermark.policy.enabled && !QDir().mkpath(directory))
                 allowed = false;
-            if (allowed && (m_impl->watermark.policy.enabled || QFileInfo(detail::watermarkStorePath(paths)).exists())) {
-                legacyLock = lockLegacyStore(directory);
-                allowed = bool(legacyLock);
+            if (allowed) {
+                // An absent legacy policy is already cleared. Do not call remove
+                // without the shared lock if a named instance creates it afterward.
+                noPolicyToClear = !m_impl->watermark.policy.enabled
+                    && !QFileInfo(detail::watermarkStorePath(paths)).exists();
+                if (!noPolicyToClear) {
+                    legacyLock = lockLegacyStore(directory);
+                    allowed = bool(legacyLock);
+                }
             }
         }
-        const bool persisted = allowed && (m_impl->watermark.policy.enabled
+        const bool persisted = allowed && (noPolicyToClear || (m_impl->watermark.policy.enabled
                                    ? detail::saveWatermarkPolicy(paths, m_impl->watermark.policy)
-                                   : detail::clearWatermarkPolicy(paths));
+                                   : detail::clearWatermarkPolicy(paths)));
         if (!persisted) {
             m_impl->setError(ErrorCode::InvalidConfiguration,
                              QStringLiteral("the selected state directory could not persist the explicit watermark "

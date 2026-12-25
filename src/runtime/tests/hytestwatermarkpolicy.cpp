@@ -931,11 +931,17 @@ void checkNamedInstanceScopes()
         request.enabled = true;
         request.text = QStringLiteral("legacy");
         check(legacy.setWatermarkPolicy(request), QStringLiteral("legacy watermark configured"));
-        check(!legacy.start() && !QFile::exists(QDir(c.path()).filePath(QStringLiteral("watermark.policy"))),
-              QStringLiteral("legacy write cannot cross an external scope lock"));
+        check(!legacy.start() && legacy.lastError().has_value()
+                && legacy.lastError()->message.contains(QStringLiteral("could not persist"))
+                && !QFile::exists(QDir(c.path()).filePath(QStringLiteral("watermark.policy"))),
+              QStringLiteral("legacy persistence explicitly refuses an external scope lock"));
         external.unlock();
-        check(!legacy.start() && QFile::exists(QDir(c.path()).filePath(QStringLiteral("watermark.policy"))),
-              QStringLiteral("legacy write resumes after lock release"));
+        // This target-less fixture cannot open a listener; persistence is deliberately
+        // checked independently before the target/compositor admission gate.
+        check(!legacy.start() && legacy.lastError().has_value()
+                && !legacy.lastError()->message.contains(QStringLiteral("could not persist"))
+                && QFile::exists(QDir(c.path()).filePath(QStringLiteral("watermark.policy"))),
+              QStringLiteral("legacy persistence resumes; target-less listener still fails"));
         if (hadState)
             qputenv("HYREMOTE_STATE_DIR", oldState);
         else
