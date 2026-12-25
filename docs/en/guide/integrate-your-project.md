@@ -648,3 +648,7 @@ Your project depends on exactly one external input, **`<HYREMOTE_SDK_ROOT>`**.
 - Troubleshooting: `docs/guide/troubleshooting.md`
 - Real open-source integration studies (pristine upstream + Generic payload): `examples/real-world/`
 - Architecture and input model (reference, not entry points): `docs/architecture.md`, `docs/input-model.md`
+
+### Named host instances (C++)
+
+Before configuring a watermark, call `access.setInstanceScope("line-a", existingStateDir)`. Use a 1–64 character lowercase ASCII identifier (letters, digits, underscores or hyphens; start with a letter or digit) and a dedicated existing writable absolute directory. IDs cannot be duplicated in the process; a directory belonging to another instance or an unowned legacy watermark store is rejected. Reopen the same ID and directory after restart and preserve the scope marker. If authentication is used, explicitly select the instance's own descriptor and password file inside that directory; do not rely on process-wide environment variables. Password transactions and the other integration routes' named-scope configuration remain separate work. Legacy single-instance behavior is unchanged. Do not start on a false return; diagnostics refuse invalid scopes rather than falling back to other state.

@@ -46,6 +46,17 @@ QString resolvedPath(const QDir &base, const QString &value)
                                   : QDir::cleanPath(base.absoluteFilePath(value));
 }
 
+bool inInstanceDirectory(const QString &path, const QString &directory, QString &error)
+{
+    if (directory.isEmpty())
+        return true; // legacy deployment, no scope requested
+    const QFileInfo info(path);
+    if (info.isFile() && !info.isSymLink() && info.canonicalPath() == directory)
+        return true;
+    error = QStringLiteral("a security material file is outside the named instance scope or unusable");
+    return false;
+}
+
 bool loadPassword(const QString &path, QByteArray &password, QString &error)
 {
     QFile file(path);
@@ -118,7 +129,7 @@ void SecurityDescriptor::clearSecret() noexcept
 
 std::optional<SecurityDescriptor> loadSecurityDescriptor(const QString &descriptorFile,
                                                          Runtime::SecurityProfile profile,
-                                                         QString &error)
+                                                         QString &error, const QString &instanceDirectory)
 {
     error.clear();
     if (profile == Runtime::SecurityProfile::Insecure) {
@@ -127,6 +138,8 @@ std::optional<SecurityDescriptor> loadSecurityDescriptor(const QString &descript
     }
 
     const QString descriptorPath = QDir::cleanPath(QFileInfo(descriptorFile).absoluteFilePath());
+    if (!inInstanceDirectory(descriptorPath, instanceDirectory, error))
+        return std::nullopt;
     QFile file(descriptorPath);
     if (!file.open(QIODevice::ReadOnly)) {
         error = QStringLiteral("security descriptor is missing or unreadable");
@@ -195,7 +208,8 @@ std::optional<SecurityDescriptor> loadSecurityDescriptor(const QString &descript
 
     const QDir descriptorDir(QFileInfo(descriptorPath).absolutePath());
     const QString passwordPath = resolvedPath(descriptorDir, passwordValue);
-    if (!loadPassword(passwordPath, descriptor.password, error))
+    if (!inInstanceDirectory(passwordPath, instanceDirectory, error)
+        || !loadPassword(passwordPath, descriptor.password, error))
         return std::nullopt;
 
     if (profile == Runtime::SecurityProfile::AuthenticatedEncrypted) {
@@ -208,7 +222,9 @@ std::optional<SecurityDescriptor> loadSecurityDescriptor(const QString &descript
 
         descriptor.certificateFile = resolvedPath(descriptorDir, certificateValue);
         descriptor.privateKeyFile = resolvedPath(descriptorDir, privateKeyValue);
-        if (!readableRegularFile(descriptor.certificateFile, "certificateFile", error)
+        if (!inInstanceDirectory(descriptor.certificateFile, instanceDirectory, error)
+            || !inInstanceDirectory(descriptor.privateKeyFile, instanceDirectory, error)
+            || !readableRegularFile(descriptor.certificateFile, "certificateFile", error)
             || !readableRegularFile(descriptor.privateKeyFile, "privateKeyFile", error)) {
             return std::nullopt;
         }

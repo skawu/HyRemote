@@ -55,7 +55,7 @@ bool resolveOne(const QString &explicitValue, const char *environmentName,
         return true;
     }
 
-    const QString fromEnvironment = environmentValue(environmentName);
+    const QString fromEnvironment = environmentName ? environmentValue(environmentName) : QString();
     if (!fromEnvironment.isEmpty()) {
         const QString cleaned = QDir::cleanPath(QFileInfo(fromEnvironment).absoluteFilePath());
         if (validate && !validate(cleaned)) {
@@ -91,13 +91,13 @@ bool resolveOne(const QString &explicitValue, const char *environmentName,
 } // namespace
 
 HostPaths resolveHostPaths(const QString &explicitConfigFile, const QString &explicitStateDir,
-                           const QString &explicitSecretFile)
+                           const QString &explicitSecretFile, bool allowAmbient)
 {
     HostPaths paths;
 
     // A configuration file that cannot be used leaves nothing to anchor: the state directory and the secret
     // reference are intentionally not guessed from a half-known deployment, so the callers cannot half-start.
-    if (!resolveOne(explicitConfigFile, kConfigEnv, QString(), QString(), paths.configFile,
+    if (!resolveOne(explicitConfigFile, allowAmbient ? kConfigEnv : nullptr, QString(), QString(), paths.configFile,
                     QStringLiteral("configuration file"), &isReadableFile)) {
         return paths;
     }
@@ -105,15 +105,15 @@ HostPaths resolveHostPaths(const QString &explicitConfigFile, const QString &exp
     // A configuration-relative state directory is anchored to the configuration file's own directory, so a
     // deployment can move the pair together without touching the process working directory.
     QString configRelativeState;
-    if (paths.configFile.isSet())
+    if (allowAmbient && paths.configFile.isSet())
         configRelativeState = QFileInfo(paths.configFile.value).absolutePath() + QStringLiteral("/state");
 
     // The state directory and the secret reference are independent features: a broken state directory must
     // not hide a usable secret mount, so its failure is recorded on its own selection and resolution goes on.
-    resolveOne(explicitStateDir, kStateEnv, configRelativeState,
-               QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation),
+    resolveOne(explicitStateDir, allowAmbient ? kStateEnv : nullptr, configRelativeState,
+               allowAmbient ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) : QString(),
                paths.stateDir, QStringLiteral("state directory"), &isUsableStateDirectory);
-    resolveOne(explicitSecretFile, kSecretEnv, QString(), QString(), paths.secretFile,
+    resolveOne(explicitSecretFile, allowAmbient ? kSecretEnv : nullptr, QString(), QString(), paths.secretFile,
                QStringLiteral("secret file"), &isReadableFile);
 
     return paths;

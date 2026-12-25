@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 
 #include <cstdio>
@@ -61,6 +62,24 @@ int main()
         return 4;
     }
     descriptor.reset();
+
+    const QString scopedDirectory = QFileInfo(temp.path()).canonicalFilePath();
+    descriptor = loadSecurityDescriptor(authenticatedPath, SecurityProfile::Authenticated, error, scopedDirectory);
+    if (!check(descriptor.has_value(), "local material in named scope loads"))
+        return 14;
+    descriptor.reset();
+    QTemporaryDir foreign;
+    const QString foreignPassword = foreign.filePath(QStringLiteral("other.txt"));
+    const QString escapedDescriptor = temp.filePath(QStringLiteral("escaped.conf"));
+    if (!check(foreign.isValid() && writeFile(foreignPassword, QByteArray("testpw")),
+               "foreign material fixture exists")
+        || !check(writeFile(escapedDescriptor, QByteArray("version=1\ncredentialId=other\npasswordFile=")
+            + foreignPassword.toUtf8() + QByteArray("\n")), "cross-scope reference created"))
+        return 15;
+    if (!check(!loadSecurityDescriptor(escapedDescriptor, SecurityProfile::Authenticated, error, scopedDirectory)
+               && error.contains(QStringLiteral("scope")) && !error.contains(QStringLiteral("testpw")),
+               "named instance refuses a foreign secret before loading it"))
+        return 16;
 
     const QString longPasswordPath = temp.filePath(QStringLiteral("long-password.txt"));
     if (!check(writeFile(longPasswordPath, QByteArray("123456789\n")), "long password fixture created"))
