@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLockFile>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTextStream>
@@ -917,6 +918,31 @@ void checkNamedInstanceScopes()
             qputenv("HYREMOTE_STATE_DIR", oldState);
         else
             qunsetenv("HYREMOTE_STATE_DIR");
+    }
+    {
+        // Use the real cross-process lock protocol, not a fake state flag.
+        const QByteArray oldState = qgetenv("HYREMOTE_STATE_DIR");
+        const bool hadState = qEnvironmentVariableIsSet("HYREMOTE_STATE_DIR");
+        qputenv("HYREMOTE_STATE_DIR", c.path().toUtf8());
+        QLockFile external(QDir(c.path()).filePath(QStringLiteral(".hyremote-instance.lock")));
+        check(external.tryLock(0), QStringLiteral("external scope lock acquired"));
+        AccessInstance legacy;
+        WatermarkPolicyRequest request;
+        request.enabled = true;
+        request.text = QStringLiteral("legacy");
+        check(legacy.setWatermarkPolicy(request), QStringLiteral("legacy watermark configured"));
+        check(!legacy.start() && !QFile::exists(QDir(c.path()).filePath(QStringLiteral("watermark.policy"))),
+              QStringLiteral("legacy write cannot cross an external scope lock"));
+        external.unlock();
+        check(!legacy.start() && QFile::exists(QDir(c.path()).filePath(QStringLiteral("watermark.policy"))),
+              QStringLiteral("legacy write resumes after lock release"));
+        if (hadState)
+            qputenv("HYREMOTE_STATE_DIR", oldState);
+        else
+            qunsetenv("HYREMOTE_STATE_DIR");
+        AccessInstance newScope;
+        check(!newScope.setInstanceScope(QStringLiteral("scope-c"), c.path()),
+              QStringLiteral("legacy persisted state cannot be silently adopted"));
     }
     {
         QFile damaged(QDir(b.path()).filePath(QStringLiteral("watermark.policy")));
