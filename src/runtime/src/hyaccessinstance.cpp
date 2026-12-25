@@ -1464,11 +1464,19 @@ bool AccessInstance::start()
     std::unique_ptr<LegacyStateUse> legacyUse;
     if (!m_impl->instanceScope) {
         const auto paths = m_impl->hostPaths();
-        legacyUse = std::make_unique<LegacyStateUse>();
-        if (!paths.stateDir.ok() || !legacyUse->acquire(paths.stateDir.value)) {
-            m_impl->setError(ErrorCode::InvalidConfiguration,
-                             QStringLiteral("the selected state directory belongs to a named instance"));
-            return false;
+        if (paths.stateDir.ok()) {
+            legacyUse = std::make_unique<LegacyStateUse>();
+            if (!legacyUse->acquire(paths.stateDir.value)) {
+                m_impl->setError(ErrorCode::InvalidConfiguration,
+                                 QStringLiteral("the selected state directory belongs to a named instance"));
+                return false;
+            }
+        } else if (!m_impl->watermarkExplicit && m_impl->watermark.ok()) {
+            // The selection may have become unusable after the restore probe.
+            // Preserve the existing fail-closed restore/persistence contracts;
+            // do not misdiagnose every invalid legacy path as a named collision.
+            m_impl->watermark.error = QStringLiteral("the selected state directory cannot restore a stored watermark "
+                                                    "policy; check its path and permissions");
         }
     }
 
