@@ -444,6 +444,21 @@ void QmlRemoteAccess::applyWatermark(HyRemote::detail::WatermarkPolicyRequest re
     emit watermarkChanged();
 }
 
+bool QmlRemoteAccess::hasEffectiveEndpoint() const noexcept
+{
+    return m_hasEffectiveEndpoint;
+}
+
+QString QmlRemoteAccess::effectiveListenAddress() const
+{
+    return m_effectiveListenAddress;
+}
+
+int QmlRemoteAccess::effectivePort() const noexcept
+{
+    return m_effectivePort;
+}
+
 QmlRemoteAccess::State QmlRemoteAccess::state() const noexcept
 {
     return m_state;
@@ -493,6 +508,17 @@ void QmlRemoteAccess::subscribeToRuntimeNotifications()
     };
 
     ::HyRemote::Runtime::RuntimeNotificationHandlers handlers;
+    // Status notifications include actual bind/rebind facts even when the public state does not
+    // change. Always marshal to the owner thread and re-read the latest Runtime truth; never
+    // enter application QML from a Runtime callback or replay a queued older endpoint.
+    handlers.statusChanged = [guard](const ::HyRemote::Runtime::RuntimeStatusNotification &) {
+        if (!guard)
+            return;
+        QMetaObject::invokeMethod(guard.data(), [guard] {
+            if (guard)
+                guard->refreshRuntimeEndpoint();
+        }, Qt::QueuedConnection);
+    };
     handlers.stateChanged = [marshal](::HyRemote::Runtime::AccessState) {
         marshal(&QmlRemoteAccess::applyRuntimeState);
     };
@@ -548,17 +574,72 @@ void QmlRemoteAccess::dispatchRuntimeNotification(void (QmlRemoteAccess::*apply)
         Qt::QueuedConnection);
 }
 
+void QmlRemoteAccess::refreshRuntimeEndpoint()
+{
+    if (!m_access)
+        return;
+
+    const auto snapshot = m_access->statusSnapshot();
+    // A state transition has its existing ordered notification path (count/error before state).
+    // Let that path update the current endpoint and state together before queued user delivery.
+    if (mapState(snapshot.state) == m_state)
+        applyRuntimeEndpoint(snapshot);
+}
+
+void QmlRemoteAccess::applyRuntimeEndpoint(const ::HyRemote::Runtime::RuntimeStatusSnapshot &snapshot)
+{
+    const bool valid = snapshot.state == ::HyRemote::Runtime::AccessState::Running
+        && snapshot.effectiveListenAddress.has_value() && snapshot.effectivePort.has_value();
+    const QString address = valid ? snapshot.effectiveListenAddress->toString() : QString{};
+    const int port = valid ? static_cast<int>(*snapshot.effectivePort) : 0;
+    if (valid == m_hasEffectiveEndpoint && address == m_effectiveListenAddress && port == m_effectivePort)
+        return;
+
+    m_hasEffectiveEndpoint = valid;
+    m_effectiveListenAddress = address;
+    m_effectivePort = port;
+    // A QML property can synchronously call enabled=false from its NOTIFY handler. Do not
+    // introduce that re-entry while AccessInstance is still inside start/stop or publishing a
+    // lifecycle notification. Getters are already coherent; the new signal is delivered once
+    // the owner event loop can safely run application code, using the latest tuple.
+    if (m_endpointNotificationQueued)
+        return;
+
+    m_endpointNotificationQueued = true;
+    const QPointer<QmlRemoteAccess> guard(this);
+    QMetaObject::invokeMethod(this, [guard] {
+        if (guard)
+            guard->publishEffectiveEndpoint();
+    }, Qt::QueuedConnection);
+}
+
+void QmlRemoteAccess::publishEffectiveEndpoint()
+{
+    m_endpointNotificationQueued = false;
+    if (m_notifiedHasEffectiveEndpoint == m_hasEffectiveEndpoint
+        && m_notifiedEffectiveListenAddress == m_effectiveListenAddress
+        && m_notifiedEffectivePort == m_effectivePort)
+        return;
+
+    m_notifiedHasEffectiveEndpoint = m_hasEffectiveEndpoint;
+    m_notifiedEffectiveListenAddress = m_effectiveListenAddress;
+    m_notifiedEffectivePort = m_effectivePort;
+    // No access to this object after a user handler can destroy it.
+    emit effectiveEndpointChanged();
+}
+
 void QmlRemoteAccess::applyRuntimeState()
 {
     if (!m_access)
         return;
 
-    const State nextState = mapState(m_access->state());
-    if (nextState == m_state)
-        return;
-
+    const auto snapshot = m_access->statusSnapshot();
+    const State nextState = mapState(snapshot.state);
+    const bool changed = nextState != m_state;
     m_state = nextState;
-    emit stateChanged();
+    applyRuntimeEndpoint(snapshot);
+    if (changed)
+        emit stateChanged();
 }
 
 void QmlRemoteAccess::applyRuntimeClientCount()
