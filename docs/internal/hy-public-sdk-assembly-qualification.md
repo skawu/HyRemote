@@ -369,9 +369,9 @@ typedef struct {
 
 **Guard 最终交付与撤权两阶段。** 每次向实际socket或经资格证明的最终本地非阻塞传输提交点写入保护数据（包括每块局部发送），必须持有Host签发的一次性guard。编码/应用队列接纳不是最终发送；不得在取得guard后只把数据放进无fence的Provider异步队列再延迟实际write，后续真实write仍需当时新guard。begin_delivery在Host与P03同一个原子准入栅栏上核ACTIVE、VIEW、当前ViewGrant/ViewEpoch、当前有效的保护viewport_revision（通过lease/offer账本核验）、offer/lease、最终保护产物及byte-budget；只接受正字节且≤本次预算，guard只允许一次有界非阻塞write，不可网络等待、不跨线程移转、不跨回调保留，不得用一个guard循环发多个包。成功grant不是用户已接收；end_delivery必须报告本次实际结果并在所有退出/异常路径归还guard（旧revision仍允许结算，不得凭旧guard申请下一次发送）；字节超额、重复/未知guard或事实不一致故障，撤权而不能继续发送。
 
-针对View撤权F0：P03 Host原子撤销View并级联Control、分别提高独立Epoch、关闭新frame/guard/map/input准入并去计数；单独Control撤权只关旧Control输入，不改变合法ViewGrant/ViewEpoch、帧或计数。此前未进入guard的编码和pending queue必须丢弃，不许再取得旧guard。F1：已在F0前取得guard的极短有界提交属于唯一在途区，必须真实end_delivery（允许未发送返回）并按策略取消/丢弃Provider和传输待发队列、关闭旧通道、归还所有leases，结合P06实际释放及Host in-flight账本结算后才确认本地撤权完成。**F0关闭新准入，F1完成最终本地输出栅栏**；T0/T1/T2见下文端到端边界。不得提前声称已关闭/撤权完成，也不承诺撤回F0前已提交到OS或远端的数据。没有证明在途结束/队列关闭与引用结清，只能按P03/A02 Quarantined保留对象、禁止新运行/卸载，不能强杀对象、回收仍持有storage或把Provider声明当证明。Host无法对同地址空间恶意Provider强制阻止它自建网络或复制数据，本设计以经审查、受信且符合Guard合同的装配为前提，不是操作系统隔离或DRM。资格测试必须实际注入F0与write竞态，证明旧数据在F1后无本地提交，并诚实区分已在途的数据。
+针对View撤权T0（Host PolicyFence，本文原输出F0）：P03 Host原子撤销View并级联Control、分别提高独立Epoch、关闭受影响的frame/guard/map/input新准入并去计数；单独Control撤权只关旧Control输入，不改变合法ViewGrant/ViewEpoch、帧或计数。此前未进入guard的编码和pending queue必须丢弃，不许再取得旧guard。T0前已取得guard且与实际write交错的极短有界提交属于唯一在途区，必须真实end_delivery（允许未发送返回）；T1由受影响Peer真实有序最终提交域（网络对象所属线程）消费barrier并拒绝旧Epoch未来入队，实际取消/丢弃旧传输待发队列，无法选择性清除旧TLS缓冲时中止受影响连接，不以应用队列为空、postEvent、STOP_ACK、bytesWritten或远端确认代替。T1不是所有引用已结算：T2还须聚合T1、P06真实匹配释放、已进入Qt调用和Host/Provider实际资源账本；全会话关闭才要求其对应全部leases、callbacks、worker及网络对象引用清零。不得提前声称已关闭/撤权完成，也不承诺追回内核、在途或远端已见数据。未证T1/T2分别记录REVOKE_UNCONFIRMED/Quarantined，保留对象、拒绝新活动或卸载，不强杀对象、回收仍持有storage或以Provider声明代替实际结算。受信同地址空间Provider的接口合同并非OS隔离或DRM。资格测试实际注入T0与write竞态，证明T0之后首次资格检查拒旧、T1之后没有旧数据本地提交，并诚实区分已在途数据。
 
-**最小明确预算（首期候选，A04/A05根据实际资格冻结）：** Host已有dispatch waiting容量不变；可选保护工作队列每实例最多2个waiting，处理中最多1个；每有效Ref最多2个HELD/OFFERING leases、同一时间最多1个guard；每Run最多3个独立最终CPU缓冲且全部保护工作/最终buffer总增量预算≤64MiB（已计入provisional、处理中、共享storage不可重复计成释放，每Ref引用亦独立计数）；单次guard≤64KiB。Provider每Ref衍生编码队列≤4MiB、未完成socket数据≤1MiB，按可编解码分片/队列上界预先验证，不够则WOULD_BLOCK、丢弃未交付旧帧或拒绝本配置，不盲扩内存、关保护或等待Core；可用byte预算及实际采用值由Host/Provider共同验证，不能靠Provider虚报低值。以上用于首期受控1080p CPU测试的有界候选，并非4K、所有Kit或吞吐/时延承诺。慢端隔离在同一个Runtime内，每Ref上限、丢弃/需求从真实有效session和当前可用容量得出；任一慢端/断连不得导致其他已授权观看者或整个采集服务误停，同一帧未能保护时则按Host全体保护策略拒绝相关输出。相关量测以实际队列/分配/关闭证据为准。
+**最小明确预算（首期中立候选，A04/A05根据实际资格冻结）：** Host已有dispatch waiting容量不变；可选保护工作队列每实例最多2个waiting，处理中最多1个；每有效Ref最多2个HELD/OFFERING leases，同一时间最多1个guard；每Run最多3个独立最终CPU缓冲且全部保护工作/最终buffer总增量预算≤64MiB（已计入provisional、处理中、共享storage不可重复计成释放，每Ref引用亦独立计数）；单次guard≤64KiB。Provider每Ref衍生编码队列≤4MiB、未完成socket数据≤1MiB仅为中立受控夹具的候选分项上界，不能与更严已有产品预算叠加或替换。既有 V8 Native Profile 受管128MiB、raw96MiB、每Peer network pending512KiB上限不变；实际单Peer pending合计包含应用发送队列、TLS明文及密文缓冲和必要预留，衍生编码数据若属待发队列也计入512KiB，绝不只限socket或把4MiB与1MiB相加；受管128MiB核算真实Raw/Privacy/Lease/Codec/TLS峰值，raw96MiB独立满足，64MiB增量不得使其越限。Qt GPU/OS driver另行实测如实报告。适用更严约束时按其最小值预留与拒准入；在预算不足时WOULD_BLOCK、丢弃未交付旧帧或拒绝本配置，不盲扩内存、关闭保护或阻塞Core。候选1080p CPU边界不是4K、所有Kit或吞吐/时延资格，具体采用值由Host/Provider真实测量验证且不得靠Provider自报。任一慢端/断连不得导致其他已授权观看者或整个采集服务误停，输出保护不合格时按Host策略拒绝。
 
 ### 5. P06：中立输入与真正目标端释放栅栏
 
@@ -409,11 +409,13 @@ typedef struct {
 
 **最终输入权威。** Host在P03审批INPUT时原子保留同一Runtime实例/实际Scope冲突域唯一的输入owner（Host ControlArbiter现场优先），其他观察会话无输入权限；忙时拒绝请求INPUT而非自动降级。现有内建RFB多客户端按持有引用释放的实现保持原样，不能借此宣称新可选Provider支持多owner。post_input只允许ACTIVE、当前完整Ref/ControlGrant/ControlEpoch（并关联可用ViewGrant）、实际Host授予的INPUT/owner及目标仍有效，sequence由Provider在该Ref和ControlGrant/Epoch有界串行提交、Host严格连续接纳（从1、重复拒绝；WOULD_BLOCK不前移，Provider不得无声跳过按键/释放，只能有限重试或结束会话），验收真实输入对象及最新已向本Ref发放的保护viewport；geometry改变则拒绝旧grid的pointer消息，对安全终端释放仍按实际已交付账本执行。不能用Provider声称的DPR、地理位置或设备标识替代Host权限。真实交付前目标/UI线程再核Ref/Target/Scope/ControlGrant/ControlEpoch/owner/现场优先/联锁/focus/viewport；输入在队列接受与真正GUI dispatch之间授权失效就丢弃未交付事件；现场物理输入、操作员优先或宿主联锁触发Control-only revoke，View合法时继续输出，不能误停。接受返回OK只表示Host接纳，对应accepted_seq；实际目标完成逻辑派发才更新delivered_seq/held ledger（丢弃与失败需单独可观测，delivered_seq是最后实际完成号，不得被用作所有较早序号都成功的证明）。目标不可达、丢焦点、安全异常、用户撤权、stop或通道断连触发P03按作用范围撤权（明确Control-only和View级联Control的差异）；具体适配器必须有真实GUI派发/释放完成内部确认，现有Core InputSink::post 的计数不够。不得因此更改已发布Core虚表或伪造目标ack。
 
-**释放与有界队列。** 普通输入候选队列64，Host按现有逻辑键69+按钮3、普通在途最多64证明受保护释放储备136适用于单owner（已实际检查InputMailboxAdmission代码）；需要区分未执行press、实际Target已交付press与待清理release，不能把队列接受当实际按下。逻辑状态从实际已交付到目标的KeyDown/ButtonDown更新，重复KEY不增加持有计数，普通UP按同Ref已接纳的逻辑影子账本（包含已入列但尚未派发的DOWN）识别匹配并保留释放储备；实际GUI持有账本与该影子账本独立，不能用影子状态冒称已派发。若DOWN在F0前实际未派发，清理时不得为此合成无匹配release。队列压力不得吞掉真实匹配release。F0先关外部输入准入，丢弃未交付普通事件（保留实际交付记录），只由Host内部产生已交付远程按下状态对应的匹配release，在目标所属线程按顺序释放、不外推任意本机OS按键释放，也不清理非本Ref所属的本地/其他用户输入，不赋予任何Provider“合成Host释放”权限。撤权F1必须实际确认全部Host生成release已派发/目标状态清零；在进入目标分发的竞态必须用Host admission gate串行fence与投递账本：F0前已进入的有限UI dispatch允许结算并随后释放，F0后不进入新的非release dispatch。Host不得等待同步GUI调用阻塞Core；在有限关闭预算超时或目标已销毁且无法证明持有态消失时标记quarantine，禁止新owner、不能声称释放完成。只有匹配Ref/旧ControlGrant的实际held=0、pending释放=0、in-flight callbacks=0、旧队列不可再进入，才确认Control SETTLED及允许新owner；单独控制撤权不得等合法View的P05资源清零。全会话关闭才须P05和P03全部真实结清。
+**释放与有界队列。** 普通输入候选队列64，Host按现有逻辑键69+按钮3、普通在途最多64证明受保护释放储备136适用于单owner（已实际检查InputMailboxAdmission代码）；需要区分未执行press、实际Target已交付press与待清理release，不能把队列接受当实际按下。逻辑状态从实际已交付到目标的KeyDown/ButtonDown更新，重复KEY不增加持有计数，普通UP按同Ref已接纳的逻辑影子账本（包含已入列但尚未派发的DOWN）识别匹配并保留释放储备；实际GUI持有账本与该影子账本独立，不能用影子状态冒称已派发。若DOWN在T0前实际未派发，清理时不得为此合成无匹配release。队列压力不得吞掉真实匹配release。T0先关外部输入准入，丢弃未交付普通事件（保留实际交付记录），只由Host内部产生已交付远程按下状态对应的匹配release，在目标所属线程按顺序释放、不外推任意本机OS按键释放，也不清理非本Ref所属的本地/其他用户输入，不赋予任何Provider“合成Host释放”权限。T2输入结算必须实际确认全部Host生成release已派发/目标状态清零；在进入目标分发的竞态必须用Host admission gate串行fence与投递账本：T0前已进入的有限UI dispatch允许结算并随后释放，T0后不进入新的非release dispatch。Host不得等待同步GUI调用阻塞Core；在有限关闭预算超时或目标已销毁且无法证明持有态消失时标记quarantine，禁止新owner、不能声称释放完成。只有匹配Ref/旧ControlGrant的实际held=0、pending释放=0、in-flight callbacks=0、旧队列不可再进入，才确认Control SETTLED及允许新owner；单独控制撤权不得等合法View的P05资源清零。全会话关闭才须P05和P03全部真实结清。
 
-### 6. T0/T1/T2端到端证据与非等价边界
+### 6. T0/T1/T2既有 Host 撤权合同与独立末端呈现证据
 
-T0为实际终端接收/呈现前的身份、Target/Scope和当前ViewGrant/ViewEpoch最后检查：已批准保护帧的Ref/Grant/Epoch/viewport元数据必须由受信可选传输在真实授权通道绑定并传至末端；View撤销时真实终端更新fence、遮蔽旧缓存/禁止旧epoch帧再提交显示，不能只验证Host队列。失联/无法证实终端已执行遮蔽则断链并标NOT_RUN/未知，不追溯消除已见像素；内建标准RFB兼容不宣称具备新增末端细粒度Grant栅栏。T1为Host侧实际writer：真实有Guard的本地最终非阻塞write及F0/F1竞态/待发送队列结算，以真实writer观测计数据/错误，不把应用队列、编码完成或远端画面等同writer。T2为Host最终实际目标输入投递/匹配release及真实GUI完成证据，不以Transport/Host接受或Core posted当目标派发，更不当作工业业务命令/设备实际执行成功；业务联锁、运行结果、安全反馈由产品原业务权威独立提供。本候选的所有T0/T1/T2真实验收均未执行；无法提供适用真实消费者/末端安全栅栏时显式拒绝将此新扩展标为正式支持。
+既有 Human D-REVOKE=A 保持不变（见 [公共权威裁决记录](https://github.com/skawu/HyRemote/issues/1041#issuecomment-7092458004)、[技术可行性及预算约束](https://github.com/skawu/HyRemote/issues/1041#issuecomment-7092586821)）：**T0=Host PolicyFence**，即设备Host原子禁止旧Grant的新lease、最终发送资格检查及Qt受控执行开始，不由远端呈现决定；仅T0前已通过FinalCheck/guard与实际write交错的有限在途工作可进入T0–T1过渡窗口。**T1=受影响Peer最终用户态发送域真正执行撤权barrier**，实际writer在其网络线程拒旧、按需abort不可选择清除的旧TLS应用缓冲、已入域工作完成实际结算；不能从postEvent、bytesWritten、队列为空或远端确认推断T1。**T2=按撤权作用域整体结算**，聚合必要T1、已开始的Qt受控执行、真实匹配held释放及相关session/lease/callback/线程/网络对象引用；Control-only不等待合法View结束或无关Viewer关停；不能证明清零时保持REVOKE_UNCONFIRMED/Quarantined，不能报告已撤权/已卸载。RoutePermit撤销仍是路由层事件，不充当设备Host权威。实际目标输入派发或匹配release不等于设备实际业务执行，业务联锁/运行结果由原业务权威独立提供。
+
+**独立终端呈现证据 P-RENDER（不是T0/T1/T2）：** 真实消费者的身份、Target/Scope、ViewGrant/ViewEpoch与viewport元数据须由受信可选传输在合法通道绑定并传至末端；撤权时实际终端更新fence、遮蔽缓存并拒旧epoch再次提交显示。失联或不可证实遮蔽时断链并记NOT_RUN/未知，不追溯消除已见像素；内建标准RFB不宣告这种新增细粒度末端能力。P-RENDER、真实T0/T1/T2及扩展产品资格均未执行；没有适用实际消费者或安全栅栏不宣告扩展支持，不以宿主证据替代末端实证。
 
 ### 7. 一次性联合设计复审与真实实施验收入口
 
@@ -421,7 +423,33 @@ T0为实际终端接收/呈现前的身份、Target/Scope和当前ViewGrant/View
 | --- | --- |
 | A01/A02+P03准入正反 | 精确平台/Kit、独立安装C ABI真实符号和版本、短表/错major/错Kit/无可信验证器/缺必需table拒绝无监听；实际合法通道Pending→Authorized→Active与真实匿名标准RFB默认，跨Target/Scope/未知Grant、未授权/伪造Provider通知/重放零画面零输入；现场优先、同Scope冲突Control拒绝、Control-only保留View及计数、View撤回级联Control。 |
 | P04保护画面 | 测试图+敏感区域+水印真实保护后的像素与宿主本机不修改；同一raw帧不同保护策略不复用，rect/stride/bytes overflow、策略不可用、透明/行padding、resize/rotation、PTS和三态damage正反例；Completed/Unchanged/Unavailable准确，Unavailable遮蔽旧图/旧Delta，恢复新保护Full基线；断言不可取得raw lease，旧策略缓存不得发送。 |
-| P05 Guard/lease/backpressure | 无匹配Ref/跨实例/旧代次/旧revision无法map与begin，provisional及双release不产生free/UAF；慢端/队列满时真实bytes上界、其他viewer持续、Core不等待。P03撤权并发真实write：F0拒绝新guard、F1目标队列实际关闭且在途结算，在F1之后无本地提交，尚未释放/线程未退失败为Quarantined无卸载；T0实际末端拒旧帧，T1实际writer及真实撤权栅栏，不把内核/远端呈现混为通过。 |
-| P06输入 | 实际目标press/release、未按键释放、TEXT UTF-8与恶意长度、错viewport/revision/owner、队列满和异步fence，GUI收到真实匹配release且无后续旧按键/按钮，本地现场优先引发Control-only撤回而View保留，其他会话/本机输入不被误释放，T2真实GUI派发不等同业务执行；目标失效未实际完成则隔离而非“全清”。复用现有Widgets/Quick/独立标准RFB适用真实测试。 |
+| P05 Guard/lease/backpressure | 无匹配Ref/跨实例/旧代次/旧revision无法map与begin，provisional及双release不产生free/UAF；慢端/队列满时真实bytes上界、其他viewer持续、Core不等待。P03撤权并发真实write：T0拒绝新guard、T1实际writer域消费barrier并结算其旧应用待发与在途工作，在T1之后无旧数据本地提交，尚未释放/线程未退失败为Quarantined无卸载；P-RENDER独立实际末端拒旧帧，T0/T1实际Host栅栏、T2范围内完整结算，不把内核/远端呈现混为通过。 |
+| P06输入 | 实际目标press/release、未按键释放、TEXT UTF-8与恶意长度、错viewport/revision/owner、队列满和异步fence，GUI收到真实匹配release且无后续旧按键/按钮，本地现场优先引发Control-only撤回而View保留，其他会话/本机输入不被误释放，T2聚合必要T1、GUI实际派发/held释放及会话资源结算，不等同业务执行；目标失效未实际完成则隔离而非“全清”。复用现有Widgets/Quick/独立标准RFB适用真实测试。 |
 | 发布资格 | A04/A05明确实际实施范围和预算、支持平台与真实消费矩阵后再准入；Windows x64 MSVC Qt6.8.3为首个候选、6.12.1与Linux GCC x86-64后续独立、Qt5.15.2现有默认回归不等于扩展资格，ARM/其他ABI仍未纳入。P04–P06只作为独立增量技术审签，不改A01/A02已批准选择，不授权正式实现/合入/发行。本轮将A01/A02+P03及P04–P06文档示例声明联合做Linux x86-64 C11语法检查，P04–P06首次增量14个sizeof、16个关键offset检查曾通过；本次按原验收纠偏后重新组合编译，P03–P06共21个结构sizeof、23个关键offset断言均通过；正式新ABI/保护/Guard/输入与实际安装产品资格均NOT_RUN。 |
 
+## A04/A05 联合审签候选：实施范围、版次与资格（DESIGN ONLY）
+
+对应禅道 SR123/P01–P02；依赖 SR122/P03–P06 独立技术合同与 SR121/P07 公共部署验收。A01/A02 已批准精确候选 `5bff6cb86a9537da1edf2192b20661e918b86846` 不改。本增量基于 PR #1265 `b6fe1e03ee4e66359c1113e14ef3c3ce93975ba8`，仅纠正待审数据平面与新增实施/资格设计。依据 [公共仓边界需求 #1041](https://github.com/skawu/HyRemote/issues/1041)、上述 D-REVOKE=A 记录及 [Runtime 装配点](https://github.com/skawu/HyRemote/blob/5985feb5f0c0a0250d045734eaeec19b60ad8964/src/runtime/src/hyaccessinstance.cpp#L1858-L1911)。历史正式 V15/V8/ADR 原件未逐字核验，不能宣称完成正式文档 redline 或放宽既有安全义务。
+
+### A04：实施切片和边界
+
+| 阶段 | 允许的目标与验收出口（全部待实施准入） |
+| --- | --- |
+| P01（SR123） | 冻结控制平面 C ABI v1.0 契约；正式安装头和符号、纯 C 独立消费，版本/截断/未知能力/错Kit明确拒绝；沿一个 Shared Runtime/Session，不导出原测试factory或Qt/C++对象；首个内部契约提供方仅CONTROL，无监听、无用户数据。 |
+| P02（SR123） | 按实例可信、显式静态注册与装配（同OS/CPU/compiler ABI），无默认可选依赖；用户未配置则保持独立 RFB，显式错误拒绝不降级；已声明后端失败/取消/不完整退出与引用结算真实验证。通过 P01/P02 仍不授权开放真实产品监听或宣称可选扩展支持。 |
+| P03–P06（SR122） | 在 P01/P02 后逐项落实经审签的会话权限、保护帧、Guard/Lease、最终 writer 与输入释放；同一Host最终裁决；T0/T1/T2 与 P-RENDER 分别实证，所有引用/队列真实结算。按上述中立候选与更严适用既有预算预留，超限拒绝，不扩容、不绕过。 |
+| P07（SR121） | 依P02/P06完成 Public-only 实际安装及四接入适用路径、标准第三方RFB 独立工作，公开仓不依赖私有仓/协议代码/秘密、商业许可证、部署或构建授权。公开通过不等双仓兼容、商业 Viewer 或联合发行。 |
+
+首期不含并发多后端/Dual、运行时动态模块发现或加载、任意未受信模块、跨进程沙箱、任意GPU/native/video混合Surface或新的捕获引擎、私有wire/密码/密钥/商业许可实现；不变更既有公开标准RFB能力、安全迁移、Qt5/qmake与Qt6/CMake消费边界。Trusted in-process 不能对恶意原生模块提供 OS 隔离。任何新增范围另审。既有 Gate-D（设计正式冻结）与 Gate-I（实施授权）及相应资格 G3 仍未满足；经 Human 技术设计审签也不自动进入产品实施。先重新校准实际 develop 与所有相关差额，再按正式范围、禅道已审需求、真实工作量拆分排期和准入；无新代码或虚拟研发工时。
+
+### A05：产品版本与 ABI 独立资格
+
+| 候选/回归范围 | 正式资格证据（目前均未取得本扩展实证） |
+| --- | --- |
+| V0.3.9.0目标；接口 C ABI 1.0 | 仅目标产品版次与独立 ABI 版本，不提前标为已发布/支持；不从 PR head 或已有发行 tag 推断 SDK 扩展版本。正式构件 tests OFF，检查安装头、实际动态库导出、包配置/依赖与外部纯 C 独立消费者；记录精确SHA/tag、Qt Kit/OS/CPU/compiler/CRT、构件摘要、实际测试结果与限制。 |
+| 首个候选 Windows x64 MSVC Qt6.8.3/CMake | 生产安装前缀和外部消费；同Kit静态受信装配；缺表/错major/错Kit/失败不监听，取消与实际结算；若申请扩展真实服务资格另具受信实际消费者、受控1080p CPU、实际保护/预算/撤权/输入负例，T0/T1/T2/P-RENDER独立证据，不以控制夹具证明。 |
+| Qt6.12.1 Windows MSVC x64、Linux x86-64 GCC | 各自独立精确Kit/构建与运行资格，逐项实际外部消费、ABI布局和行为，不能复制首个候选成功结论；Linux C11 示意语法检查不等 Linux 产品资格。 |
+| 已有默认 Qt5.15.2/qmake 与 Qt6/CMake 适用入口 | 用现有独立安装、消费者和真实第三方RFB证明未配置可选后端不破坏已发布路径；Qt5默认回归不授予可选扩展 ABI；QPA exact Kit/Private ABI 继续限定。 |
+| ARM/32位/其他编译器、任意混合GPU、动态、多后端 | 不在首期新增扩展资格，缺真实构件和适用实际证据则 NOT_RUN/不声明支持。 |
+
+候选预算及适用平台系资格设计；不得以测试导出、Mock、PoC、源码CTest、标准RFB既有通过或单个平台编译替代正式扩展实物资格。Q01–Q04与完整发行门禁仍适用，声明精确通过范围、制品/安装与使用文档、校验及限制；仅另获 Human 发行批准后发布。本增量为设计候选，未改变既有控制/数据表代码示例、未运行产品测试、未启动开发任务、未获 A04/A05 或 P03–P06 批准、未合入或发行。
