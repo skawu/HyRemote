@@ -57,6 +57,36 @@ bool inInstanceDirectory(const QString &path, const QString &directory, QString 
     return false;
 }
 
+// The password text contract applies after removing one optional line terminator.
+// Keep this validation separate from file I/O so a later stopped-state credential
+// transaction can apply the same rules before committing any secret material.
+bool validatePasswordBytes(const QByteArray &bytes, QString &error)
+{
+    if (bytes.isEmpty()) {
+        error = QStringLiteral("passwordFile contains an empty VNC password");
+        return false;
+    }
+    if (bytes.contains('\r') || bytes.contains('\n')) {
+        error = QStringLiteral("passwordFile must contain exactly one password line");
+        return false;
+    }
+    if (bytes.size() > kMaxVncPasswordBytes) {
+        error = QStringLiteral("passwordFile exceeds the 8-byte VNC authentication limit; truncation is forbidden");
+        return false;
+    }
+    // Embedded zero bytes are not text passwords. VNC zero-pads shorter DES
+    // keys; in particular a trailing NUL would alias an otherwise shorter key.
+    if (bytes.contains('\0')) {
+        error = QStringLiteral("passwordFile must not contain NUL bytes");
+        return false;
+    }
+    if (bytes.startsWith("\xEF\xBB\xBF")) {
+        error = QStringLiteral("passwordFile must not start with a UTF-8 BOM");
+        return false;
+    }
+    return true;
+}
+
 bool loadPassword(const QString &path, QByteArray &password, QString &error)
 {
     QFile file(path);
@@ -75,19 +105,8 @@ bool loadPassword(const QString &path, QByteArray &password, QString &error)
     else if (bytes.endsWith('\n'))
         bytes.chop(1);
 
-    if (bytes.isEmpty()) {
+    if (!validatePasswordBytes(bytes, error)) {
         wipe(bytes);
-        error = QStringLiteral("passwordFile contains an empty VNC password");
-        return false;
-    }
-    if (bytes.contains('\r') || bytes.contains('\n')) {
-        wipe(bytes);
-        error = QStringLiteral("passwordFile must contain exactly one password line");
-        return false;
-    }
-    if (bytes.size() > kMaxVncPasswordBytes) {
-        wipe(bytes);
-        error = QStringLiteral("passwordFile exceeds the 8-byte VNC authentication limit; truncation is forbidden");
         return false;
     }
 
