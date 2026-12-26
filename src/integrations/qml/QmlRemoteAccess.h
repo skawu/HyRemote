@@ -54,6 +54,11 @@ class QmlRemoteAccess : public QObject, public QQmlParserStatus
     Q_PROPERTY(double watermarkOpacity READ watermarkOpacity WRITE setWatermarkOpacity NOTIFY watermarkChanged)
     Q_PROPERTY(int watermarkFontPointSize READ watermarkFontPointSize WRITE setWatermarkFontPointSize NOTIFY watermarkChanged)
     Q_PROPERTY(QString watermarkColor READ watermarkColor WRITE setWatermarkColor NOTIFY watermarkChanged)
+    // Actual shared Runtime bind endpoint, distinct from requested listenAddress/port.
+    // Absent while not listening; a wildcard bind is not a reachable client destination.
+    Q_PROPERTY(bool hasEffectiveEndpoint READ hasEffectiveEndpoint NOTIFY effectiveEndpointChanged)
+    Q_PROPERTY(QString effectiveListenAddress READ effectiveListenAddress NOTIFY effectiveEndpointChanged)
+    Q_PROPERTY(int effectivePort READ effectivePort NOTIFY effectiveEndpointChanged)
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
     Q_PROPERTY(quint64 connectedClientCount READ connectedClientCount NOTIFY connectedClientCountChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorChanged)
@@ -135,6 +140,9 @@ public:
     QString watermarkColor() const;
     void setWatermarkColor(const QString &colorRgb);
 
+    bool hasEffectiveEndpoint() const noexcept;
+    QString effectiveListenAddress() const;
+    int effectivePort() const noexcept;
     State state() const noexcept;
     quint64 connectedClientCount() const noexcept;
     QString errorString() const;
@@ -157,6 +165,7 @@ signals:
     // One notification for the five watermark properties: the policy is resolved as a whole, so a change to any
     // field can change the effective policy, its error state and the report.
     void watermarkChanged();
+    void effectiveEndpointChanged();
     void stateChanged();
     void connectedClientCountChanged();
     void errorChanged();
@@ -178,6 +187,9 @@ private:
     void subscribeToRuntimeNotifications();
     void unsubscribeFromRuntimeNotifications();
     void dispatchRuntimeNotification(void (QmlRemoteAccess::*apply)());
+    void refreshRuntimeEndpoint();
+    void applyRuntimeEndpoint(const ::HyRemote::Runtime::RuntimeStatusSnapshot &snapshot);
+    void publishEffectiveEndpoint();
     void applyRuntimeState();
     void applyRuntimeClientCount();
     void applyRuntimeError();
@@ -195,6 +207,15 @@ private:
     bool m_componentComplete = false;
     bool m_enabled = false;
     State m_state = Stopped;
+    bool m_hasEffectiveEndpoint = false;
+    QString m_effectiveListenAddress;
+    int m_effectivePort = 0;
+    // Delivery is coalesced outside Runtime start/stop and adapter callbacks. Track the last
+    // notified tuple separately from the current immediately readable endpoint.
+    bool m_endpointNotificationQueued = false;
+    bool m_notifiedHasEffectiveEndpoint = false;
+    QString m_notifiedEffectiveListenAddress;
+    int m_notifiedEffectivePort = 0;
     quint64 m_connectedClientCount = 0;
     ErrorCode m_errorCode = NoError;
     QString m_errorString;
