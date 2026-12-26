@@ -52,7 +52,7 @@ struct HostPaths {
 // * There is deliberately no working-directory or home-directory fallback.
 HostPaths resolveHostPaths(const QString &explicitConfigFile = QString(),
                            const QString &explicitStateDir = QString(),
-                           const QString &explicitSecretFile = QString());
+                           const QString &explicitSecretFile = QString(), bool allowAmbient = true);
 
 const char *hostPathOriginName(HostPathOrigin origin);
 

@@ -405,6 +405,11 @@ bool RemoteAccess::setSecurityConfigFile(const QString &path)
     return m_impl && m_impl->access.setSecurityConfigFile(path);
 }
 
+bool RemoteAccess::setInstanceScope(const QString &instanceId, const QString &stateDirectory)
+{
+    return m_impl && m_impl->access.setInstanceScope(instanceId, stateDirectory);
+}
+
 RemoteWatermark RemoteAccess::watermark() const
 {
     RemoteWatermark result;

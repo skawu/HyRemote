@@ -34,7 +34,7 @@ struct SecurityDescriptor
 // runtime profile. Public/front-end profile enums are mapped before entering this layer.
 std::optional<SecurityDescriptor> loadSecurityDescriptor(const QString &descriptorFile,
                                                          Runtime::SecurityProfile profile,
-                                                         QString &error);
+                                                         QString &error, const QString &instanceDirectory = QString());
 
 }  // namespace HyRemote::detail
 

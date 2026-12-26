@@ -177,6 +177,11 @@ public:
     QString securityConfigFile() const;
     bool setSecurityConfigFile(const QString &path);
 
+    // Optional named instance, selected once while stopped, before configuring its watermark.
+    // stateDirectory must be a dedicated existing writable directory. No ambient host-path fallback.
+    // A rejected selection refuses start; retry with a valid scope or construct a new legacy instance.
+    bool setInstanceScope(const QString &instanceId, const QString &stateDirectory);
+
     // #589: server-side static text watermark. Returns the requested policy as the Runtime resolved it (defaults
     // filled in, operator text included). `setWatermark` returns false when the request is not renderable; the
     // reason is part of the diagnostic report (`WATERMARK_POLICY_ERROR`) and start() fails closed with

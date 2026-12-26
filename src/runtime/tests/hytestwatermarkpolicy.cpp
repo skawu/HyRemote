@@ -15,6 +15,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLockFile>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTextStream>
@@ -864,6 +865,103 @@ void checkRestoredPolicyFollowsDescriptorStatePath()
         qunsetenv("HYREMOTE_CONFIG_FILE");
 }
 
+void checkNamedInstanceScopes()
+{
+    using HyRemote::Runtime::AccessInstance;
+    QTemporaryDir a;
+    QTemporaryDir b;
+    QTemporaryDir c;
+    check(a.isValid() && b.isValid() && c.isValid(), QStringLiteral("independent state directories exist"));
+    if (!a.isValid() || !b.isValid() || !c.isValid())
+        return;
+
+    {
+        AccessInstance first, second, duplicateId, duplicatePath, malformed;
+        check(first.setInstanceScope(QStringLiteral("scope-a"), a.path()), QStringLiteral("A claims its directory"));
+        check(second.setInstanceScope(QStringLiteral("scope-b"), b.path()), QStringLiteral("B claims its directory"));
+        check(!duplicateId.setInstanceScope(QStringLiteral("scope-a"), c.path()), QStringLiteral("duplicate ID rejected"));
+        check(!duplicatePath.setInstanceScope(QStringLiteral("scope-c"), a.path() + QStringLiteral("/.")),
+              QStringLiteral("canonical alias of live state directory rejected"));
+        check(!malformed.setInstanceScope(QStringLiteral("invalid\n"), c.path()), QStringLiteral("ID with trailing newline rejected"));
+        check(!duplicateId.start() && duplicateId.lastError().has_value(),
+              QStringLiteral("rejected scope cannot fall back to legacy start"));
+
+        WatermarkPolicyRequest req;
+        req.enabled = true;
+        req.text = QStringLiteral("Scope A");
+        check(first.setWatermarkPolicy(req), QStringLiteral("A accepts its own watermark"));
+        req.text = QStringLiteral("Scope B");
+        check(second.setWatermarkPolicy(req), QStringLiteral("B accepts its own watermark"));
+        // Existing target-less persistence contract: state is committed before target admission.
+        check(!first.start() && !second.start(), QStringLiteral("target-less scoped starts still fail"));
+        check(first.watermarkPolicy().policy.text == QStringLiteral("Scope A")
+           && second.watermarkPolicy().policy.text == QStringLiteral("Scope B"),
+              QStringLiteral("two scoped policies remain independent"));
+        check(first.setWatermarkPolicy(WatermarkPolicyRequest{}), QStringLiteral("A clears its watermark"));
+        check(!first.start(), QStringLiteral("target-less clear persists"));
+        check(second.watermarkPolicy().policy.text == QStringLiteral("Scope B"), QStringLiteral("A clear leaves B unchanged"));
+    }
+    {
+        AccessInstance aRestart, bRestart, wrongOwner;
+        check(aRestart.setInstanceScope(QStringLiteral("scope-a"), a.path()), QStringLiteral("A reopens its own state"));
+        check(!wrongOwner.setInstanceScope(QStringLiteral("scope-c"), b.path()), QStringLiteral("another ID cannot claim a released named directory"));
+        check(bRestart.setInstanceScope(QStringLiteral("scope-b"), b.path()), QStringLiteral("B reopens its own state"));
+        check(!aRestart.watermarkPolicy().policy.enabled
+              && bRestart.watermarkPolicy().policy.text == QStringLiteral("Scope B"),
+              QStringLiteral("restart restores distinct cleared and enabled states"));
+        const QByteArray oldState = qgetenv("HYREMOTE_STATE_DIR");
+        const bool hadState = qEnvironmentVariableIsSet("HYREMOTE_STATE_DIR");
+        qputenv("HYREMOTE_STATE_DIR", b.path().toUtf8());
+        AccessInstance unscoped;
+        check(!unscoped.watermarkPolicy().ok(), QStringLiteral("legacy selection refuses named state"));
+        if (hadState)
+            qputenv("HYREMOTE_STATE_DIR", oldState);
+        else
+            qunsetenv("HYREMOTE_STATE_DIR");
+    }
+    {
+        // Use the real cross-process lock protocol, not a fake state flag.
+        const QByteArray oldState = qgetenv("HYREMOTE_STATE_DIR");
+        const bool hadState = qEnvironmentVariableIsSet("HYREMOTE_STATE_DIR");
+        qputenv("HYREMOTE_STATE_DIR", c.path().toUtf8());
+        QLockFile external(QDir(c.path()).filePath(QStringLiteral(".hyremote-instance.lock")));
+        check(external.tryLock(0), QStringLiteral("external scope lock acquired"));
+        AccessInstance legacy;
+        WatermarkPolicyRequest request;
+        request.enabled = true;
+        request.text = QStringLiteral("legacy");
+        check(legacy.setWatermarkPolicy(request), QStringLiteral("legacy watermark configured"));
+        check(!legacy.start() && legacy.lastError().has_value()
+                && legacy.lastError()->message.contains(QStringLiteral("could not persist"))
+                && !QFile::exists(QDir(c.path()).filePath(QStringLiteral("watermark.policy"))),
+              QStringLiteral("legacy persistence explicitly refuses an external scope lock"));
+        external.unlock();
+        // This target-less fixture cannot open a listener; persistence is deliberately
+        // checked independently before the target/compositor admission gate.
+        check(!legacy.start() && legacy.lastError().has_value()
+                && !legacy.lastError()->message.contains(QStringLiteral("could not persist"))
+                && QFile::exists(QDir(c.path()).filePath(QStringLiteral("watermark.policy"))),
+              QStringLiteral("legacy persistence resumes; target-less listener still fails"));
+        if (hadState)
+            qputenv("HYREMOTE_STATE_DIR", oldState);
+        else
+            qunsetenv("HYREMOTE_STATE_DIR");
+        AccessInstance newScope;
+        check(!newScope.setInstanceScope(QStringLiteral("scope-c"), c.path()),
+              QStringLiteral("legacy persisted state cannot be silently adopted"));
+    }
+    {
+        QFile damaged(QDir(b.path()).filePath(QStringLiteral("watermark.policy")));
+        check(damaged.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("corrupt B policy fixture"));
+        damaged.write("invalid");
+        damaged.close();
+        AccessInstance recovered;
+        check(recovered.setInstanceScope(QStringLiteral("scope-b"), b.path()), QStringLiteral("valid B identity reopens"));
+        check(!recovered.watermarkPolicy().ok() && !recovered.start(),
+              QStringLiteral("damaged named policy refuses remote start"));
+    }
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication application(argc, argv);
@@ -881,6 +979,7 @@ int main(int argc, char **argv)
     checkFontFallback();
     checkDiagnosticsAndStartGate(application);
     checkPersistedPolicySurvivesRestart();
+    checkNamedInstanceScopes();
     checkRestoredPolicyFollowsDescriptorStatePath();
 
     QTextStream out(stdout);

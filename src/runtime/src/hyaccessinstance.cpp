@@ -8,6 +8,14 @@
 #include <QCoreApplication>
 #include <QCursor>
 #include <QGuiApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QLockFile>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
+#include <QHash>
 #include <QImage>
 #include <QMutex>
 #include <QPainter>
@@ -53,6 +61,145 @@
 
 namespace HyRemote::Runtime {
 namespace {
+
+// Named scopes are opt-in and lifetime-bound. The marker prevents a directory once
+// assigned to an instance from silently becoming another instance's state after restart.
+const auto kScopeMarker = QStringLiteral(".hyremote-instance");
+QMutex &instanceScopeMutex() { static QMutex mutex; return mutex; }
+QSet<QString> &instanceIds() { static QSet<QString> ids; return ids; }
+QHash<QString, int> &legacyStateUsers() { static QHash<QString, int> users; return users; }
+
+QString stateIdentity(const QString &path)
+{
+    const QFileInfo info(path);
+    const QString canonical = info.canonicalFilePath();
+    QString identity = canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+#ifdef Q_OS_WIN
+    identity = identity.toCaseFolded();
+#endif
+    return identity;
+}
+
+bool namedStateMarkerExists(const QString &directory)
+{
+    const QFileInfo marker(QDir(directory).filePath(kScopeMarker));
+    return marker.exists() || marker.isSymLink();
+}
+
+struct LegacyStateUse
+{
+    QString identity;
+    ~LegacyStateUse()
+    {
+        if (identity.isEmpty())
+            return;
+        QMutexLocker guard(&instanceScopeMutex());
+        if (--legacyStateUsers()[identity] == 0)
+            legacyStateUsers().remove(identity);
+    }
+
+    bool acquire(const QString &directory)
+    {
+        if (directory.isEmpty())
+            return true;
+        QMutexLocker guard(&instanceScopeMutex());
+        if (namedStateMarkerExists(directory))
+            return false;
+        identity = stateIdentity(directory);
+        ++legacyStateUsers()[identity];
+        return true;
+    }
+};
+
+// Legacy state-file operations use the same filesystem lock as named scopes but
+// only for the read/write itself: old applications can still run concurrent
+// unnamed instances. No directory is created by a read.
+std::unique_ptr<QLockFile> lockLegacyStore(const QString &directory)
+{
+    auto lock = std::make_unique<QLockFile>(
+        QDir(directory).filePath(QStringLiteral(".hyremote-instance.lock")));
+    lock->setStaleLockTime(0);
+    if (!lock->tryLock(0) || namedStateMarkerExists(directory))
+        return {};
+    return lock;
+}
+
+struct InstanceScope
+{
+    QString id;
+    QString directory;
+    std::unique_ptr<QLockFile> lock;
+
+    ~InstanceScope()
+    {
+        if (!id.isEmpty()) {
+            QMutexLocker guard(&instanceScopeMutex());
+            instanceIds().remove(id);
+        }
+    }
+
+    bool markerMatches() const
+    {
+        if (directory.isEmpty())
+            return false;
+        const QString path = QDir(directory).filePath(kScopeMarker);
+        if (QFileInfo(path).isSymLink())
+            return false;
+        QFile marker(path);
+        return marker.open(QIODevice::ReadOnly)
+            && marker.read(65) == id.toUtf8() && marker.atEnd();
+    }
+
+    bool acquire(const QString &requestedId, const QString &stateDirectory)
+    {
+        // A portable case-insensitive identity prevents divergent Windows/POSIX
+        // instance namespaces. Do not accept paths or unbounded operator input as IDs.
+        static const QRegularExpression valid(QStringLiteral("^[a-z0-9][a-z0-9_-]{0,63}\\z"));
+        if (!valid.match(requestedId).hasMatch() || stateDirectory.isEmpty()
+            || !QDir::isAbsolutePath(stateDirectory))
+            return false;
+        const QFileInfo info(stateDirectory);
+        if (!info.isDir() || !info.isWritable())
+            return false;
+        const QString canonical = info.canonicalFilePath();
+        if (canonical.isEmpty())
+            return false;
+        QMutexLocker guard(&instanceScopeMutex());
+        if (instanceIds().contains(requestedId) || legacyStateUsers().contains(stateIdentity(canonical)))
+            return false;
+        auto candidate = std::make_unique<QLockFile>(
+            QDir(canonical).filePath(QStringLiteral(".hyremote-instance.lock")));
+        candidate->setStaleLockTime(0);
+        if (!candidate->tryLock(0))
+            return false;
+        const QString markerPath = QDir(canonical).filePath(kScopeMarker);
+        const QFileInfo markerInfo(markerPath);
+        if (markerInfo.isSymLink())
+            return false;
+        directory = canonical;
+        // Store only an opaque caller-chosen ID. Existing unowned state must not be
+        // implicitly adopted from a legacy instance.
+        if (markerInfo.exists()) {
+            QFile marker(markerPath);
+            if (!marker.open(QIODevice::ReadOnly) || marker.read(65) != requestedId.toUtf8()
+                || !marker.atEnd())
+                return false;
+        } else {
+            const QFileInfo watermark(QDir(canonical).filePath(QStringLiteral("watermark.policy")));
+            if (watermark.exists() || watermark.isSymLink())
+                return false;
+            QSaveFile marker(markerPath);
+            const QByteArray encoded = requestedId.toUtf8();
+            if (!marker.open(QIODevice::WriteOnly) || marker.write(encoded) != encoded.size()
+                || !marker.commit())
+                return false;
+        }
+        instanceIds().insert(requestedId);
+        id = requestedId;
+        lock = std::move(candidate);
+        return true;
+    }
+};
 
 QPolygon polygonFrom(std::initializer_list<QPoint> points)
 {
@@ -744,6 +891,34 @@ struct AccessInstance::Impl
     bool remoteInputEnabled = false;
     SecurityProfile securityProfile = SecurityProfile::Insecure;
     QString securityConfigFile;
+    std::unique_ptr<InstanceScope> instanceScope;
+    std::unique_ptr<LegacyStateUse> legacyStateUse;
+    bool scopeSelectionRejected = false;
+
+    detail::HostPaths hostPaths() const
+    {
+        auto paths = detail::resolveHostPaths(securityConfigFile,
+            instanceScope ? instanceScope->directory : QString(), QString(), !instanceScope && !scopeSelectionRejected);
+        if (scopeSelectionRejected || (instanceScope && (!instanceScope->markerMatches() || !paths.stateDir.isSet() || !paths.configFile.ok()))) {
+            paths.stateDir = {};
+            paths.stateDir.error = QStringLiteral("the named instance state scope is unavailable");
+        } else if (instanceScope && paths.configFile.isSet()
+                   && (QFileInfo(paths.configFile.value).isSymLink() || QFileInfo(paths.configFile.value).canonicalPath() != instanceScope->directory)) {
+            paths.configFile = {};
+            paths.configFile.error = QStringLiteral("the named instance requires its own configuration descriptor");
+            paths.stateDir = {};
+            paths.stateDir.error = QStringLiteral("the named instance configuration scope is unavailable");
+        } else if (paths.stateDir.isSet()) {
+            const QFileInfo marker(QDir(paths.stateDir.value).filePath(kScopeMarker));
+            const QFileInfo watermark(QDir(paths.stateDir.value).filePath(QStringLiteral("watermark.policy")));
+            if ((!instanceScope && (marker.exists() || marker.isSymLink()))
+                || (instanceScope && watermark.isSymLink())) {
+                paths.stateDir = {};
+                paths.stateDir.error = QStringLiteral("the selected state belongs to an isolated instance or uses an unsafe policy link");
+            }
+        }
+        return paths;
+    }
 
     // #589: resolved once per accepted configuration, so start() and the diagnostic report cannot disagree about
     // what the operator asked for.
@@ -840,7 +1015,7 @@ struct AccessInstance::Impl
     {
         if (watermarkExplicit)
             return;
-        const detail::HostPaths paths = detail::resolveHostPaths(securityConfigFile);
+        const detail::HostPaths paths = hostPaths();
         const QString storePath = detail::watermarkStorePath(paths);
         // #812: empty storePath can mean either an unusable selected state directory
         // (must fail closed) or no selected state path after an unrelated rejected
@@ -865,6 +1040,19 @@ struct AccessInstance::Impl
             return;
         }
         QString storeError;
+        std::unique_ptr<QLockFile> legacyLock;
+        if (!instanceScope) {
+            // Do not open a path observed absent: a named claimant could create
+            // a marker and policy between the existence check and an unlocked read.
+            if (!QFileInfo(storePath).exists())
+                return;
+            legacyLock = lockLegacyStore(paths.stateDir.value);
+            if (!legacyLock) {
+                watermarkRestored = false; // a transient external lock must be retryable while stopped
+                watermark.error = QStringLiteral("the selected state directory is reserved or unavailable");
+                return;
+            }
+        }
         const auto stored = detail::loadWatermarkRequest(paths, &storeError);
         if (stored) {
             watermark = detail::resolveWatermarkPolicy(*stored);
@@ -1173,6 +1361,29 @@ bool AccessInstance::setSecurityConfigFile(const QString &path)
     return true;
 }
 
+bool AccessInstance::setInstanceScope(const QString &instanceId, const QString &stateDirectory)
+{
+    if (!m_impl || !m_impl->isConfigurable())
+        return false;
+    if (m_impl->instanceScope) {
+        // Never replace a scope in place (configuration and cached policies belong to it).
+        const bool same = m_impl->instanceScope->id == instanceId
+            && m_impl->instanceScope->directory == QFileInfo(stateDirectory).canonicalFilePath();
+        m_impl->scopeSelectionRejected = !same;
+        return same;
+    }
+    auto scope = std::make_unique<InstanceScope>();
+    m_impl->scopeSelectionRejected = !scope->acquire(instanceId, stateDirectory);
+    if (m_impl->scopeSelectionRejected)
+        return false;
+    m_impl->instanceScope = std::move(scope);
+    m_impl->watermark = {};
+    m_impl->watermarkExplicit = false;
+    m_impl->watermarkRestored = false;
+    m_impl->watermarkRestoredStorePath.clear();
+    return true;
+}
+
 detail::WatermarkPolicyResult AccessInstance::watermarkPolicy() const
 {
     if (!m_impl)
@@ -1244,15 +1455,58 @@ bool AccessInstance::start()
     m_impl->resetErrorAcknowledgement();
     m_impl->publishSnapshotNoexcept();  // StateChanged(Starting)
 
+    if ((m_impl->instanceScope || m_impl->scopeSelectionRejected) && !m_impl->hostPaths().stateDir.ok()) {
+        m_impl->setError(ErrorCode::InvalidConfiguration,
+                         QStringLiteral("the named instance state scope is unavailable; remote output is refused"));
+        return false;
+    }
+
+    std::unique_ptr<LegacyStateUse> legacyUse;
+    if (!m_impl->instanceScope) {
+        const auto paths = m_impl->hostPaths();
+        if (paths.stateDir.ok()) {
+            legacyUse = std::make_unique<LegacyStateUse>();
+            if (!legacyUse->acquire(paths.stateDir.value)) {
+                m_impl->setError(ErrorCode::InvalidConfiguration,
+                                 QStringLiteral("the selected state directory belongs to a named instance"));
+                return false;
+            }
+        } else if (!m_impl->watermarkExplicit && m_impl->watermark.ok()) {
+            // The selection may have become unusable after the restore probe.
+            // Preserve the existing fail-closed restore/persistence contracts;
+            // do not misdiagnose every invalid legacy path as a named collision.
+            m_impl->watermark.error = QStringLiteral("the selected state directory cannot restore a stored watermark "
+                                                    "policy; check its path and permissions");
+        }
+    }
+
     // Persist only after the configuration is frozen and the state transition has been established.
     // A failed explicit save OR clear must not be reported as successful: otherwise the next process
     // can silently restore a stale watermark (or forget the current one). Refuse this Runtime's remote
     // output and report a redacted, actionable error; the host application remains local and running.
     if (m_impl->watermarkExplicit && m_impl->watermark.ok()) {
-        const detail::HostPaths paths = detail::resolveHostPaths(m_impl->securityConfigFile);
-        const bool persisted = m_impl->watermark.policy.enabled
+        const detail::HostPaths paths = m_impl->hostPaths();
+        std::unique_ptr<QLockFile> legacyLock;
+        bool allowed = paths.stateDir.isSet() && paths.stateDir.ok();
+        bool noPolicyToClear = false;
+        if (allowed && !m_impl->instanceScope) {
+            const QString directory = paths.stateDir.value;
+            if (m_impl->watermark.policy.enabled && !QDir().mkpath(directory))
+                allowed = false;
+            if (allowed) {
+                // An absent legacy policy is already cleared. Do not call remove
+                // without the shared lock if a named instance creates it afterward.
+                noPolicyToClear = !m_impl->watermark.policy.enabled
+                    && !QFileInfo(detail::watermarkStorePath(paths)).exists();
+                if (!noPolicyToClear) {
+                    legacyLock = lockLegacyStore(directory);
+                    allowed = bool(legacyLock);
+                }
+            }
+        }
+        const bool persisted = allowed && (noPolicyToClear || (m_impl->watermark.policy.enabled
                                    ? detail::saveWatermarkPolicy(paths, m_impl->watermark.policy)
-                                   : detail::clearWatermarkPolicy(paths);
+                                   : detail::clearWatermarkPolicy(paths)));
         if (!persisted) {
             m_impl->setError(ErrorCode::InvalidConfiguration,
                              QStringLiteral("the selected state directory could not persist the explicit watermark "
@@ -1329,7 +1583,7 @@ bool AccessInstance::start()
 
         // #591: resolve the contract first, so an empty explicit value can still be satisfied by
         // HYREMOTE_CONFIG_FILE instead of being rejected before the environment selector is consulted.
-        const detail::HostPaths hostPaths = detail::resolveHostPaths(m_impl->securityConfigFile);
+        const detail::HostPaths hostPaths = m_impl->hostPaths();
 
         // Nothing was selected anywhere: the profile still needs a descriptor. A selection that exists but is
         // unusable is reported below, after the build-capability check, so a build without the mechanism keeps
@@ -1363,7 +1617,8 @@ bool AccessInstance::start()
 
         QString descriptorError;
         std::optional<detail::SecurityDescriptor> descriptor =
-            detail::loadSecurityDescriptor(hostPaths.configFile.value, m_impl->securityProfile, descriptorError);
+            detail::loadSecurityDescriptor(hostPaths.configFile.value, m_impl->securityProfile, descriptorError,
+                m_impl->instanceScope ? m_impl->instanceScope->directory : QString());
         if (!descriptor) {
             m_impl->setError(ErrorCode::InvalidConfiguration,
                              descriptorError.isEmpty()
@@ -1392,6 +1647,7 @@ bool AccessInstance::start()
     // desired-active state behind - and therefore no watcher that could quietly start a listener seconds later.
     // From here the configuration is fixed until stop(): the listener is either running, or waiting for the
     // interface it was told to use.
+    m_impl->legacyStateUse = std::move(legacyUse);
     m_impl->desiredActive = true;
     m_impl->setBoundAddress(effectiveAddress);
     if (bindingMode == detail::ListenerMode::Interface)
@@ -1421,6 +1677,7 @@ void AccessInstance::stop() noexcept
     if (!m_impl->session) {
         // Nothing is running. The state still has to be published: leaving Unavailable behind would tell the user
         // they are still waiting for an interface to come back when they have explicitly stopped.
+        m_impl->legacyStateUse.reset();
         m_impl->setBoundAddress(std::nullopt);
         m_impl->transitionState.reset();
         m_impl->publishSnapshotNoexcept();
@@ -1442,6 +1699,7 @@ void AccessInstance::stop() noexcept
     }
 
     m_impl->shutdownRuntime();
+    m_impl->legacyStateUse.reset();
 
     m_impl->transitionState.reset();
     m_impl->publishSnapshotNoexcept();
@@ -1499,7 +1757,7 @@ DiagnosticSnapshot AccessInstance::diagnosticSnapshot() const
     // #591: the same resolution start() consumes, so a support report answers "which configuration, state
     // and secret locations were selected, and by what" for every integration route from one implementation.
     // Resolution is a read-only probe of the current selection; it neither creates nor migrates anything.
-    result.hostPaths = detail::resolveHostPaths(m_impl->securityConfigFile);
+    result.hostPaths = m_impl->hostPaths();
 
     // #589: report the already-resolved policy instead of recomputing it, so the report cannot claim a different
     // default than the one start() enforced.
