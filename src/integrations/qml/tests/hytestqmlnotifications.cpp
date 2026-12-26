@@ -22,6 +22,7 @@
 #include <QTemporaryDir>
 #include <QFileInfo>
 #include <QVariant>
+#include <QPointer>
 
 #include "detail/hycomponentfactories_p.h"
 
@@ -225,20 +226,28 @@ public:
     void watch(QThread *ownerThread, QObject *emitter)
     {
         m_ownerThread = ownerThread;
+        m_emitter = emitter;
         const auto stateConnection = QObject::connect(emitter, SIGNAL(stateChanged()), this, SLOT(onStateChanged()));
         const auto countConnection = QObject::connect(emitter,
                                                       SIGNAL(connectedClientCountChanged()),
                                                       this,
                                                       SLOT(onConnectedClientCountChanged()));
         const auto errorConnection = QObject::connect(emitter, SIGNAL(errorChanged()), this, SLOT(onErrorChanged()));
+        const auto endpointConnection = QObject::connect(emitter, SIGNAL(effectiveEndpointChanged()),
+                                                         this, SLOT(onEndpointChanged()));
         CHECK(static_cast<bool>(stateConnection));
         CHECK(static_cast<bool>(countConnection));
         CHECK(static_cast<bool>(errorConnection));
+        CHECK(static_cast<bool>(endpointConnection));
     }
 
     std::atomic<int> stateChanged{0};
     std::atomic<int> connectedClientCountChanged{0};
     std::atomic<int> errorChanged{0};
+    std::atomic<int> endpointChanged{0};
+    std::atomic<int> incoherentEndpointTuple{0};
+    std::atomic<int> endpointReentrantStops{0};
+    bool disableOnEndpointClear = false;
     std::atomic<int> offThreadSignals{0};
 
 public slots:
@@ -252,6 +261,28 @@ public slots:
     {
         ++connectedClientCountChanged;
         noteThread();
+    }
+
+    void onEndpointChanged()
+    {
+        ++endpointChanged;
+        noteThread();
+        if (!m_emitter)
+            return;
+        const bool valid = m_emitter->property("hasEffectiveEndpoint").toBool();
+        const QString address = m_emitter->property("effectiveListenAddress").toString();
+        const int port = m_emitter->property("effectivePort").toInt();
+        const int state = m_emitter->property("state").toInt();
+        if (valid ? (address.isEmpty() || port <= 0 || state != 2)
+                  : (!address.isEmpty() || port != 0)) {
+            ++incoherentEndpointTuple;
+        }
+        if (!valid && disableOnEndpointClear) {
+            ++endpointReentrantStops;
+            // A realistic QML endpoint-changed handler can request stop. The new signal must
+            // not run inside the outer Runtime stop while enabled still has its older value.
+            m_emitter->setProperty("enabled", false);
+        }
     }
 
     void onErrorChanged()
@@ -269,6 +300,7 @@ private:
     }
 
     QThread *m_ownerThread = nullptr;
+    QPointer<QObject> m_emitter;
 };
 
 // --------------------------------------------------------------------------------------------------- cases
@@ -288,13 +320,26 @@ void testStateAndClientCountAreEventDriven(QQmlEngine &engine)
 
     SignalCounters counters;
     counters.watch(access->thread(), access.get());
+    counters.disableOnEndpointClear = true;
 
     access->setProperty("target", QVariant::fromValue<QObject *>(&target));
+    access->setProperty("listenAddress", QStringLiteral("127.0.0.1"));
+    access->setProperty("port", 5931);
+    CHECK(access->property("listenAddress").toString() == QStringLiteral("127.0.0.1"));
+    CHECK(access->property("port").toInt() == 5931);
+    CHECK(!access->property("hasEffectiveEndpoint").toBool());
+    CHECK(access->property("effectiveListenAddress").toString().isEmpty());
+    CHECK(access->property("effectivePort").toInt() == 0);
+    CHECK(counters.endpointChanged.load() == 0);
     access->setProperty("remoteInputEnabled", true);
     access->setProperty("enabled", true);
     settle();
 
     CHECK(access->property("state").toInt() == 2);  // Running
+    CHECK(access->property("hasEffectiveEndpoint").toBool());
+    CHECK(access->property("effectiveListenAddress").toString() == QStringLiteral("127.0.0.1"));
+    CHECK(access->property("effectivePort").toInt() == 5931);
+    CHECK(counters.endpointChanged.load() == 1);
     // Starting and Running are two distinct values, so the state signal fires twice: the frozen order
     // is observable in the frontend as well.
     CHECK(counters.stateChanged.load() == 2);
@@ -320,9 +365,53 @@ void testStateAndClientCountAreEventDriven(QQmlEngine &engine)
     settle();
     CHECK(access->property("connectedClientCount").toULongLong() == 0u);
     CHECK(counters.connectedClientCountChanged.load() == 4);
+    CHECK(counters.endpointChanged.load() == 1); // Client events do not change the bind endpoint.
 
     access->setProperty("enabled", false);
     CHECK(access->property("state").toInt() == 0);  // Stopped
+    CHECK(!access->property("hasEffectiveEndpoint").toBool());
+    CHECK(access->property("effectiveListenAddress").toString().isEmpty());
+    CHECK(access->property("effectivePort").toInt() == 0);
+    CHECK(access->property("port").toInt() == 5931); // Requested configuration remains.
+    settle();
+    CHECK(counters.endpointChanged.load() == 2);
+    CHECK(counters.endpointReentrantStops.load() == 1);
+    CHECK(counters.incoherentEndpointTuple.load() == 0);
+    CHECK(counters.offThreadSignals.load() == 0);
+
+    // Restart exactly the same endpoint before another queued notification can replay old
+    // facts. The current fields change synchronously, but the final deduplicated tuple is
+    // already the notified valid tuple by the time the owner queue runs.
+    access->setProperty("enabled", true);
+    CHECK(access->property("hasEffectiveEndpoint").toBool());
+    CHECK(counters.endpointChanged.load() == 2);
+    settle();
+    CHECK(counters.endpointChanged.load() == 3);
+    access->setProperty("enabled", false);
+    CHECK(!access->property("hasEffectiveEndpoint").toBool());
+    CHECK(counters.endpointChanged.load() == 3);
+    access->setProperty("enabled", true);
+    CHECK(access->property("hasEffectiveEndpoint").toBool());
+    settle();
+    CHECK(counters.endpointChanged.load() == 3);
+    CHECK(counters.endpointReentrantStops.load() == 1);
+
+    // A rapid restart on a different requested port must publish the new effective port once,
+    // not the queued clear/old tuple, and the QML callback sees a coherent Running endpoint.
+    access->setProperty("enabled", false);
+    access->setProperty("port", 5932);
+    access->setProperty("enabled", true);
+    CHECK(access->property("effectivePort").toInt() == 5932);
+    CHECK(counters.endpointChanged.load() == 3);
+    settle();
+    CHECK(counters.endpointChanged.load() == 4);
+    CHECK(access->property("effectivePort").toInt() == 5932);
+    CHECK(counters.endpointReentrantStops.load() == 1);
+    access->setProperty("enabled", false);
+    settle();
+    CHECK(counters.endpointChanged.load() == 5);
+    CHECK(counters.endpointReentrantStops.load() == 2);
+    CHECK(counters.incoherentEndpointTuple.load() == 0);
 
     HyRemote::detail::resetFactories();
 }
@@ -358,6 +447,11 @@ void testTargetLossNotifiesStateAndError(QQmlEngine &engine)
     settle();
 
     CHECK(access->property("state").toInt() == 4);  // Faulted
+    CHECK(!access->property("hasEffectiveEndpoint").toBool());
+    CHECK(access->property("effectiveListenAddress").toString().isEmpty());
+    CHECK(access->property("effectivePort").toInt() == 0);
+    CHECK(counters.endpointChanged.load() == 2);
+    CHECK(counters.offThreadSignals.load() == 0);
     CHECK(counters.stateChanged.load() == 1);
     CHECK(counters.errorChanged.load() == 1);
     CHECK(access->property("errorCode").toInt() != 0);
