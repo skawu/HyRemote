@@ -101,6 +101,54 @@ int main()
         return 7;
     }
 
+    // Real named-scope descriptor files exercise the same loader used by start().
+    // Reuse one test descriptor; the original accepted password/config above is never changed.
+    const QString textPath = temp.filePath(QStringLiteral("text-contract.conf"));
+    const QString textPassword = temp.filePath(QStringLiteral("text-contract.txt"));
+    const QByteArray textConfig = "version=1\ncredentialId=text-contract\npasswordFile=text-contract.txt\n";
+    if (!check(writeFile(textPath, textConfig), "text contract descriptor created"))
+        return 17;
+
+    const QByteArray compatible = QByteArray::fromHex("c3a9") + QByteArray("7");
+    if (!check(writeFile(textPassword, compatible + QByteArray("\r\n")),
+               "compatible UTF-8 bytes with CRLF fixture created"))
+        return 18;
+    auto compatibleDescriptor = loadSecurityDescriptor(textPath, SecurityProfile::Authenticated, error, scopedDirectory);
+    if (!check(compatibleDescriptor && compatibleDescriptor->password == compatible && error.isEmpty(),
+               "legacy valid bytes and CRLF remain unchanged"))
+        return 19;
+    compatibleDescriptor.reset();
+
+    const auto rejectsText = [&](const QByteArray &raw, const QString &reason, const QString &secretMarker) {
+        if (!writeFile(textPassword, raw))
+            return false;
+        error.clear();
+        const auto rejected = loadSecurityDescriptor(textPath, SecurityProfile::Authenticated, error, scopedDirectory);
+        QFile retained(textPassword);
+        QFile retainedConfig(textPath);
+        return !rejected && error.contains(reason) && !error.contains(secretMarker)
+            && retained.open(QIODevice::ReadOnly) && retained.readAll() == raw
+            && retainedConfig.open(QIODevice::ReadOnly) && retainedConfig.readAll() == textConfig;
+    };
+    if (!check(rejectsText(QByteArray("secret7\0", 8), QStringLiteral("NUL"), QStringLiteral("secret7")),
+               "trailing NUL is rejected without secret leakage or source-file modification")
+        || !check(rejectsText(QByteArray("safe\0pw", 7), QStringLiteral("NUL"), QStringLiteral("safe")),
+                  "embedded NUL is rejected without secret leakage or source-file modification")
+        || !check(rejectsText(QByteArray::fromHex("efbbbf") + QByteArray("pw123"),
+                             QStringLiteral("BOM"), QStringLiteral("pw123")),
+                  "leading UTF-8 BOM is rejected without secret leakage or source-file modification")
+        || !check(rejectsText(QByteArray("one\ntwo"), QStringLiteral("one password line"), QStringLiteral("two")),
+                  "existing multiline refusal remains strict")) {
+        return 20;
+    }
+
+    auto originalDescriptor = loadSecurityDescriptor(authenticatedPath, SecurityProfile::Authenticated, error,
+                                                     scopedDirectory);
+    if (!check(originalDescriptor && originalDescriptor->password == QByteArray("secret7") && error.isEmpty(),
+               "the original valid named-instance material still loads after all failed inputs"))
+        return 21;
+    originalDescriptor.reset();
+
     const QString unknownPath = temp.filePath(QStringLiteral("unknown.conf"));
     const QByteArray unknown =
         "version=1\n"
