@@ -636,8 +636,23 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS AND HYREMOTE_WITH_VNC)
     )
 endif()
 
+# ZT-72: source-only P01a C ABI contract; no Qt link, product installation or provider invocation.
+if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|x64)$" AND
+   ((WIN32 AND MSVC) OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    add_executable(hyremote-control-abi-contract-test hytestcontrolabi.c)
+    set_target_properties(hyremote-control-abi-contract-test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+    target_include_directories(hyremote-control-abi-contract-test PRIVATE ../include ../src)
+    add_library(hyremote-control-abi-cxx17-smoke OBJECT hytestcontrolabicxx.cpp)
+    set_target_properties(hyremote-control-abi-cxx17-smoke PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO)
+    target_include_directories(hyremote-control-abi-cxx17-smoke PRIVATE ../include)
+    add_dependencies(hyremote-control-abi-contract-test hyremote-control-abi-cxx17-smoke)
+    add_test(NAME hyremote-control-abi-contract-test COMMAND hyremote-control-abi-contract-test)
+    set_tests_properties(hyremote-control-abi-contract-test PROPERTIES TIMEOUT 15)
+endif()
+
 include("${PROJECT_SOURCE_DIR}/tests/semantic_ctest_labels.cmake")
 hyremote_label_test_family("component;runtime;fast"
+    hyremote-control-abi-contract-test
     hyremote-runtime-listener-binding-test
     hyremote-runtime-automatic-surface-model-test
     hyremote-runtime-automatic-composite-capture-test
