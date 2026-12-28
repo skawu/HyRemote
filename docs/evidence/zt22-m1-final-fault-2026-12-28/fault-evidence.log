@@ -1,0 +1,20 @@
+EXACT_CANDIDATE 66a34b3bcc16bb23e1d8bd1ae1038a365678f766 tree21886a0e37192ba248d27a12de2c015fca355fb2 local identical-tree object
+TARGET     SOURCE   FSTYPE OPTIONS
+/workspace /dev/vdb ext4   rw,nosuid,nodev,relatime
+test_dir_mode=700 file_owner=1000
+DIRECTORY_FAULTS_TEST_ONLY_NO_MEDIA_FAILURE
+CASE=single
+FIXTURE_SETUP_SUCCESS
+FRESH_PROCESS state=1 pending_present=0 load=ACCEPTED fixture_generation=OLD
+FAULT_TRACE actual_final_pending_unlink=0
+FAULT_TRACE injected_final_directory_fsync=EIO
+FAULT_RESULT outcome=INDETERMINATE pending_present=1 final_unlink_count=1 sync_injected=1 recovery_injected=0
+FRESH_PROCESS state=2 pending_present=1 load=REFUSED fixture_generation=NONE
+CASE=double
+FIXTURE_SETUP_SUCCESS
+FRESH_PROCESS state=1 pending_present=0 load=ACCEPTED fixture_generation=OLD
+FAULT_TRACE actual_final_pending_unlink=0
+FAULT_TRACE injected_final_directory_fsync=EIO
+FAULT_TRACE injected_pending_restore_create=EIO
+FAULT_RESULT outcome=INDETERMINATE pending_present=0 final_unlink_count=1 sync_injected=1 recovery_injected=1
+FRESH_PROCESS state=1 pending_present=0 load=ACCEPTED fixture_generation=NEW
