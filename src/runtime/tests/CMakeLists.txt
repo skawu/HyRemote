@@ -193,6 +193,7 @@ endif()
 add_executable(hyremote-security-descriptor-test
     hytestsecuritydescriptor.cpp
     ../src/detail/hysecuritydescriptor.cpp
+    ../src/detail/hymanagedcredentialstore.cpp
 )
 target_link_libraries(hyremote-security-descriptor-test
     PRIVATE

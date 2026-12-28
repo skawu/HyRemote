@@ -30,6 +30,10 @@ struct SecurityDescriptor
     void clearSecret() noexcept;
 };
 
+// Shared checked raw password bytes; file readers normalize one legacy line ending before
+// calling this private predicate. The managed API never normalizes input.
+bool validatePasswordBytes(const QByteArray &bytes, QString &error);
+
 // Loads and validates the descriptor and every material file required by the selected internal
 // runtime profile. Public/front-end profile enums are mapped before entering this layer.
 std::optional<SecurityDescriptor> loadSecurityDescriptor(const QString &descriptorFile,
