@@ -247,6 +247,7 @@ QByteArray newGeneration()
 
 QByteArray secretName(const QByteArray &gen) { return QByteArray(kPrefix) + "secret-" + gen; }
 QByteArray stagedName(const QByteArray &gen) { return QByteArray(kPrefix) + "descriptor-" + gen; }
+QByteArray pendingStageName(const QByteArray &gen) { return QByteArray(kPrefix) + "pending-stage-" + gen; }
 QByteArray credentialId(const QByteArray &id, const QByteArray &gen)
 {
     return "managed-v1-" + id + "-" + gen;
@@ -399,13 +400,15 @@ std::set<QByteArray> allowedNames(const QByteArray &current)
     return names;
 }
 
-// Explicit password resupply may clear a strictly self-owned interrupted
-// transaction only when the actual committed descriptor is absent (first
-// install) or provably one of the recorded generations. Unknown material is
-// never adopted or deleted; the pending marker stays until durable cleanup.
+// An explicit password resupply may clean only strictly self-owned
+// non-referenced material of an interrupted transaction. Critically, keep
+// the OLD pending marker present until the new pending record is atomically
+// published. Otherwise a crash in the handover would silently admit the old
+// unresolved descriptor before the user's new password has committed.
 bool recoverOwnedPending(int dir, const QByteArray &id, QByteArray &current,
-                         QString &error)
+                         QByteArray &previousRecord, QString &error)
 {
+    previousRecord.clear();
     QByteArray oldGen, nextGen;
     bool exists = false;
     if (!readPending(dir, id, oldGen, nextGen, exists, error))
@@ -423,17 +426,46 @@ bool recoverOwnedPending(int dir, const QByteArray &id, QByteArray &current,
     names.insert(stagedName(nextGen));
     if (!oldGen.isEmpty())
         names.insert(secretName(oldGen));
+    // A pending-stage-* file is never listed here: a crash before its atomic
+    // publication may have left such a file, but the OLD record does not
+    // prove its identity. Fail closed and do not take or delete it.
     if (!reservedNamesMatch(dir, names))
         return fail(error, "unknown managed credential material requires maintenance");
-    // A surviving staged descriptor is only this pending transaction's copy.
     if (!removeOwned(dir, stagedName(nextGen))
         || (current != nextGen && !removeOwned(dir, secretName(nextGen)))
         || (!oldGen.isEmpty() && current != oldGen && !removeOwned(dir, secretName(oldGen))))
         return fail(error, "managed credential recovery cleanup requires maintenance");
-    if (!finishPending(dir, pendingText(id, oldGen, nextGen)))
-        return fail(error, "managed credential recovery is unresolved");
-    return reservedNamesMatch(dir, allowedNames(current))
-        || fail(error, "unknown managed credential material requires maintenance");
+    auto retained = allowedNames(current);
+    retained.insert(kPending);
+    previousRecord = pendingText(id, oldGen, nextGen);
+    QByteArray observed;
+    if (!reservedNamesMatch(dir, retained)
+        || readFile(dir, kPending, observed, kMetadataLimit) != ReadResult::Ok
+        || observed != previousRecord)
+        return fail(error, "managed credential recovery record is unresolved");
+    return true;
+}
+
+bool recordPending(int dir, const QByteArray &gen, const QByteArray &previousRecord,
+                   const QByteArray &record)
+{
+    if (previousRecord.isEmpty())
+        return writeExclusive(dir, kPending, record);
+
+    // The old marker is retained during exclusive staging and validation.
+    // Same-dir rename changes the name atomically, so the marker never has
+    // an absence window. Interrupted unknown staging remains unclaimed and
+    // requires maintenance; no automatic removal or success is reported.
+    const auto stage = pendingStageName(gen);
+    QByteArray observed;
+    if (!writeExclusive(dir, stage, record)
+        || readFile(dir, kPending, observed, kMetadataLimit) != ReadResult::Ok
+        || observed != previousRecord
+        || ::renameat(dir, stage.constData(), dir, kPending) != 0
+        || ::fsync(dir) != 0)
+        return false;
+    return readFile(dir, kPending, observed, kMetadataLimit) == ReadResult::Ok
+        && observed == record;
 }
 
 bool publishDescriptor(int dir, const QByteArray &staged, bool initial)
@@ -516,17 +548,19 @@ ManagedCredentialOutcome replaceManagedCredential(const QString &directory, cons
     const auto id = instanceId.toUtf8();
     if (!selectedOwner(dir.value, id, error))
         return ManagedCredentialOutcome::Rejected;
-    QByteArray current;
-    if (!recoverOwnedPending(dir.value, id, current, error))
+    QByteArray current, previousRecord;
+    if (!recoverOwnedPending(dir.value, id, current, previousRecord, error))
         return ManagedCredentialOutcome::Indeterminate;
     const auto gen = newGeneration();
-    if (!generationValid(gen) || gen == current || credentialId(id, gen).size() > 128) {
+    if (!generationValid(gen) || gen == current || previousRecord.contains(gen)
+        || credentialId(id, gen).size() > 128) {
         fail(error, "managed credential generation is unavailable");
         return ManagedCredentialOutcome::Rejected;
     }
     // Every failure after creating pending is fail-closed. A later explicit
     // password resupply may resolve a proven self-owned pending transaction.
-    if (!writeExclusive(dir.value, kPending, pendingText(id, current, gen))
+    const auto record = pendingText(id, current, gen);
+    if (!recordPending(dir.value, gen, previousRecord, record)
         || !writeExclusive(dir.value, secretName(gen), rawPassword)
         || !writeExclusive(dir.value, stagedName(gen), descriptorText(id, gen))) {
         fail(error, "managed credential staging is unresolved");
@@ -546,7 +580,7 @@ ManagedCredentialOutcome replaceManagedCredential(const QString &directory, cons
     expectedNames.insert(kPending);
     if (!exact || (!current.isEmpty() && !removeOwned(dir.value, secretName(current)))
         || !reservedNamesMatch(dir.value, expectedNames)
-        || !finishPending(dir.value, pendingText(id, current, gen))) {
+        || !finishPending(dir.value, record)) {
         fail(error, "managed credential transaction is unresolved");
         return ManagedCredentialOutcome::Indeterminate;
     }

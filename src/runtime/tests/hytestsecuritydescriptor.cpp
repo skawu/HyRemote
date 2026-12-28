@@ -228,6 +228,82 @@ bool managedStoreTests()
                   "damaged pending marker not automatically adopted")
         || !check(QFileInfo::exists(pending), "unknown pending marker not deleted"))
         return false;
+    // A separate real process is interrupted during the *handover* from an
+    // already unresolved transaction to a new pending record. The old
+    // pending must survive byte-for-byte; an unknown half-written staging
+    // entry must remain untouched and block subsequent recovery.
+    QTemporaryDir rollover(QDir::currentPath() + QStringLiteral("/hy-managed-rollover-XXXXXX"));
+    if (!check(rollover.isValid(), "rollover fixture directory")
+        || !check(writeFile(rollover.filePath(QStringLiteral(".hyremote-instance")), id.toUtf8()),
+                  "rollover fixture scope marker"))
+        return false;
+    const auto rollDirectory = QFileInfo(rollover.path()).canonicalFilePath();
+    const auto rollLockPath = rollover.filePath(QStringLiteral(".hyremote-instance.lock"));
+    QLockFile rollLock(rollLockPath);
+    rollLock.setStaleLockTime(0);
+    if (!check(rollLock.tryLock(0), "rollover test owns scope lock")
+        || !check(selectManagedCredentialStore(rollDirectory, id, error) == ManagedCredentialOutcome::Success,
+                  "rollover scope selected")
+        || !check(replaceManagedCredential(rollDirectory, id, QByteArray("seed7"), error)
+                  == ManagedCredentialOutcome::Success, "rollover prior generation committed"))
+        return false;
+    const auto prior = loadManagedCredential(rollDirectory, id, error);
+    if (!check(prior.has_value(), "rollover prior credential loaded"))
+        return false;
+    const auto priorGen = prior->credentialId.section(QLatin1Char('-'), -1);
+    const auto rollPending = rollover.filePath(QStringLiteral(".hyremote-managed-pending-v1"));
+    const auto oldStage = rollover.filePath(QStringLiteral(".hyremote-managed-secret-")
+                                           + QString::fromLatin1(pendingGen));
+    const QByteArray oldRecord = "version=1\ninstance=" + id.toUtf8()
+        + "\nold=" + priorGen.toLatin1() + "\nnext=" + pendingGen + "\n";
+    if (!check(writeFile(rollPending, oldRecord) && writeFile(oldStage, "partial"),
+               "old owned interrupted record prepared")
+        || !check(::chmod(QFile::encodeName(rollPending).constData(), 0600) == 0
+                  && ::chmod(QFile::encodeName(oldStage).constData(), 0600) == 0,
+                  "old interrupted material protected"))
+        return false;
+    rollLock.unlock();
+    const pid_t rolloverChild = ::fork();
+    if (!check(rolloverChild >= 0, "fork pending handover interruption"))
+        return false;
+    if (rolloverChild == 0) {
+        QLockFile childLock(rollLockPath);
+        childLock.setStaleLockTime(0);
+        if (!childLock.tryLock(0))
+            _exit(89);
+        std::signal(SIGXFSZ, SIG_DFL);
+        const struct rlimit noCore{0, 0};
+        const struct rlimit limit{32, 32};
+        if (::setrlimit(RLIMIT_CORE, &noCore) != 0 || ::setrlimit(RLIMIT_FSIZE, &limit) != 0)
+            _exit(90);
+        const auto outcome = replaceManagedCredential(rollDirectory, id, QByteArray("next8"), error);
+        _exit(outcome == ManagedCredentialOutcome::Success ? 91 : 92);
+    }
+    status = 0;
+    if (!check(::waitpid(rolloverChild, &status, 0) == rolloverChild
+               && WIFSIGNALED(status) && WTERMSIG(status) == SIGXFSZ,
+               "real pending rollover interrupted while writing new staging")
+        || !check(rollLock.tryLock(0), "pending handover dead owner's lock reacquired")
+        || !check(!QFileInfo::exists(oldStage), "old proven unreferenced material cleaned")
+        || !check(!loadManagedCredential(rollDirectory, id, error),
+                  "old pending prevents authentication load after interruption"))
+        return false;
+    QFile oldPendingFile(rollPending);
+    if (!check(oldPendingFile.open(QIODevice::ReadOnly) && oldPendingFile.readAll() == oldRecord,
+               "old pending marker retained byte-for-byte across interrupted handover"))
+        return false;
+    oldPendingFile.close();
+    const auto unknown = QDir(rollDirectory).entryList(
+        {QStringLiteral(".hyremote-managed-pending-stage-*")}, QDir::Files | QDir::Hidden);
+    if (!check(unknown.size() == 1, "unpublished pending-stage retained")
+        || !check(replaceManagedCredential(rollDirectory, id, QByteArray("retry9"), error)
+                  == ManagedCredentialOutcome::Indeterminate,
+                  "unknown pending-stage cannot be automatically taken or deleted")
+        || !check(QDir(rollDirectory).entryList(
+                      {QStringLiteral(".hyremote-managed-pending-stage-*")}, QDir::Files | QDir::Hidden) == unknown,
+                  "unknown pending staging unchanged")
+        || !check(!loadManagedCredential(rollDirectory, id, error), "unresolved handover remains fail-closed"))
+        return false;
     return true;
 }
 #endif
