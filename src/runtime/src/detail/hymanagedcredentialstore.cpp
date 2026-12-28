@@ -216,13 +216,13 @@ bool writeExclusive(int dir, const QByteArray &name, const QByteArray &bytes)
     return exact && ::fsync(dir) == 0;
 }
 
-bool removeOwned(int dir, const QByteArray &name)
+bool removeOwned(int dir, const QByteArray &name, bool missingAllowed = true)
 {
     // Caller only supplies a name proven by the protected owner/pending
     // record. Never unlink a symlink, alias, wide-permission or foreign file.
     Fd fd(::openat(dir, name.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (!fd)
-        return errno == ENOENT;
+        return missingAllowed && errno == ENOENT;
     struct stat opened{}, named{};
     return ::fstat(fd.value, &opened) == 0 && protectedFile(opened)
         && ::fstatat(dir, name.constData(), &named, AT_SYMLINK_NOFOLLOW) == 0
@@ -360,9 +360,16 @@ bool readPending(int dir, const QByteArray &id, QByteArray &oldGen,
 // power loss is made; the caller also retains a failed transaction latch.
 bool finishPending(int dir, const QByteArray &record)
 {
-    if (removeOwned(dir, kPending))
-        return true;
     QByteArray actual;
+    const auto before = readFile(dir, kPending, actual, kMetadataLimit);
+    // Unlike cleanup of optional transaction-owned temporaries, clearing the
+    // final pending record is not idempotent: absence or a different record
+    // cannot prove a successful commit of THIS transaction.
+    if (before == ReadResult::Ok && actual == record
+        && removeOwned(dir, kPending, false))
+        return true;
+    // Best effort only: even if restoration succeeds, this operation still
+    // returns Indeterminate. A mismatching record is never overwritten.
     if (readFile(dir, kPending, actual, kMetadataLimit) == ReadResult::Missing)
         (void)writeExclusive(dir, kPending, record);
     return false;
