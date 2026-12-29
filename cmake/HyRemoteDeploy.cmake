@@ -661,7 +661,7 @@ file(COPY "@_runtime_source@" DESTINATION "${QT_DEPLOY_PREFIX}/@_runtime_deploy_
     # anchor the relocation rewrites, while the build-tree copy would carry the linker's own runtime paths. The local
     # target stays the fallback for a build whose payload has not been installed yet.
     set(_qpa_installed_payload_preference "")
-    if(UNIX AND NOT APPLE)
+    if(UNIX AND NOT APPLE AND NOT _qualification)
         # Same rule as the Generic payload: the copy the product installs is what a deployment stages, and the
         # build-tree payload is only the fallback when that copy is not there yet.
         set(_qpa_package_subdir "${HYREMOTE_PACKAGE_QPA_PLUGIN_SUBDIR}")
@@ -676,6 +676,93 @@ endif()
 ")
     endif()
 
+    set(_a0_precheck "")
+    set(_a0_copy_check "")
+    set(_a0_final_check "")
+    if(_qualification)
+        # Source identity is the actual chosen target/installed package, never
+        # an arbitrary already-staged same-name plugin.
+        string(REGEX MATCH "QXcbIntegrationPlugin=([0-9a-f]+)" _native_identity "${_fingerprint}")
+        if(NOT _native_identity)
+            message(FATAL_ERROR "A0 missing exact qxcb fingerprint")
+        endif()
+        set(_native_hash "${CMAKE_MATCH_1}")
+        set(_qpa_configure_hash "")
+        if(NOT _hyremote_qpa_source_acquisition)
+            file(SHA256 "${_qpa_plugin_file}" _qpa_configure_hash)
+        endif()
+        set(_qpa_internal_subdir "${HYREMOTE_PACKAGE_QPA_PLUGIN_SUBDIR}")
+        if(_qpa_internal_subdir STREQUAL "")
+            include(GNUInstallDirs)
+            set(_qpa_internal_subdir "${CMAKE_INSTALL_LIBDIR}/HyRemote/plugins/platforms")
+        endif()
+        string(CONFIGURE [=[
+file(SHA256 "${_hyremote_qpa_payload}" _a0_proxy_hash)
+if(NOT "@_qpa_configure_hash@" STREQUAL "" AND NOT _a0_proxy_hash STREQUAL "@_qpa_configure_hash@")
+    message(FATAL_ERROR "A0 installed qhyremote source changed after configure")
+endif()
+file(SHA256 "@_native_qpa_plugin_file@" _a0_native_hash)
+if(NOT _a0_native_hash STREQUAL "@_native_hash@")
+    message(FATAL_ERROR "A0 qxcb source changed after configure")
+endif()
+set(_a0_nested_proxy "${QT_DEPLOY_PREFIX}/@_qpa_internal_subdir@/@_qpa_plugin_name@")
+if(EXISTS "${_a0_nested_proxy}" OR IS_SYMLINK "${_a0_nested_proxy}")
+    file(REAL_PATH "${QT_DEPLOY_PREFIX}" _a0_prefix)
+    file(REAL_PATH "${_a0_nested_proxy}" _a0_nested_real)
+    cmake_path(IS_PREFIX _a0_prefix "${_a0_nested_real}" NORMALIZE _a0_nested_inside)
+    file(SHA256 "${_a0_nested_real}" _a0_nested_hash)
+    if(NOT _a0_nested_inside OR NOT _a0_nested_hash STREQUAL _a0_proxy_hash)
+        message(FATAL_ERROR "A0 rejects stale or foreign nested qhyremote payload")
+    endif()
+endif()
+set(_a0_qpa_destination "${QT_DEPLOY_PREFIX}/${QT_DEPLOY_PLUGINS_DIR}/platforms/@_qpa_plugin_name@")
+set(_a0_native_destination "${QT_DEPLOY_PREFIX}/${QT_DEPLOY_PLUGINS_DIR}/platforms/@_native_qpa_plugin_name@")
+foreach(_a0_payload IN ITEMS proxy native)
+    if(_a0_payload STREQUAL "proxy")
+        set(_a0_dest "${_a0_qpa_destination}")
+        set(_a0_expected "${_a0_proxy_hash}")
+    else()
+        set(_a0_dest "${_a0_native_destination}")
+        set(_a0_expected "${_a0_native_hash}")
+    endif()
+    if(EXISTS "${_a0_dest}" OR IS_SYMLINK "${_a0_dest}")
+        file(REAL_PATH "${QT_DEPLOY_PREFIX}" _a0_prefix)
+        file(REAL_PATH "${_a0_dest}" _a0_real)
+        cmake_path(IS_PREFIX _a0_prefix "${_a0_real}" NORMALIZE _a0_inside)
+        file(SHA256 "${_a0_real}" _a0_existing_hash)
+        if(NOT _a0_inside OR NOT _a0_existing_hash STREQUAL _a0_expected)
+            message(FATAL_ERROR "A0 rejects stale or foreign staged platform payload: ${_a0_payload}")
+        endif()
+    endif()
+endforeach()
+]=] _a0_precheck @ONLY)
+        string(CONFIGURE [=[
+file(SHA256 "${_a0_qpa_destination}" _a0_copied_proxy)
+file(SHA256 "${_a0_native_destination}" _a0_copied_native)
+if(NOT _a0_copied_proxy STREQUAL _a0_proxy_hash OR NOT _a0_copied_native STREQUAL _a0_native_hash)
+    message(FATAL_ERROR "A0 platform copy differs from verified input before relocation")
+endif()
+]=] _a0_copy_check @ONLY)
+        foreach(_runtime_source IN LISTS _hyremote_a0_runtime_sources)
+            file(SHA256 "${_runtime_source}" _runtime_hash)
+            get_filename_component(_runtime_name "${_runtime_source}" NAME)
+            string(CONFIGURE [=[
+set(_a0_final "${QT_DEPLOY_PREFIX}/@_runtime_deploy_dir@/@_runtime_name@")
+if(NOT EXISTS "${_a0_final}")
+    message(FATAL_ERROR "A0 final deployed Qt/ICU closure missing @_runtime_name@")
+endif()
+file(REAL_PATH "${QT_DEPLOY_PREFIX}" _a0_final_prefix)
+file(REAL_PATH "${_a0_final}" _a0_final_real)
+cmake_path(IS_PREFIX _a0_final_prefix "${_a0_final_real}" NORMALIZE _a0_final_inside)
+file(SHA256 "${_a0_final_real}" _a0_final_hash)
+if(NOT _a0_final_inside OR NOT _a0_final_hash STREQUAL "@_runtime_hash@")
+    message(FATAL_ERROR "A0 final deployed Qt/ICU identity mismatch @_runtime_name@")
+endif()
+]=] _a0_final_fragment @ONLY)
+            string(APPEND _a0_final_check "${_a0_final_fragment}\n")
+        endforeach()
+    endif()
+
     # Keep the same direct Qt 6 call here as in the ordinary/QML supplemental deploy script. QPA
     # consumers can also have executable output names containing spaces, and the Qt 6.8.3 versionless
     # forwarding wrapper does not preserve those arguments.
@@ -685,10 +772,10 @@ endif()
         CONTENT
 "include(\"${QT_DEPLOY_SUPPORT}\")
 set(_hyremote_qpa_payload \"${_qpa_plugin_file}\")
-${_qpa_installed_payload_preference}file(INSTALL DESTINATION \"\${QT_DEPLOY_PREFIX}/\${QT_DEPLOY_PLUGINS_DIR}/platforms\" TYPE FILE FILES
+${_qpa_installed_payload_preference}${_a0_precheck}file(INSTALL DESTINATION \"\${QT_DEPLOY_PREFIX}/\${QT_DEPLOY_PLUGINS_DIR}/platforms\" TYPE FILE FILES
     \"\${_hyremote_qpa_payload}\"
     \"${_native_qpa_plugin_file}\")
-${_linux_plugin_rpath_rewrite}${_linux_native_qpa_rpath_rewrite}file(INSTALL DESTINATION \"\${QT_DEPLOY_PREFIX}/${_runtime_deploy_dir}\" TYPE FILE FILES \"$<TARGET_FILE:HyRemote::RemoteAccess>\")
+${_a0_copy_check}${_linux_plugin_rpath_rewrite}${_linux_native_qpa_rpath_rewrite}file(INSTALL DESTINATION \"\${QT_DEPLOY_PREFIX}/${_runtime_deploy_dir}\" TYPE FILE FILES \"$<TARGET_FILE:HyRemote::RemoteAccess>\")
 ${_qml_backing_install}${_a0_runtime_install}${_linux_private_runtime_bootstrap}${_security_runtime_install}qt6_deploy_runtime_dependencies(
     EXECUTABLE \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:${target}>\"
     ADDITIONAL_MODULES
@@ -697,7 +784,7 @@ ${_qml_backing_install}${_a0_runtime_install}${_linux_private_runtime_bootstrap}
     ADDITIONAL_LIBRARIES
     \"${_runtime_deploy_dir}/$<TARGET_FILE_NAME:HyRemote::RemoteAccess>\"${_qml_additional_library}
 )
-${_qml_module_restoration}")
+${_qml_module_restoration}${_a0_final_check}")
 
     set(${output_var} "${_qpa_script}" PARENT_SCOPE)
 endfunction()

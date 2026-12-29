@@ -1,4 +1,17 @@
 include_guard(GLOBAL)
+# Both source and installed acquisition use exactly one typed, canonical
+# cache profile; a normal variable or differently typed cache cannot shadow it.
+option(HYREMOTE_QPA_QUALIFY_6121 "Internal A0 qualification only: official Linux Qt6.12.1 qxcb" OFF)
+function(_hyremote_a0_validate_profile)
+    get_property(_hyremote_a0_type CACHE HYREMOTE_QPA_QUALIFY_6121 PROPERTY TYPE)
+    get_property(_hyremote_a0_value CACHE HYREMOTE_QPA_QUALIFY_6121 PROPERTY VALUE)
+    if(NOT _hyremote_a0_type STREQUAL "BOOL" OR NOT _hyremote_a0_value MATCHES "^(ON|OFF)$"
+       OR NOT "${HYREMOTE_QPA_QUALIFY_6121}" STREQUAL "${_hyremote_a0_value}")
+        message(FATAL_ERROR "A0 profile must be a canonical BOOL cache value ON or OFF; no shadow or alternate type")
+    endif()
+endfunction()
+_hyremote_a0_validate_profile()
+
 
 # Internal, exact official Linux qualification only. A version string alone
 # cannot authorize the private ABI, even for an identically named relocated Kit.
@@ -58,6 +71,7 @@ function(_hyremote_a0_release_location target out)
 endfunction()
 
 function(_hyremote_qpa_a0_verify out)
+    _hyremote_a0_validate_profile()
     get_property(_multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"
        OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CROSSCOMPILING

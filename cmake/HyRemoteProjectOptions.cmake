@@ -29,7 +29,6 @@ option(HYREMOTE_BUILD_CPP_API "Build the Embedded C++ HyRemote::RemoteAccess fro
 option(HYREMOTE_BUILD_QML_API "Build the 'import HyRemote' QML frontend when Qt Qml is available" OFF)
 option(HYREMOTE_WITH_GENERIC_PLUGIN "Enable the QGenericPlugin zero-code frontend" OFF)
 option(HYREMOTE_WITH_QPA_PROXY "Enable the QPA Factory-Trampoline zero-code frontend" OFF)
-option(HYREMOTE_QPA_QUALIFY_6121 "Internal A0 qualification only: official Linux Qt6.12.1 qxcb" OFF)
 
 # Transport security is a Common Runtime capability shared by every frontend. In its current implementation it
 # provides VNC Authentication for the RFB stream and nothing more: the stream is authenticated, not encrypted, and
