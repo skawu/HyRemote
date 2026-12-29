@@ -6,6 +6,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(HyRemoteProjectOptions)
 include(HyRemoteReleaseProfile)
 include(HyRemoteDeploy)
+include(HyRemoteQpaA0)
 
 # Source/add_subdirectory QML deployment metadata is configure-local truth even though the import
 # root is carried through CMake's internal cache so a child module can publish it back to the
@@ -144,6 +145,19 @@ if(TARGET Qt6::Core)
     message(STATUS "  Qt product qualification: consult the exact Kit/route compatibility evidence")
 endif()
 
+if(HYREMOTE_QPA_QUALIFY_6121)
+    if(NOT HYREMOTE_WITH_QPA_PROXY OR NOT HYREMOTE_BUILD_WIDGETS_ADAPTER
+       OR NOT HYREMOTE_BUILD_QUICK_ADAPTER OR NOT PROJECT_VERSION STREQUAL "0.0.0")
+        message(FATAL_ERROR "A0 requires explicit QPA in a development/qualification build; no release profile")
+    endif()
+    if(HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO OR HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING
+       OR HYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE)
+        message(FATAL_ERROR "A0 does not qualify native GPU/QuickPrivate or activity capture")
+    endif()
+    find_package(Qt6 6.12.1 EXACT REQUIRED COMPONENTS Core Gui Widgets Quick CorePrivate GuiPrivate)
+    _hyremote_qpa_a0_verify(HYREMOTE_QPA_A0_FINGERPRINT)
+endif()
+
 if(HYREMOTE_BUILD_REMOTE_ACCESS)
     if(NOT TARGET HyRemote::Core)
         message(FATAL_ERROR "HyRemote Common Runtime requires HYREMOTE_BUILD_CORE=ON")
@@ -215,7 +229,11 @@ if(HYREMOTE_WITH_QPA_PROXY)
             "HYREMOTE_WITH_QPA_PROXY=ON requires HYREMOTE_BUILD_REMOTE_ACCESS=ON and the Common Runtime")
     endif()
 
-    find_package(Qt6 6.8.3 EXACT REQUIRED COMPONENTS Core Gui Widgets Quick)
+    if(HYREMOTE_QPA_QUALIFY_6121)
+        find_package(Qt6 6.12.1 EXACT REQUIRED COMPONENTS Core Gui Widgets Quick GuiPrivate CorePrivate)
+    else()
+        find_package(Qt6 6.8.3 EXACT REQUIRED COMPONENTS Core Gui Widgets Quick)
+    endif()
     if(NOT TARGET Qt6::GuiPrivate)
         message(FATAL_ERROR
             "HYREMOTE_WITH_QPA_PROXY=ON requires the exact Qt 6.8.3 private Gui development target (Qt6::GuiPrivate)")

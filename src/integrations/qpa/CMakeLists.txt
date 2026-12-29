@@ -38,10 +38,21 @@ if(WIN32)
     target_link_libraries(hyremote-qpa-platform PRIVATE shell32)
 endif()
 
+if(HYREMOTE_QPA_QUALIFY_6121)
+    if(NOT Qt6Core_VERSION STREQUAL "6.12.1" OR NOT HYREMOTE_QPA_A0_FINGERPRINT)
+        message(FATAL_ERROR "A0 QPA target requires verified actual Kit identity")
+    endif()
+    set_property(TARGET hyremote-qpa-platform PROPERTY HYREMOTE_QPA_QUALIFICATION_FINGERPRINT "${HYREMOTE_QPA_A0_FINGERPRINT}")
+else()
+    if(NOT Qt6Core_VERSION STREQUAL "6.8.3")
+        message(FATAL_ERROR "The production reference QPA requires exact Qt6.8.3")
+    endif()
+endif()
+set_property(TARGET hyremote-qpa-platform PROPERTY HYREMOTE_QPA_QT_VERSION "${Qt6Core_VERSION}")
 target_compile_definitions(hyremote-qpa-platform PRIVATE
-    HYREMOTE_QPA_QT_VERSION_MAJOR=6
-    HYREMOTE_QPA_QT_VERSION_MINOR=8
-    HYREMOTE_QPA_QT_VERSION_PATCH=3
+    HYREMOTE_QPA_QT_VERSION_MAJOR=${Qt6Core_VERSION_MAJOR}
+    HYREMOTE_QPA_QT_VERSION_MINOR=${Qt6Core_VERSION_MINOR}
+    HYREMOTE_QPA_QT_VERSION_PATCH=${Qt6Core_VERSION_PATCH}
 )
 
 install(TARGETS hyremote-qpa-platform

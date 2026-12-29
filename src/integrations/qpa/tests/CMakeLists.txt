@@ -89,8 +89,10 @@ if(TARGET Qt6::Widgets)
 
 
     # Production capture classification for QWidget + QOpenGLWidget through the real sidecar path.
-    find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS OpenGLWidgets)
-    if(TARGET Qt6::OpenGLWidgets)
+    if(NOT HYREMOTE_QPA_QUALIFY_6121)
+        find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS OpenGLWidgets)
+    endif()
+    if(TARGET Qt6::OpenGLWidgets AND NOT HYREMOTE_QPA_QUALIFY_6121)
         add_executable(hyremote-qpa-widget-opengl-capture-smoke
             hyqpawidgetopenglcapturesmoke.cpp
         )
@@ -103,7 +105,7 @@ if(TARGET Qt6::Widgets)
     endif()
 endif()
 
-if(TARGET Qt6::Quick)
+if(TARGET Qt6::Quick AND NOT HYREMOTE_QPA_QUALIFY_6121)
     add_executable(hyremote-qpa-quick-multi-window-connection-smoke
         hyqpaquickmultiwindowconnectionsmoke.cpp
     )
@@ -118,9 +120,13 @@ endif()
 # Preserve each smoke executable, private plugin and environment contract, while
 # eliminating two redundant CTest/CMake grouping processes. The separate Quick
 # multi-window test is startup-sensitive and must NOT be merged.
+set(_hyremote_qpa_group all)
+if(HYREMOTE_QPA_QUALIFY_6121)
+    set(_hyremote_qpa_group a0)
+endif()
 set(_hyremote_qpa_runtime_args
     "-DQT_PLUGIN_PATH=${CMAKE_BINARY_DIR}/plugins"
-    -DGROUP=all
+    "-DGROUP=${_hyremote_qpa_group}"
     "-DPROXY_EXE=$<TARGET_FILE:hyremote-qpa-proxy-smoke>"
     "-DNATIVE_EXE=$<TARGET_FILE:hyremote-qpa-native-semantics>"
     "-DREMOTE_CONFIG_EXE=$<TARGET_FILE:hyremote-qpa-remote-config-test>"

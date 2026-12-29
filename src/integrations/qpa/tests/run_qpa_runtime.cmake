@@ -62,6 +62,24 @@ function(_run_qpa_runtime_executable name executable)
     message(STATUS "QPA runtime case PASS: ${name}")
 endfunction()
 
+if(GROUP STREQUAL "a0")
+    # Internal Linux qualification: no full runtime/GPU group. These are the
+    # existing real native executables, bound to loopback only.
+    if(NOT DEFINED A0_PROXY_PORT)
+        set(A0_PROXY_PORT 59421)
+    endif()
+    if(NOT DEFINED A0_NATIVE_PORT)
+        set(A0_NATIVE_PORT 59422)
+    endif()
+    run_case(proxy-smoke "${PROXY_EXE}"
+        "QT_QPA_PLATFORM=hyremote:hyremote-address=127.0.0.1:hyremote-port=${A0_PROXY_PORT}"
+        "QT_PLUGIN_PATH=${QT_PLUGIN_PATH}")
+    run_case(native-semantics "${NATIVE_EXE}"
+        "QT_QPA_PLATFORM=hyremote:hyremote-address=127.0.0.1:hyremote-port=${A0_NATIVE_PORT}"
+        "QT_PLUGIN_PATH=${QT_PLUGIN_PATH}")
+    run_case(remote-config "${REMOTE_CONFIG_EXE}")
+endif()
+
 if(GROUP STREQUAL "basic" OR GROUP STREQUAL "all")
     run_case(proxy-smoke "${PROXY_EXE}"
         "QT_QPA_PLATFORM=hyremote"
@@ -103,7 +121,7 @@ if(GROUP STREQUAL "recovery" OR GROUP STREQUAL "all")
     )
 endif()
 
-if(NOT GROUP MATCHES "^(basic|surfaces|recovery|all)$")
+if(NOT GROUP MATCHES "^(basic|surfaces|recovery|all|a0)$")
     message(FATAL_ERROR "unknown QPA runtime group: ${GROUP}")
 endif()
 

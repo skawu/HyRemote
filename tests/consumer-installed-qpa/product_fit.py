@@ -218,7 +218,7 @@ def main() -> int:
         [
             str(app),
             "--test-seconds", "6",
-            "-platform", f"hyremote:hyremote-port={args.port}",
+            "-platform", f"hyremote:hyremote-address=127.0.0.1:hyremote-port={args.port}",
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

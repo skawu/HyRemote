@@ -93,6 +93,13 @@ function(make_hyremote_package prefix marker)
         "${package_dir}/HyRemoteDeploy.cmake"
         COPYONLY
     )
+    # Mirror the actual installed CMake package: the deploy helper includes
+    # the adjacent A0 profile helper even when qualification is OFF.
+    configure_file(
+        "${HYREMOTE_SOURCE_DIR}/cmake/HyRemoteQpaA0.cmake"
+        "${package_dir}/HyRemoteQpaA0.cmake"
+        COPYONLY
+    )
 endfunction()
 
 make_hyremote_package("${first_prefix}" "first")
