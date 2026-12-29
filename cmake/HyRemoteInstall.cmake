@@ -71,10 +71,20 @@ set(HYREMOTE_PACKAGE_WITH_QPA FALSE)
 # here is right only on the machine it was typed on and silently wrong everywhere else, which turns "exact Qt
 # compatibility metadata" into a guess. `Qt6_VERSION` is the same fact the project already prints and gates on.
 set(HYREMOTE_PACKAGE_QPA_QT_VERSION "${Qt6_VERSION}")
+set(HYREMOTE_PACKAGE_QPA_QUALIFICATION_ONLY OFF)
+set(HYREMOTE_PACKAGE_QPA_QUALIFICATION_FINGERPRINT "")
 set(HYREMOTE_PACKAGE_QPA_PLUGIN_SUBDIR "")
 set(HYREMOTE_PACKAGE_QPA_PLUGIN_FILENAME "")
 if(TARGET hyremote-qpa-platform)
     set(HYREMOTE_PACKAGE_WITH_QPA TRUE)
+    get_target_property(HYREMOTE_PACKAGE_QPA_QT_VERSION hyremote-qpa-platform HYREMOTE_QPA_QT_VERSION)
+    if(HYREMOTE_QPA_QUALIFY_6121)
+        set(HYREMOTE_PACKAGE_QPA_QUALIFICATION_ONLY ON)
+        get_target_property(HYREMOTE_PACKAGE_QPA_QUALIFICATION_FINGERPRINT hyremote-qpa-platform HYREMOTE_QPA_QUALIFICATION_FINGERPRINT)
+        if(NOT HYREMOTE_PACKAGE_QPA_QUALIFICATION_FINGERPRINT)
+            message(FATAL_ERROR "A0 install missing exact Kit fingerprint")
+        endif()
+    endif()
     set(HYREMOTE_PACKAGE_QPA_PLUGIN_SUBDIR "${CMAKE_INSTALL_LIBDIR}/HyRemote/plugins/platforms")
     hyremote_target_artifact_name(hyremote-qpa-platform HYREMOTE_PACKAGE_QPA_PLUGIN_FILENAME)
 endif()
@@ -135,9 +145,13 @@ if(_hyremote_manifest_qt_version STREQUAL "")
     set(_hyremote_manifest_qt_version "unknown")
 endif()
 
+set(_hyremote_a0_manifest_line "")
+if(HYREMOTE_PACKAGE_QPA_QUALIFICATION_ONLY)
+    set(_hyremote_a0_manifest_line "QPA_QUALIFICATION_ONLY=ON\n")
+endif()
 set(_hyremote_manifest_file "${CMAKE_CURRENT_BINARY_DIR}/HYREMOTE-MANIFEST-$<CONFIG>.txt")
 file(GENERATE OUTPUT "${_hyremote_manifest_file}" CONTENT
-"SOURCE_SHA=${_hyremote_manifest_source_sha}\nOS=${_hyremote_manifest_os}\nARCH=${_hyremote_manifest_arch}\nQT_VERSION=${_hyremote_manifest_qt_version}\nBUILD_TYPE=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unknown>\nCPP=${_hyremote_manifest_cpp}\nQML=${HYREMOTE_PACKAGE_WITH_QML}\nGENERIC=${HYREMOTE_PACKAGE_WITH_GENERIC}\nQPA=${HYREMOTE_PACKAGE_WITH_QPA}\nLISTENER_DEFAULT=0.0.0.0:${HYREMOTE_DEFAULT_PORT}\nAUTHENTICATION_ENABLED=OFF\nAUTHENTICATION_PROFILE=none\nTRANSPORT_ENCRYPTION_ENABLED=OFF\nTRANSPORT_ENCRYPTION_PROFILE=none\nREMOTE_INPUT_DEFAULT=OFF\nTRANSPORT_SECURITY_CAPABILITY=${HYREMOTE_TRANSPORT_SECURITY_AVAILABLE}\n")
+"SOURCE_SHA=${_hyremote_manifest_source_sha}\nOS=${_hyremote_manifest_os}\nARCH=${_hyremote_manifest_arch}\nQT_VERSION=${_hyremote_manifest_qt_version}\nBUILD_TYPE=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unknown>\nCPP=${_hyremote_manifest_cpp}\nQML=${HYREMOTE_PACKAGE_WITH_QML}\nGENERIC=${HYREMOTE_PACKAGE_WITH_GENERIC}\nQPA=${HYREMOTE_PACKAGE_WITH_QPA}\n${_hyremote_a0_manifest_line}LISTENER_DEFAULT=0.0.0.0:${HYREMOTE_DEFAULT_PORT}\nAUTHENTICATION_ENABLED=OFF\nAUTHENTICATION_PROFILE=none\nTRANSPORT_ENCRYPTION_ENABLED=OFF\nTRANSPORT_ENCRYPTION_PROFILE=none\nREMOTE_INPUT_DEFAULT=OFF\nTRANSPORT_SECURITY_CAPABILITY=${HYREMOTE_TRANSPORT_SECURITY_AVAILABLE}\n")
 install(FILES "${_hyremote_manifest_file}" DESTINATION "." RENAME "HYREMOTE-MANIFEST.txt")
 
 # HyRemoteTool is a product executable installed by this source build, not an external source consumer.
@@ -197,6 +211,7 @@ install(
         "${CMAKE_CURRENT_BINARY_DIR}/HyRemoteConfig.cmake"
         "${CMAKE_CURRENT_BINARY_DIR}/HyRemoteConfigVersion.cmake"
         "${CMAKE_CURRENT_LIST_DIR}/HyRemoteDeploy.cmake"
+        "${CMAKE_CURRENT_LIST_DIR}/HyRemoteQpaA0.cmake"
     DESTINATION "${HYREMOTE_INSTALL_CMAKEDIR}"
 )
 

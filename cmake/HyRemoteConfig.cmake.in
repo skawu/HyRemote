@@ -89,6 +89,8 @@ endif()
 # Transparent QPA is a package-owned plugin payload. There is no consumer link target and no
 # static/shared personality switch in V1: qhyremote always reuses the one shared RemoteAccess runtime.
 set(HyRemote_QPA_AVAILABLE @HYREMOTE_PACKAGE_WITH_QPA@)
+set(HyRemote_QPA_QUALIFICATION_ONLY @HYREMOTE_PACKAGE_QPA_QUALIFICATION_ONLY@)
+set(HyRemote_QPA_QUALIFICATION_FINGERPRINT "@HYREMOTE_PACKAGE_QPA_QUALIFICATION_FINGERPRINT@")
 if(HyRemote_QPA_AVAILABLE)
     set(HyRemote_QPA_QT_VERSION "@HYREMOTE_PACKAGE_QPA_QT_VERSION@")
     set(HyRemote_QPA_PLUGIN_FILE

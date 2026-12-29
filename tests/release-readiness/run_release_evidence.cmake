@@ -94,6 +94,17 @@ else()
 endif()
 
 file(READ "${HYREMOTE_BUILD_DIR}/CMakeCache.txt" _cache)
+set(_qpa_a0_qualification OFF)
+if(_cache MATCHES "(^|\n)HYREMOTE_QPA_QUALIFY_6121:BOOL=ON(\n|$)")
+    set(_qpa_a0_qualification ON)
+    foreach(_cell IN LISTS EVIDENCE_CELLS)
+        if(NOT _cell MATCHES "^(clean-install|installed-qpa-product-fit|source-qpa-product-fit)$")
+            message(FATAL_ERROR "A0 qualification-only evidence cannot admit production release cell ${_cell}")
+        endif()
+    endforeach()
+    message(STATUS "A0 qualification-only evidence; not a production release admission")
+endif()
+
 string(REGEX MATCH "CMAKE_CXX_COMPILER:[^=]*=([^\n]*)" _m "${_cache}")
 set(TOOLCHAIN "${CMAKE_MATCH_1}")
 string(REGEX MATCH "CMAKE_C_COMPILER:[^=]*=([^\n]*)" _m "${_cache}")
@@ -172,6 +183,9 @@ endfunction()
 
 function(record_common cell acquisition_mode prefix consumer)
     record("${cell}" "SCHEMA" "hyremote-release-evidence/1")
+    if(_qpa_a0_qualification)
+        record("${cell}" "QPA_QUALIFICATION_ONLY" "ON")
+    endif()
     record("${cell}" "CELL" "${cell}")
     record("${cell}" "SOURCE_SHA" "${SOURCE_SHA}")
     record("${cell}" "SOURCE_TREE_STATE" "${SOURCE_TREE_STATE}")
@@ -715,6 +729,10 @@ endif()
 # product_fit(cell fixture) - build the QPA consumer with the declared acquisition, then actually run
 # tests/consumer-installed-qpa/product_fit.py against the deployed executable.
 function(qpa_product_fit cell fixture)
+    set(_a0_consumer_args "")
+    if(_qpa_a0_qualification)
+        list(APPEND _a0_consumer_args "-DHYREMOTE_QPA_QUALIFY_6121=ON")
+    endif()
     if(NOT HARNESS_EXECUTOR)
         skip_cell("${cell}" "no Python interpreter available to execute the product-fit harness")
         return()
@@ -726,6 +744,7 @@ function(qpa_product_fit cell fixture)
             "-DCMAKE_BUILD_TYPE=Release"
             "-DCMAKE_PREFIX_PATH=${_consumer_prefix_list}"
             ${CONSUMER_TOOLCHAIN_ARGS}
+            ${_a0_consumer_args}
             ${ARGN})
     if(NOT ${cell}_result EQUAL 0)
         fail_cell("${cell}" "QPA consumer configure failed")

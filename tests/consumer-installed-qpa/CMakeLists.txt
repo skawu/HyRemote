@@ -11,7 +11,11 @@ include(GNUInstallDirs)
 set(HYREMOTE_CONSUMER_SOURCE_DIR "" CACHE PATH
     "Optional HyRemote source tree; when set, exercise add_subdirectory() instead of find_package()")
 
-find_package(Qt6 6.8.3 EXACT REQUIRED COMPONENTS Widgets)
+if(HYREMOTE_QPA_QUALIFY_6121)
+    find_package(Qt6 6.12.1 EXACT REQUIRED COMPONENTS Widgets)
+else()
+    find_package(Qt6 6.8.3 EXACT REQUIRED COMPONENTS Widgets)
+endif()
 qt_standard_project_setup(REQUIRES 6.8)
 
 if(HYREMOTE_CONSUMER_SOURCE_DIR)
