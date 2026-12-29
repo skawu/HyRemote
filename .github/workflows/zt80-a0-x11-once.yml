@@ -1,0 +1,178 @@
+name: ZT80 A0 exact Linux X11 qualification (one-time, not release)
+on:
+  push:
+    branches: ['diagnostic/zt80-a0-x11-09f4a82c-prereq-fix']
+permissions:
+  contents: read
+concurrency:
+  group: zt80-a0-x11-09f4a82c-prereq-fix
+  cancel-in-progress: false
+jobs:
+  a0-x11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 09f4a82ca0e949f9516ce28c3965aedebd09f26a
+          path: candidate
+          persist-credentials: false
+      - name: One exact-source A0 qualification
+        shell: bash
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 09f4a82ca0e949f9516ce28c3965aedebd09f26a
+          test "$(git rev-parse HEAD^{tree})" = 0147efacd0126e55ae479c9f7453a04a813b3d70
+          test -z "$(git status --porcelain)"
+          test "$(uname -m)" = x86_64
+          work="$RUNNER_TEMP/zt80-a0-$GITHUB_RUN_ID"
+          mkdir -m 700 "$work"
+          mkdir -p "$work/evidence" "$work/archives" "$work/qt"
+          export CC=/usr/bin/gcc-14 CXX=/usr/bin/g++-14
+          test -x "$CC" && test -x "$CXX"
+          "$CC" --version | tee "$work/evidence/compiler.txt"
+          "$CXX" --version | tee -a "$work/evidence/compiler.txt"
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+          # This is the exact list of prerequisite executables from the failed
+          # run, plus mcookie needed to create the private Xauthority cookie.
+          # Tool names have deterministic standard Ubuntu package mappings.
+          declare -A packages=(
+            [cmake]=cmake [ninja]=ninja-build [python3]=python3
+            [Xvfb]=xvfb [xauth]=xauth [xdpyinfo]=x11-utils
+            [ip]=iproute2 [ss]=iproute2 [7z]=7zip
+            [unshare]=util-linux [runuser]=util-linux [mcookie]=util-linux
+          )
+          tools=(cmake ninja python3 Xvfb xauth xdpyinfo ip ss 7z unshare runuser mcookie)
+          resolve() {
+            local name="$1" found
+            if found=$(command -v "$name"); then printf '%s\n' "$found"; return 0; fi
+            # Official Ubuntu 7zip binaries can occupy either CLI name.
+            if [[ "$name" == 7z ]] && found=$(command -v 7zz); then printf '%s\n' "$found"; return 0; fi
+            return 1
+          }
+          declare -A missing=()
+          for name in "${tools[@]}"; do
+            if path=$(resolve "$name"); then printf 'TOOL_PRESENT %s %s\n' "$name" "$path"
+            else printf 'TOOL_MISSING %s package=%s\n' "$name" "${packages[$name]}"; missing["${packages[$name]}"]=1; fi
+          done
+          if (( ${#missing[@]} )); then
+            mapfile -t pkgs < <(printf '%s\n' "${!missing[@]}" | sort -u)
+            printf 'INSTALL_ONLY_MISSING=%s\n' "${pkgs[*]}"
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+          fi
+          for name in "${tools[@]}"; do
+            path=$(resolve "$name") || { printf 'TOOL_STILL_MISSING %s\n' "$name"; exit 1; }
+            test -x "$path"
+            printf 'TOOL_READY %s %s\n' "$name" "$path"
+          done
+          archive_extractor=$(resolve 7z)
+          # Before investing in the Qt download/build, prove an isolated real X11 server,
+          # AF_UNIX bind and actual loopback. This is an ephemeral VM-only network namespace;
+          # the actual product processes run as the normal runner user, never root.
+          cat > "$work/x11-preflight.sh" <<'SH'
+          set -euo pipefail
+          mode="$1"; base="$2"; src="$3"; kits="$base/qt"; ev="$base/evidence"
+          export DISPLAY=:99 XAUTHORITY="$base/xauth-$mode" XDG_RUNTIME_DIR="$base/xdg-$mode"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          touch "$XAUTHORITY"; chmod 600 "$XAUTHORITY"
+          xauth -f "$XAUTHORITY" add "$DISPLAY" MIT-MAGIC-COOKIE-1 "$(mcookie)"
+          python3 - "$XDG_RUNTIME_DIR" <<'PY'
+          import os,socket,sys
+          p=os.path.join(sys.argv[1], 'socket-probe')
+          with socket.socket(socket.AF_UNIX) as s: s.bind(p)
+          os.unlink(p)
+          with socket.socket() as s:
+              s.bind(('127.0.0.1',0)); s.listen()
+              with socket.create_connection(s.getsockname(),timeout=2) as c:
+                  with s.accept()[0] as peer: c.sendall(b'a0'); assert peer.recv(2)==b'a0'
+          assert all(i[1]=='lo' for i in socket.if_nameindex()),socket.if_nameindex()
+          assert os.getuid()!=0
+          print('AF_UNIX=PASS LOOPBACK=PASS INTERFACES=lo user_uid='+str(os.getuid()))
+          PY
+          Xvfb "$DISPLAY" -screen 0 1024x768x24 -nolisten tcp -auth "$XAUTHORITY" >"$ev/xvfb-$mode.log" 2>&1 & xp=$!
+          trap 'kill "$xp" 2>/dev/null || true; wait "$xp" 2>/dev/null || true; rm -f "$XAUTHORITY"' EXIT
+          for i in $(seq 1 30); do if xdpyinfo >"$ev/xdpyinfo-$mode.log" 2>&1; then break; fi; kill -0 "$xp"; sleep .1; done
+          xdpyinfo >/dev/null
+          noauth="$base/noauth-$mode"; touch "$noauth"; chmod 600 "$noauth"
+          if XAUTHORITY="$noauth" xdpyinfo >/dev/null 2>&1; then echo 'XAUTHORITY=FAIL: uncredentialed client accepted'; exit 1; fi
+          test -z "$(ss -H -ltn 'sport = :6099')"
+          echo "X11=PASS XAUTHORITY=PASS NO_TCP_LISTENER=PASS mode=$mode"
+          if [[ "$mode" == preflight ]]; then exit 0; fi
+          cd "$src"
+          export CC=/usr/bin/gcc-14 CXX=/usr/bin/g++-14
+          export LD_LIBRARY_PATH="$kits:$kits/lib"
+          unset QT_PLUGIN_PATH QT_QPA_PLATFORM QT_QPA_PLATFORM_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
+          cmake -S . -B "$base/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_PREFIX_PATH="$kits" \
+            -DHYREMOTE_QPA_QUALIFY_6121:BOOL=ON -DHYREMOTE_WITH_QPA_PROXY=ON \
+            -DHYREMOTE_BUILD_TESTS=ON -DHYREMOTE_BUILD_EXAMPLES=OFF \
+            -DHYREMOTE_BUILD_CPP_API=OFF -DHYREMOTE_BUILD_QML_API=OFF -DHYREMOTE_WITH_GENERIC_PLUGIN=OFF \
+            2>&1 | tee "$ev/configure.log"
+          cmake --build "$base/build" --parallel 4 --target hyremote-qpa-proxy-smoke hyremote-qpa-native-semantics hyremote-qpa-remote-config-test 2>&1 | tee "$ev/build.log"
+          # Test registration is the production group selection; no extra old matrix.
+          ctest --test-dir "$base/build" -R '^hyremote-qpa-runtime$' --output-on-failure 2>&1 | tee "$ev/native-runtime.log"
+          cp "$base/build/Testing/Temporary/LastTest.log" "$ev/native-last-test.log"
+          grep -F 'QPA runtime group PASS: a0 (3 cases, 0 skipped)' "$ev/native-last-test.log"
+          # Real Qt-only deployed E4, both actual installed and source acquisition.
+          # Official runner invokes each application with 127.0.0.1 explicit address,
+          # distinct ports 5991/5992, verifies native qxcb/plugin and live RFB greeting.
+          cmake -DHYREMOTE_SOURCE_DIR="$src" -DHYREMOTE_BUILD_DIR="$base/build" \
+            -DEVIDENCE_DIR="$ev/deployment" '-DEVIDENCE_CELLS=clean-install;installed-qpa-product-fit;source-qpa-product-fit' \
+            -P tests/release-readiness/run_release_evidence.cmake 2>&1 | tee "$ev/product-fit.log"
+          grep -F 'release-evidence: 3 passed, 0 failed, 0 skipped' "$ev/product-fit.log"
+          mapfile -t summaries < <(find "$ev/deployment" -mindepth 2 -maxdepth 2 -name summary.txt -type f)
+          test "${#summaries[@]}" -eq 1
+          summary="${summaries[0]}"; run="$(dirname "$summary")"
+          grep -Fx 'CELLS=3 passed, 0 failed, 0 skipped' "$summary"
+          grep -Fx 'SOURCE_SHA=09f4a82ca0e949f9516ce28c3965aedebd09f26a' "$summary"
+          grep -Fx 'SOURCE_TREE_STATE=clean' "$summary"
+          for cell in clean-install installed-qpa-product-fit source-qpa-product-fit; do
+            record="$run/$cell/evidence.txt"; test -f "$record"
+            grep -Fx "CELL=$cell" "$record"
+            grep -Fx 'SOURCE_SHA=09f4a82ca0e949f9516ce28c3965aedebd09f26a' "$record"
+            grep -Fx 'SOURCE_TREE_STATE=clean' "$record"
+            grep -Fx 'QPA_QUALIFICATION_ONLY=ON' "$record"
+            test "$(grep '^RESULT=' "$record")" = RESULT=PASS
+          done
+          test -z "$(ss -H -ltn 'sport = :59421 or sport = :59422 or sport = :5991 or sport = :5992')"
+          test -z "$(git status --porcelain)"
+          SH
+          chmod 700 "$work/x11-preflight.sh"
+          # All test traffic remains physically isolated: only lo exists in the namespace.
+          # Xvfb also explicitly disables its TCP transport.
+          run_isolated() {
+            sudo unshare --net -- /bin/bash -c 'set -e; ip link set lo up; exec runuser -u "$1" -- /bin/bash "$2" "$3" "$4" "$5"' \
+              _ "$(id -un)" "$work/x11-preflight.sh" "$1" "$work" "$PWD"
+          }
+          run_isolated preflight
+          # Real archive directory was confirmed from official Qt repository index.
+          bash .github/scripts/install-linux-qt-desktop-deps.sh qpa
+          sudo apt-get install -y --no-install-recommends libx11-dev libx11-xcb-dev libxcb1-dev libxcb-cursor-dev \
+            libxcb-icccm4-dev libxcb-image0-dev libxcb-keysyms1-dev libxcb-randr0-dev libxcb-render-util0-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-util-dev libxcb-xfixes0-dev \
+            libxcb-xkb-dev libxkbcommon-x11-dev
+          url=https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_64
+          prefix=6.12.1-0-202611180427
+          while read -r sha archive; do
+            curl --fail --location --silent --show-error --max-time 240 "$url/$prefix$archive" -o "$work/archives/$archive"
+            (cd "$work/archives"; printf '%s  %s\n' "$sha" "$archive" | sha256sum --check | tee -a "$work/evidence/archive-sha256.txt")
+            "$archive_extractor" x -y "-o$work/qt" "$work/archives/$archive" >"$work/evidence/$archive.extract.txt"
+          done <<'HASHES'
+          4d788ab11c38af56f0d6fead23cf6e133e5fb9c8c31ffe41bfc1df2a21c1dc39 qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z
+          f1099a9debf5c610ea4d59504dda85b62536febc62e68f47e47cb65c870f08d5 qtdeclarative-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z
+          5e2f2e0016e4c3264a2eb38073e65f4a39b7aea8d48424e205551b3ac44c5937 icu-linux-Rhel8.6-x86_64.7z
+          HASHES
+          LD_LIBRARY_PATH="$work/qt:$work/qt/lib" "$work/qt/bin/qmake" -query QT_VERSION | grep -Fx 6.12.1
+          run_isolated qualification
+      - name: Upload only de-identified A0 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zt80-a0-x11-09f4a82c-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/zt80-a0-${{ github.run_id }}/evidence/**/*.txt
+            ${{ runner.temp }}/zt80-a0-${{ github.run_id }}/evidence/**/*.log
+          if-no-files-found: warn
+          retention-days: 7
