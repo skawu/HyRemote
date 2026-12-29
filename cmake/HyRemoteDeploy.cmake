@@ -678,6 +678,7 @@ endif()
 
     set(_a0_precheck "")
     set(_a0_copy_check "")
+    set(_a0_post_relocation "")
     set(_a0_final_check "")
     if(_qualification)
         # Source identity is the actual chosen target/installed package, never
@@ -743,6 +744,28 @@ if(NOT _a0_copied_proxy STREQUAL _a0_proxy_hash OR NOT _a0_copied_native STREQUA
     message(FATAL_ERROR "A0 platform copy differs from verified input before relocation")
 endif()
 ]=] _a0_copy_check @ONLY)
+        string(CONFIGURE [=[
+file(SHA256 "${_a0_qpa_destination}" _a0_relocated_proxy)
+file(SHA256 "${_a0_native_destination}" _a0_relocated_native)
+]=] _a0_post_relocation @ONLY)
+        string(CONFIGURE [=[
+file(REAL_PATH "${QT_DEPLOY_PREFIX}" _a0_final_prefix)
+foreach(_a0_payload IN ITEMS proxy native)
+    if(_a0_payload STREQUAL "proxy")
+        set(_a0_dest "${_a0_qpa_destination}")
+        set(_a0_expected "${_a0_relocated_proxy}")
+    else()
+        set(_a0_dest "${_a0_native_destination}")
+        set(_a0_expected "${_a0_relocated_native}")
+    endif()
+    file(REAL_PATH "${_a0_dest}" _a0_real)
+    cmake_path(IS_PREFIX _a0_final_prefix "${_a0_real}" NORMALIZE _a0_inside)
+    file(SHA256 "${_a0_real}" _a0_final_hash)
+    if(NOT _a0_inside OR NOT _a0_final_hash STREQUAL _a0_expected)
+        message(FATAL_ERROR "A0 final deployed platform identity changed after relocation: ${_a0_payload}")
+    endif()
+endforeach()
+]=] _a0_final_check @ONLY)
         foreach(_runtime_source IN LISTS _hyremote_a0_runtime_sources)
             file(SHA256 "${_runtime_source}" _runtime_hash)
             get_filename_component(_runtime_name "${_runtime_source}" NAME)
@@ -775,7 +798,7 @@ set(_hyremote_qpa_payload \"${_qpa_plugin_file}\")
 ${_qpa_installed_payload_preference}${_a0_precheck}file(INSTALL DESTINATION \"\${QT_DEPLOY_PREFIX}/\${QT_DEPLOY_PLUGINS_DIR}/platforms\" TYPE FILE FILES
     \"\${_hyremote_qpa_payload}\"
     \"${_native_qpa_plugin_file}\")
-${_a0_copy_check}${_linux_plugin_rpath_rewrite}${_linux_native_qpa_rpath_rewrite}file(INSTALL DESTINATION \"\${QT_DEPLOY_PREFIX}/${_runtime_deploy_dir}\" TYPE FILE FILES \"$<TARGET_FILE:HyRemote::RemoteAccess>\")
+${_a0_copy_check}${_linux_plugin_rpath_rewrite}${_linux_native_qpa_rpath_rewrite}${_a0_post_relocation}file(INSTALL DESTINATION \"\${QT_DEPLOY_PREFIX}/${_runtime_deploy_dir}\" TYPE FILE FILES \"$<TARGET_FILE:HyRemote::RemoteAccess>\")
 ${_qml_backing_install}${_a0_runtime_install}${_linux_private_runtime_bootstrap}${_security_runtime_install}qt6_deploy_runtime_dependencies(
     EXECUTABLE \"\${QT_DEPLOY_BIN_DIR}/$<TARGET_FILE_NAME:${target}>\"
     ADDITIONAL_MODULES
