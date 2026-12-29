@@ -95,7 +95,7 @@ bool verify(const QString &root,const QString &name,const ManagedCredentialToken
     resetAuthorityFault(0);
     auto loaded=loadManagedCredential(dir,scope,e);
     const bool loadTrace=authoritySequenceObserved();
-    const bool newExact=loaded && loaded->password=="beta8" && loaded->credentialId.contains(QString::fromLatin1(token.transactionId.toHex()));
+    const bool newExact=loaded && loaded->password=="beta8" && loaded->credentialId==QStringLiteral("managed-v2-cold-fixture-")+QString::fromLatin1(token.transactionId.toHex());
     QString result="REFUSED";
     bool valid=false;
     if(name=="confirmed") {
@@ -122,7 +122,10 @@ int main(int argc,char **argv)
     if(argc==2 && QByteArray(argv[1])=="version"){std::puts(qVersion());return 0;}
     if(argc!=4 && argc!=8)return 2;
     const QString mode=QString::fromLocal8Bit(argv[1]), root=QString::fromLocal8Bit(argv[2]), name=QString::fromLocal8Bit(argv[3]);
-    if(!QFileInfo(root).isAbsolute() || QFileInfo(root).canonicalFilePath()!=root)return 2;
+    struct stat rootStat{};
+    if(::geteuid()==0 || !QFileInfo(root).isAbsolute() || QFileInfo(root).canonicalFilePath()!=root
+       || ::lstat(QFile::encodeName(root).constData(),&rootStat)!=0 || !S_ISDIR(rootStat.st_mode)
+       || rootStat.st_uid!=::geteuid() || (rootStat.st_mode&07777)!=0700)return 2;
     if(mode=="prepare" && argc==4)return prepare(root,name)?0:1;
     if(mode=="verify" && argc==8){
         QFile liveBoot("/proc/sys/kernel/random/boot_id");

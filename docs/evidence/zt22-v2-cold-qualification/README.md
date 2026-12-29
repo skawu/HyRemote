@@ -37,3 +37,9 @@ python "$D/hycoldqualification.py" verify --root "$RUN" --source-root "$PWD" --b
 
 ## 本轮实测（2026-12-29）
 官方Qt6.8.3/GCC14.2编译成功，private ELF SHA256 `552efe8ea07d4a539cd45fb03f6b69df9a6475412f865d5ea2e3fb53386bdbd3`，真实去敏日志原件 digest `fcf68c803d60ef53e92f955921e69335a69d0c3a560070d02143b3125053277a`。本人创建真实mode0700 ext4 rw隔离目录，卷UUID为空、data=ordered不明确、未证可安全重启，故实际资格prepare拒绝rc2。单次 **PROCESS_ONLY dry-run** 四种真实合成prepare均按预期返回（confirmed Confirmed；unknown-commit Unknown；prepared Unknown；unknown-stage Confirmed且写入未知stage）；只用于实证编排入口，不等同跨系统结果。实际同boot verify rc2，错误before SHA rc2，全部合成fixture文件逐文件摘要前后相等，未进入私有query/load、未生成after/attempt、不执行重启；不伪造第二个boot_id。真正跨系统验证状态 **NOT VERIFIED**。
+
+## 独立源审查差额修订（同日）
+- 保护fd一次bounded读取 before 原始字节、用实际读回的同一bytes计算 SHA 并解析JSON；超过65536字节、长度变化、错误外部摘要均拒绝，不另次按路径重新hash。
+- 每个新boot实际私有执行case结果用独立O_EXCL 0600去敏receipt及时保留，非零退出/超时/执行错误都有显式状态和原因；仅全部正式case通过才追加 after 资格候选。任何已有attempt不重跑，未通过不得生成合格after。既有日志不覆盖。
+- C++直接入口非root、本人owner0700真实规范目录方可操作，case专用路径，精确credential ID与scope/完整token等值，不使用模糊contains；Python驱动同样拒绝root。
+- 修订版 ELF SHA256 `1d210b8af363e5a85cc1e07b39f517f6af7e0cd2278fefc25069a446c61aea45`；原日志 SHA256 `4cb9504a5e269947523824b8002beb2f756cc092718cd64413db3f856c6af307`。实际同boot及错误SHA拒绝无文件变化、直接宽权限0755 root拒绝无文件、同fd摘要核对PASS；真实 `/bin/false` 非零rc1 与独立短命令真实超时，各保留去敏独立failure receipt，无after；65537字节拒绝。一次辅助负例命令拼写错误已如实保留日志，此后仅复测其未执行部分（未重复全套）。后两种是证据协议函数实际负例，不是系统冷重启故障结果。真实冷重启、产品FS gate、认证及公开API仍 **NOT VERIFIED/HOLD**。

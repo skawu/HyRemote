@@ -28,7 +28,7 @@ def eligible(m):
             and "data=ordered" in options and not options.intersection({"nobarrier","barrier=0"}))
 def protected(p):
     p=pathlib.Path(p)
-    if not p.is_absolute() or p.resolve(strict=True)!=p: die("must be absolute canonical path, no symlink")
+    if os.geteuid()==0 or not p.is_absolute() or p.resolve(strict=True)!=p: die("must be absolute canonical path, no symlink")
     s=p.lstat()
     if not stat.S_ISDIR(s.st_mode) or s.st_uid!=os.geteuid() or stat.S_IMODE(s.st_mode)!=0o700:
         die("fixture root must be owned 0700")
@@ -66,7 +66,40 @@ def receipt(root):
         s=os.fstat(f.fileno())
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.geteuid() or stat.S_IMODE(s.st_mode)!=0o600 or s.st_nlink!=1:
             die("receipt protection failed")
-        return json.loads(f.read(65537))
+        raw=f.read(65537)
+        after=os.fstat(f.fileno())
+        if len(raw)>65536 or len(raw)!=s.st_size or after.st_size!=s.st_size:
+            die("receipt exceeds bound or changed while read")
+        return json.loads(raw),hashlib.sha256(raw).hexdigest()
+ALLOWED={
+"confirmed":{"EXACT_CONFIRMED_REQUALIFIED"},
+"unknown-commit":{"EXACT_INTENT_NEW_PROOF_ORIGINAL_UNKNOWN","REFUSED_ORIGINAL_UNKNOWN"},
+"prepared":{"PREPARED_OR_UNVERIFIABLE_REFUSED"},
+"unknown-stage":{"UNKNOWN_STAGE_RETAINED_REFUSED"}}
+def execute_case(root,name,args,timeout=30):
+    # Per-case receipt is always bounded/sanitized, including timeout/nonzero.
+    # Neither stdout nor stderr arbitrary content is persisted or echoed.
+    info={"case":name,"status":"FAIL","returncode":None,"reason":"unstarted"}
+    try:
+        p=subprocess.run(args,text=True,capture_output=True,timeout=timeout,check=False)
+        info["returncode"]=p.returncode
+        info["reason"]="nonzero_exit" if p.returncode else "malformed_or_unqualified_result"
+        try:
+            if len(p.stdout)>4096:raise ValueError("result too long")
+            d=json.loads(p.stdout)
+            if (d.get("case")==name and d.get("qt")=="6.8.3" and d.get("result") in ALLOWED[name]|{"FAIL"}
+                and type(d.get("queryTrace")) is bool and type(d.get("loadTrace")) is bool):
+                info.update({"result":d["result"],"queryTrace":d["queryTrace"],"loadTrace":d["loadTrace"]})
+                if p.returncode==0 and d["result"] in ALLOWED[name]:
+                    info.update(status="PASS",reason="validated_private_result")
+        except (ValueError,AttributeError,TypeError):
+            pass
+    except subprocess.TimeoutExpired:
+        info["reason"]="timeout"
+    except OSError:
+        info["reason"]="execution_error"
+    record(root,"case-result-"+name+".json",info)
+    return info
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("mode",choices=("probe","prepare","verify"))
@@ -97,8 +130,8 @@ def main():
         print(json.dumps({"run":str(run),"receipt":str(path),"receipt_sha256":digest,
                           "result":rec["qualification"],"reboot_invoked":False},sort_keys=True));return
     if a.dry_run:die("verify has no dry-run override")
-    old=receipt(root)
-    if not a.before_sha or a.before_sha!=sha(root/"before.json"):die("independently recorded receipt SHA missing or mismatched")
+    old,before_digest=receipt(root)
+    if not a.before_sha or a.before_sha!=before_digest:die("independently recorded receipt SHA missing or mismatched")
     if old.get("schema")!="hyremote.zt22.private-cold-evidence/1":die("wrong receipt schema")
     if old.get("boot_id")==boot():die("NOT_VERIFIED: same live OS boot; no private query/load executed")
     if old.get("dry_run") or old.get("qualification")!="PENDING_CONTROLLED_RESTART":die("NOT_VERIFIED: process-only receipt")
@@ -108,8 +141,9 @@ def main():
     record(root,"after-attempt.json",{"before_sha256":a.before_sha,"boot_id":boot(),"result":"ATTEMPT_STARTED_ONCE"})
     out=[]
     for c in old["cases"]:
-        out.append(json.loads(call(str(a.binary),"verify",str(root),c["case"],c["epoch"],c["token"],c["expectedRevision"],old["boot_id"])))
-    path,digest=record(root,"after.json",{"before_sha256":sha(root/"before.json"),"boot_id":boot(),"mount":actual,
+        out.append(execute_case(root,c["case"],[str(a.binary),"verify",str(root),c["case"],c["epoch"],c["token"],c["expectedRevision"],old["boot_id"]]))
+    if any(c["status"]!="PASS" for c in out):die("one or more private cases failed; individual receipts retained, no qualifying after")
+    path,digest=record(root,"after.json",{"before_sha256":before_digest,"boot_id":boot(),"mount":actual,
                         "input":ident,"cases":out,"qualification":"CONTROLLED_RESTART_PRIVATE_EVIDENCE_ONLY",
                         "physical_power_cut":"NOT_VERIFIED","production_gate":"DISABLED",
                         "independent_resource_control_record":"REQUIRED"})
