@@ -1,6 +1,7 @@
 #include "detail/hymanagedcredentialstore_p.h"
 
 #include <QFile>
+#include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QUuid>
 #include <QtGlobal>
@@ -15,6 +16,7 @@
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <linux/magic.h>
+#include <limits>
 #include <set>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -28,9 +30,8 @@ namespace HyRemote::detail {
 namespace {
 
 constexpr auto kPrefix = ".hyremote-managed-";
-constexpr auto kOwner = ".hyremote-managed-owner-v1";
-constexpr auto kPending = ".hyremote-managed-pending-v1";
-constexpr auto kDescriptor = ".hyremote-managed-security-v1";
+constexpr auto kOwner = ".hyremote-managed-owner-v2";
+constexpr auto kAuthority = ".hyremote-managed-authority-v2";
 constexpr auto kScope = ".hyremote-instance";
 constexpr int kMetadataLimit = 1024;
 
@@ -82,21 +83,18 @@ bool trustedDirectory(const struct stat &st, bool final)
     return (st.st_uid == 0 || st.st_uid == owner) && (st.st_mode & 0022) == 0;
 }
 
+// No production caller may qualify an unverified persistent filesystem.
+// The explicit private test target exercises process-level fault behavior only.
 bool supportedFilesystem(int dir)
 {
+#if defined(HYREMOTE_MANAGED_V2_PRIVATE_TEST)
     struct statfs fs{};
-    if (::fstatfs(dir, &fs) != 0)
-        return false;
-    switch (fs.f_type) {
-    case EXT4_SUPER_MAGIC:
-    case XFS_SUPER_MAGIC:
-    case BTRFS_SUPER_MAGIC:
-    // tmpfs only persists across processes, not reboot or power failure.
-    case TMPFS_MAGIC:
-        return true;
-    default:
-        return false;
-    }
+    return ::fstatfs(dir, &fs) == 0
+        && (fs.f_type == EXT4_SUPER_MAGIC || fs.f_type == TMPFS_MAGIC);
+#else
+    (void)dir;
+    return false; // Cold-restart and supported ext4 qualification are separate gates.
+#endif
 }
 
 Fd openDirectory(const QString &directory, QString &error)
@@ -131,7 +129,7 @@ Fd openDirectory(const QString &directory, QString &error)
         }
         current = std::move(next);
     }
-    if (!supportedFilesystem(current.value) || ::fsync(current.value) != 0) {
+    if (!supportedFilesystem(current.value)) {
         fail(error, "managed credential filesystem protection is unavailable");
         return Fd{};
     }
@@ -150,7 +148,7 @@ bool protectedFile(const struct stat &st, bool scopeMarker = false)
 enum class ReadResult { Missing, Ok, Invalid };
 
 ReadResult readFile(int dir, const QByteArray &name, QByteArray &bytes, int limit,
-                    bool scopeMarker = false)
+                    bool scopeMarker = false, struct stat *identity = nullptr)
 {
     wipe(bytes);
     Fd fd(::openat(dir, name.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
@@ -187,81 +185,8 @@ ReadResult readFile(int dir, const QByteArray &name, QByteArray &bytes, int limi
         return ReadResult::Invalid;
     }
     bytes.resize(used);
+    if (identity) *identity = after;
     return ReadResult::Ok;
-}
-
-bool writeExclusive(int dir, const QByteArray &name, const QByteArray &bytes)
-{
-    Fd fd(::openat(dir, name.constData(), O_WRONLY | O_CREAT | O_EXCL
-                  | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600));
-    struct stat opened{}, named{};
-    if (!fd || ::fstat(fd.value, &opened) != 0 || !protectedFile(opened))
-        return false;
-    int used = 0;
-    while (used < bytes.size()) {
-        const auto n = ::write(fd.value, bytes.constData() + used, size_t(bytes.size() - used));
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            return false;
-        used += int(n);
-    }
-    if (::fsync(fd.value) != 0 || ::fstatat(dir, name.constData(), &named, AT_SYMLINK_NOFOLLOW) != 0
-        || !sameIdentity(opened, named) || !protectedFile(named) || named.st_size != bytes.size())
-        return false;
-    QByteArray readback;
-    const bool exact = readFile(dir, name, readback, kMetadataLimit) == ReadResult::Ok
-        && readback == bytes;
-    wipe(readback);
-    return exact && ::fsync(dir) == 0;
-}
-
-bool removeOwned(int dir, const QByteArray &name, bool missingAllowed = true)
-{
-    // Caller only supplies a name proven by the protected owner/pending
-    // record. Never unlink a symlink, alias, wide-permission or foreign file.
-    Fd fd(::openat(dir, name.constData(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
-    if (!fd)
-        return missingAllowed && errno == ENOENT;
-    struct stat opened{}, named{};
-    return ::fstat(fd.value, &opened) == 0 && protectedFile(opened)
-        && ::fstatat(dir, name.constData(), &named, AT_SYMLINK_NOFOLLOW) == 0
-        && sameIdentity(opened, named) && protectedFile(named)
-        && ::unlinkat(dir, name.constData(), 0) == 0 && ::fsync(dir) == 0;
-}
-
-bool generationValid(const QByteArray &gen)
-{
-    if (gen.size() != 32)
-        return false;
-    return std::all_of(gen.cbegin(), gen.cend(), [](char c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-    });
-}
-
-QByteArray newGeneration()
-{
-    auto value = QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1();
-    return value.replace("-", "");
-}
-
-QByteArray secretName(const QByteArray &gen) { return QByteArray(kPrefix) + "secret-" + gen; }
-QByteArray stagedName(const QByteArray &gen) { return QByteArray(kPrefix) + "descriptor-" + gen; }
-QByteArray pendingStageName(const QByteArray &gen) { return QByteArray(kPrefix) + "pending-stage-" + gen; }
-QByteArray credentialId(const QByteArray &id, const QByteArray &gen)
-{
-    return "managed-v1-" + id + "-" + gen;
-}
-
-QByteArray ownerText(const QByteArray &id) { return "version=1\ninstance=" + id + "\n"; }
-QByteArray descriptorText(const QByteArray &id, const QByteArray &gen)
-{
-    return "version=1\ncredentialId=" + credentialId(id, gen)
-        + "\npasswordFile=" + secretName(gen) + "\n";
-}
-QByteArray pendingText(const QByteArray &id, const QByteArray &oldGen, const QByteArray &nextGen)
-{
-    return ownerText(id) + "old=" + oldGen + "\nnext=" + nextGen + "\n";
 }
 
 bool validInstance(int dir, const QString &instanceId, QString &error)
@@ -303,195 +228,321 @@ bool reservedNamesMatch(int dir, const std::set<QByteArray> &allowed)
     return good;
 }
 
-bool readGeneration(int dir, const QByteArray &id, QByteArray &gen, QString &error)
-{
-    gen.clear();
-    QByteArray descriptor;
-    const auto result = readFile(dir, kDescriptor, descriptor, kMetadataLimit);
-    if (result == ReadResult::Missing)
-        return true;
-    if (result != ReadResult::Ok)
-        return fail(error, "managed credential descriptor is not protected");
-    const auto lead = QByteArray("version=1\ncredentialId=managed-v1-") + id + "-";
-    if (!descriptor.startsWith(lead))
-        return fail(error, "managed credential descriptor ownership is invalid");
-    gen = descriptor.mid(lead.size(), 32);
-    if (!generationValid(gen) || descriptor != descriptorText(id, gen)
-        || credentialId(id, gen).size() > 128)
-        return fail(error, "managed credential descriptor identity is invalid");
-    return true;
-}
 
-bool readSecret(int dir, const QByteArray &gen, QByteArray &secret, QString &error)
-{
-    if (readFile(dir, secretName(gen), secret, 8) != ReadResult::Ok
-        || !validatePasswordBytes(secret, error)) {
-        wipe(secret);
-        return fail(error, "managed credential material is invalid or unreadable");
-    }
-    return true;
-}
+struct ProtectedBytes {
+    QByteArray data;
+    ~ProtectedBytes() { wipe(data); }
+    ProtectedBytes() = default;
+    ProtectedBytes(const ProtectedBytes &) = delete;
+    ProtectedBytes &operator=(const ProtectedBytes &) = delete;
+};
 
-bool readPending(int dir, const QByteArray &id, QByteArray &oldGen,
-                 QByteArray &nextGen, bool &exists, QString &error)
-{
-    QByteArray record;
-    const auto result = readFile(dir, kPending, record, kMetadataLimit);
-    exists = result != ReadResult::Missing;
-    if (!exists)
-        return true;
-    if (result != ReadResult::Ok)
-        return fail(error, "managed credential transaction record is unusable");
-    const auto lines = record.split('\n');
-    if (lines.size() != 5 || !lines.at(2).startsWith("old=")
-        || !lines.at(3).startsWith("next="))
-        return fail(error, "managed credential transaction record is invalid");
-    oldGen = lines.at(2).mid(4);
-    nextGen = lines.at(3).mid(5);
-    if ((!oldGen.isEmpty() && !generationValid(oldGen)) || !generationValid(nextGen)
-        || oldGen == nextGen || record != pendingText(id, oldGen, nextGen))
-        return fail(error, "managed credential transaction identity is invalid");
-    return true;
-}
+constexpr auto kStagePrefix = ".hyremote-managed-v2-stage-";
+constexpr auto kOwnerMagic = "HYOWNER2";
+constexpr auto kAuthorityMagic = "HYCREDB2";
+constexpr auto kChecksumSize = 32;
+constexpr auto kFixedEnvelope = 68;
+constexpr auto kEnvelopeLimit = 300;
 
-// If the unlink took effect but its final directory sync failed, restore
-// the unresolved marker if possible rather than silently treating the
-// failed transaction as complete. No claim about failed media or arbitrary
-// power loss is made; the caller also retains a failed transaction latch.
-bool finishPending(int dir, const QByteArray &record)
+QByteArray uuidBytes() { return QUuid::createUuid().toRfc4122(); }
+bool validUuid(const QByteArray &id)
 {
-    QByteArray actual;
-    const auto before = readFile(dir, kPending, actual, kMetadataLimit);
-    // Unlike cleanup of optional transaction-owned temporaries, clearing the
-    // final pending record is not idempotent: absence or a different record
-    // cannot prove a successful commit of THIS transaction.
-    if (before == ReadResult::Ok && actual == record
-        && removeOwned(dir, kPending, false))
-        return true;
-    // Best effort only: even if restoration succeeds, this operation still
-    // returns Indeterminate. A mismatching record is never overwritten.
-    if (readFile(dir, kPending, actual, kMetadataLimit) == ReadResult::Missing)
-        (void)writeExclusive(dir, kPending, record);
-    return false;
+    return id.size() == 16 && id != QByteArray(16, '\0');
 }
-
-bool selectedOwner(int dir, const QByteArray &id, QString &error)
+void appendU64(QByteArray &b, quint64 value, int n)
 {
-    QByteArray owner;
-    if (readFile(dir, kOwner, owner, kMetadataLimit) != ReadResult::Ok || owner != ownerText(id))
-        return fail(error, "managed credential owner marker is invalid or missing");
-    return true;
+    for (int i = n - 1; i >= 0; --i)
+        b.append(char((value >> (8 * i)) & 0xff));
 }
-
-bool validCurrent(int dir, const QByteArray &id, QByteArray &current, QString &error)
+quint64 getU64(const QByteArray &b, int offset, int n)
 {
-    if (!readGeneration(dir, id, current, error))
+    quint64 v = 0;
+    for (int i = 0; i < n; ++i)
+        v = (v << 8) | static_cast<unsigned char>(b.at(offset + i));
+    return v;
+}
+void addChecksum(QByteArray &b)
+{
+    // Only inside this protected envelope; never export this checksum.
+    b.append(QCryptographicHash::hash(b, QCryptographicHash::Sha256));
+}
+bool validChecksum(const QByteArray &b)
+{
+    if (b.size() < kChecksumSize) return false;
+    ProtectedBytes prefix;
+    prefix.data = b.left(b.size() - kChecksumSize);
+    return QCryptographicHash::hash(prefix.data, QCryptographicHash::Sha256)
+        == b.right(kChecksumSize);
+}
+QByteArray credentialId(const QByteArray &scope, const QByteArray &token)
+{
+    return "managed-v2-" + scope + "-" + token.toHex();
+}
+QByteArray ownerBytes(const QByteArray &scope, const QByteArray &epoch)
+{
+    QByteArray b(kOwnerMagic);
+    appendU64(b, 2, 2);
+    appendU64(b, 8 + 2 + 2 + 16 + 1 + scope.size() + kChecksumSize, 2);
+    b.append(epoch);
+    b.append(char(scope.size()));
+    b.append(scope);
+    addChecksum(b);
+    return b;
+}
+bool parseOwner(const QByteArray &b, const QByteArray &scope, QByteArray &epoch)
+{
+    if (b.size() < 61 || b.size() > 125 || !b.startsWith(kOwnerMagic)
+        || getU64(b, 8, 2) != 2 || getU64(b, 10, 2) != quint64(b.size())
+        || !validChecksum(b))
         return false;
-    if (!current.isEmpty()) {
-        QByteArray secret;
-        const bool valid = readSecret(dir, current, secret, error);
-        wipe(secret);
-        if (!valid)
+    epoch = b.mid(12, 16);
+    return validUuid(epoch) && b == ownerBytes(scope, epoch);
+}
+
+enum class Phase : unsigned char { Prepared = 1, CommitIntent = 2 };
+struct Envelope {
+    Phase phase = Phase::Prepared;
+    ManagedCredentialToken token;
+    quint64 revision = 0;
+    ProtectedBytes secret;
+};
+bool validToken(const ManagedCredentialToken &t, const QByteArray &epoch)
+{
+    return validUuid(t.epoch) && t.epoch == epoch && validUuid(t.transactionId)
+        && t.expectedRevision < std::numeric_limits<quint64>::max();
+}
+bool sameToken(const ManagedCredentialToken &a, const ManagedCredentialToken &b)
+{
+    return a.epoch == b.epoch && a.transactionId == b.transactionId
+        && a.expectedRevision == b.expectedRevision;
+}
+void serialize(const QByteArray &scope, const Envelope &e, ProtectedBytes &out)
+{
+    auto &b = out.data;
+    wipe(b);
+    b = QByteArray(kAuthorityMagic);
+    appendU64(b, 2, 2);
+    const auto id = credentialId(scope, e.token.transactionId);
+    appendU64(b, kFixedEnvelope + scope.size() + id.size() + e.secret.data.size() + kChecksumSize, 2);
+    b.append(char(e.phase)); b.append(char(1));
+    appendU64(b, 0, 2);
+    b.append(char(scope.size())); b.append(char(id.size()));
+    b.append(char(e.secret.data.size())); b.append(char(0));
+    b.append(e.token.epoch);
+    appendU64(b, e.revision, 8);
+    appendU64(b, e.token.expectedRevision, 8);
+    b.append(e.token.transactionId);
+    b.append(scope);
+    b.append(id);
+    b.append(e.secret.data);
+    addChecksum(b);
+}
+bool parseEnvelope(const QByteArray &b, const QByteArray &scope, const QByteArray &epoch,
+                   Envelope &e, QString &error)
+{
+    if (b.size() < kFixedEnvelope + kChecksumSize + 2 || b.size() > kEnvelopeLimit
+        || !b.startsWith(kAuthorityMagic) || getU64(b, 8, 2) != 2
+        || getU64(b, 10, 2) != quint64(b.size()) || !validChecksum(b)
+        || getU64(b, 13, 1) != 1 || getU64(b, 14, 2) != 0 || getU64(b, 19, 1) != 0)
+        return false;
+    const auto phase = getU64(b, 12, 1);
+    const auto nScope = int(getU64(b, 16, 1));
+    const auto nId = int(getU64(b, 17, 1));
+    const auto nSecret = int(getU64(b, 18, 1));
+    if ((phase != 1 && phase != 2) || nScope < 1 || nScope > 64
+        || nId < 1 || nId > 128 || nSecret > 8
+        || kFixedEnvelope + nScope + nId + nSecret + kChecksumSize != b.size()
+        || b.mid(kFixedEnvelope, nScope) != scope)
+        return false;
+    e.phase = static_cast<Phase>(phase);
+    e.token.epoch = b.mid(20, 16);
+    e.revision = getU64(b, 36, 8);
+    e.token.expectedRevision = getU64(b, 44, 8);
+    e.token.transactionId = b.mid(52, 16);
+    if (!validToken(e.token, epoch) || e.revision != e.token.expectedRevision + 1
+        || credentialId(scope, e.token.transactionId) != b.mid(kFixedEnvelope + nScope, nId)
+        || (e.phase == Phase::Prepared && nSecret != 0)
+        || (e.phase == Phase::CommitIntent && nSecret == 0))
+        return false;
+    wipe(e.secret.data);
+    e.secret.data = b.mid(kFixedEnvelope + nScope + nId, nSecret);
+    if (e.phase == Phase::CommitIntent && !validatePasswordBytes(e.secret.data, error))
+        return false;
+    ProtectedBytes canonical;
+    serialize(scope, e, canonical);
+    return b == canonical.data;
+}
+
+struct Current {
+    bool present = false;
+    struct stat identity{};
+    ProtectedBytes blob;
+    Envelope envelope;
+};
+bool readOwner(int dir, const QByteArray &scope, QByteArray &epoch, QString &error)
+{
+    QByteArray b;
+    if (readFile(dir, kOwner, b, kMetadataLimit) != ReadResult::Ok
+        || !parseOwner(b, scope, epoch))
+        return fail(error, "managed credential owner unresolved");
+    return true;
+}
+bool readCurrent(int dir, const QByteArray &scope, const QByteArray &epoch,
+                 Current &c, QString &error)
+{
+    auto state = readFile(dir, kAuthority, c.blob.data, kEnvelopeLimit, false, &c.identity);
+    c.present = state == ReadResult::Ok;
+    if (state == ReadResult::Invalid
+        || (c.present && !parseEnvelope(c.blob.data, scope, epoch, c.envelope, error))
+        || !reservedNamesMatch(dir, c.present ? std::set<QByteArray>{kOwner, kAuthority}
+                                            : std::set<QByteArray>{kOwner}))
+        return fail(error, "managed credential authority unresolved");
+    return true;
+}
+// Only new exclusive inode bytes are eligible for a proof. Existing-inode
+// fsync/readback are not proofs after a prior writeback error. Unresolved
+// staging is deliberately never adopted or removed by this private slice.
+bool publishExact(int dir, const QByteArray &target, const QByteArray &oldBytes,
+                  const struct stat *oldIdentity, const QByteArray &bytes,
+                  const QByteArray &transactionId, std::set<QByteArray> allowed)
+{
+    const QByteArray stage = QByteArray(kStagePrefix) + transactionId.toHex() + "-" + uuidBytes().toHex();
+    if (!reservedNamesMatch(dir, allowed))
+        return false;
+    Fd fd(::openat(dir, stage.constData(), O_WRONLY | O_CREAT | O_EXCL
+                  | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600));
+    struct stat inode{}, named{};
+    if (!fd || ::fstat(fd.value, &inode) != 0 || !protectedFile(inode))
+        return false;
+    // On a pre-publication write/sync error, clean only the exact inode
+    // created by THIS call, provided the stable authority is still exact.
+    // A failed cleanup sync confers no success; no cleanup after rename attempt.
+    auto discardOwnStage = [&]() {
+        struct stat stageNow{}, targetNow{};
+        ProtectedBytes stable;
+        const auto state=readFile(dir, target, stable.data, kMetadataLimit, false, &targetNow);
+        if (!((oldIdentity && state==ReadResult::Ok && sameIdentity(*oldIdentity,targetNow)
+               && stable.data==oldBytes) || (!oldIdentity && state==ReadResult::Missing)))
+            return;
+        if (::fstatat(dir, stage.constData(), &stageNow, AT_SYMLINK_NOFOLLOW)!=0
+            || !sameIdentity(inode,stageNow) || !protectedFile(stageNow))
+            return;
+        auto names=allowed;
+        names.insert(stage);
+        if (!reservedNamesMatch(dir,names))
+            return;
+        if (::unlinkat(dir,stage.constData(),0)==0)
+            (void)::fsync(dir); // failure remains Unknown; no assertion about cleanup durability
+    };
+    int used = 0;
+    while (used < bytes.size()) {
+        auto n = ::write(fd.value, bytes.constData()+used, size_t(bytes.size()-used));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { discardOwnStage(); return false; }
+        used += int(n);
+    }
+    if (::fsync(fd.value) != 0) { discardOwnStage(); return false; }
+    ProtectedBytes observed;
+    if (readFile(dir, stage, observed.data, kMetadataLimit, false, &named) != ReadResult::Ok
+        || !sameIdentity(inode, named) || observed.data != bytes || ::fsync(dir) != 0) {
+        discardOwnStage();
+        return false;
+    }
+    const auto current = readFile(dir, target, observed.data, kMetadataLimit, false, &named);
+    allowed.insert(stage);
+    if (!reservedNamesMatch(dir, allowed))
+        return false;
+    if (oldIdentity) {
+        if (current != ReadResult::Ok || !sameIdentity(*oldIdentity, named)
+            || observed.data != oldBytes || ::renameat(dir, stage.constData(), dir, target.constData()) != 0)
             return false;
-    }
-    return true;
-}
-
-std::set<QByteArray> allowedNames(const QByteArray &current)
-{
-    std::set<QByteArray> names{kOwner};
-    if (!current.isEmpty()) {
-        names.insert(kDescriptor);
-        names.insert(secretName(current));
-    }
-    return names;
-}
-
-// An explicit password resupply may clean only strictly self-owned
-// non-referenced material of an interrupted transaction. Critically, keep
-// the OLD pending marker present until the new pending record is atomically
-// published. Otherwise a crash in the handover would silently admit the old
-// unresolved descriptor before the user's new password has committed.
-bool recoverOwnedPending(int dir, const QByteArray &id, QByteArray &current,
-                         QByteArray &previousRecord, QString &error)
-{
-    previousRecord.clear();
-    QByteArray oldGen, nextGen;
-    bool exists = false;
-    if (!readPending(dir, id, oldGen, nextGen, exists, error))
-        return false;
-    if (!validCurrent(dir, id, current, error))
-        return false;
-    auto names = allowedNames(current);
-    if (!exists)
-        return reservedNamesMatch(dir, names)
-            || fail(error, "unknown managed credential material requires maintenance");
-    if (current != oldGen && current != nextGen)
-        return fail(error, "managed credential publication outcome requires maintenance");
-    names.insert(kPending);
-    names.insert(secretName(nextGen));
-    names.insert(stagedName(nextGen));
-    if (!oldGen.isEmpty())
-        names.insert(secretName(oldGen));
-    // A pending-stage-* file is never listed here: a crash before its atomic
-    // publication may have left such a file, but the OLD record does not
-    // prove its identity. Fail closed and do not take or delete it.
-    if (!reservedNamesMatch(dir, names))
-        return fail(error, "unknown managed credential material requires maintenance");
-    if (!removeOwned(dir, stagedName(nextGen))
-        || (current != nextGen && !removeOwned(dir, secretName(nextGen)))
-        || (!oldGen.isEmpty() && current != oldGen && !removeOwned(dir, secretName(oldGen))))
-        return fail(error, "managed credential recovery cleanup requires maintenance");
-    auto retained = allowedNames(current);
-    retained.insert(kPending);
-    previousRecord = pendingText(id, oldGen, nextGen);
-    QByteArray observed;
-    if (!reservedNamesMatch(dir, retained)
-        || readFile(dir, kPending, observed, kMetadataLimit) != ReadResult::Ok
-        || observed != previousRecord)
-        return fail(error, "managed credential recovery record is unresolved");
-    return true;
-}
-
-bool recordPending(int dir, const QByteArray &gen, const QByteArray &previousRecord,
-                   const QByteArray &record)
-{
-    if (previousRecord.isEmpty())
-        return writeExclusive(dir, kPending, record);
-
-    // The old marker is retained during exclusive staging and validation.
-    // Same-dir rename changes the name atomically, so the marker never has
-    // an absence window. Interrupted unknown staging remains unclaimed and
-    // requires maintenance; no automatic removal or success is reported.
-    const auto stage = pendingStageName(gen);
-    QByteArray observed;
-    if (!writeExclusive(dir, stage, record)
-        || readFile(dir, kPending, observed, kMetadataLimit) != ReadResult::Ok
-        || observed != previousRecord
-        || ::renameat(dir, stage.constData(), dir, kPending) != 0
-        || ::fsync(dir) != 0)
-        return false;
-    return readFile(dir, kPending, observed, kMetadataLimit) == ReadResult::Ok
-        && observed == record;
-}
-
-bool publishDescriptor(int dir, const QByteArray &staged, bool initial)
-{
-    if (initial) {
+    } else {
+        if (current != ReadResult::Missing)
+            return false;
 #if defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
-        if (::syscall(SYS_renameat2, dir, staged.constData(), dir, kDescriptor, RENAME_NOREPLACE) != 0)
+        if (::syscall(SYS_renameat2, dir, stage.constData(), dir, target.constData(), RENAME_NOREPLACE) != 0)
             return false;
 #else
         return false;
 #endif
-    } else {
-        // The existing descriptor was validated inside the exclusively locked
-        // owner-only directory. The threat model excludes arbitrary same-UID
-        // tampering; no unconditional replacement of unknown objects.
-        if (::renameat(dir, staged.constData(), dir, kDescriptor) != 0)
-            return false;
     }
-    return ::fsync(dir) == 0;
+    if (::fsync(dir) != 0)
+        return false;
+    allowed.erase(stage);
+    allowed.insert(target);
+    return readFile(dir, target, observed.data, kMetadataLimit, false, &named) == ReadResult::Ok
+        && sameIdentity(inode, named) && observed.data == bytes
+        && reservedNamesMatch(dir, allowed);
+}
+bool qualifyCurrent(int dir, const QByteArray &scope, const QByteArray &epoch, Current &c, QString &error)
+{
+    ProtectedBytes expected;
+    expected.data = c.blob.data;
+    if (!c.present || !publishExact(dir, kAuthority, expected.data, &c.identity, expected.data,
+                                    c.envelope.token.transactionId, {kOwner, kAuthority}))
+        return fail(error, "managed credential durability unresolved");
+    // Keep handle identity fresh for subsequent publication within the same operation.
+    QByteArray ownerEpoch;
+    if (!validInstance(dir, QString::fromLatin1(scope), error)
+        || !readOwner(dir, scope, ownerEpoch, error) || ownerEpoch != epoch
+        || !readCurrent(dir, scope, epoch, c, error) || !c.present || c.blob.data != expected.data)
+        return fail(error, "managed credential identity unresolved");
+    return true;
+}
+ManagedCredentialOutcome unresolved(QString &error)
+{
+    fail(error, "managed credential outcome unknown");
+    return ManagedCredentialOutcome::Indeterminate;
+}
+ManagedCredentialOutcome replaceImpl(const QString &directory, const QString &instanceId,
+                                      const ManagedCredentialToken &token, const QByteArray &rawPassword,
+                                      bool recovery, QString &error)
+{
+    error.clear();
+    auto dir = openDirectory(directory, error);
+    const auto scope = instanceId.toUtf8();
+    QByteArray epoch;
+    Current current;
+    // All readonly preconditions, including tokens, precede any persistent write.
+    if (!dir || !validInstance(dir.value, instanceId, error)
+        || !readOwner(dir.value, scope, epoch, error) || !validToken(token, epoch)
+        || !readCurrent(dir.value, scope, epoch, current, error))
+        return ManagedCredentialOutcome::Rejected;
+    if (current.present && sameToken(current.envelope.token, token))
+        return unresolved(error); // Explicit query only, no repeated write.
+    if (token.expectedRevision != (current.present ? current.envelope.revision : 0)
+        || (current.present && token.transactionId == current.envelope.token.transactionId)
+        || recovery != (current.present && current.envelope.phase == Phase::Prepared)
+        || !validatePasswordBytes(rawPassword, error))
+        return ManagedCredentialOutcome::Rejected;
+    if (current.present && !qualifyCurrent(dir.value, scope, epoch, current, error))
+        return unresolved(error); // qualification has attempted persistent mutation
+    Envelope proposed;
+    proposed.token = token;
+    proposed.revision = token.expectedRevision + 1;
+    ProtectedBytes pending;
+    serialize(scope, proposed, pending);
+    if (!publishExact(dir.value, kAuthority, current.blob.data,
+                      current.present ? &current.identity : nullptr, pending.data,
+                      token.transactionId, current.present ? std::set<QByteArray>{kOwner, kAuthority}
+                                                           : std::set<QByteArray>{kOwner}))
+        return unresolved(error);
+    Current prepared;
+    if (!readCurrent(dir.value, scope, epoch, prepared, error) || !prepared.present
+        || prepared.blob.data != pending.data)
+        return unresolved(error);
+    proposed.phase = Phase::CommitIntent;
+    proposed.secret.data = rawPassword;
+    ProtectedBytes committed;
+    serialize(scope, proposed, committed);
+    if (!publishExact(dir.value, kAuthority, prepared.blob.data, &prepared.identity, committed.data,
+                      token.transactionId, {kOwner, kAuthority}))
+        return unresolved(error);
+    QByteArray epochAfter;
+    if (!validInstance(dir.value, instanceId, error)
+        || !readOwner(dir.value, scope, epochAfter, error) || epochAfter != epoch)
+        return unresolved(error);
+    return ManagedCredentialOutcome::Success;
 }
 } // namespace
 
@@ -502,145 +553,128 @@ ManagedCredentialState managedCredentialState(const QString &directory, const QS
     auto dir = openDirectory(directory, error);
     if (!dir || !validInstance(dir.value, instanceId, error))
         return ManagedCredentialState::Unavailable;
-    QByteArray owner;
-    const auto state = readFile(dir.value, kOwner, owner, kMetadataLimit);
-    if (state == ReadResult::Missing && reservedNamesMatch(dir.value, {}))
-        return ManagedCredentialState::NotSelected;
-    if (state != ReadResult::Ok || owner != ownerText(instanceId.toUtf8())) {
-        fail(error, "managed credential owner marker is unresolved");
+    if (reservedNamesMatch(dir.value, {})) return ManagedCredentialState::NotSelected;
+    QByteArray epoch;
+    Current c;
+    if (!readOwner(dir.value, instanceId.toUtf8(), epoch, error)
+        || !readCurrent(dir.value, instanceId.toUtf8(), epoch, c, error)
+        || (c.present && c.envelope.phase == Phase::Prepared))
         return ManagedCredentialState::RecoveryRequired;
-    }
-    QByteArray pending, current;
-    if (readFile(dir.value, kPending, pending, kMetadataLimit) != ReadResult::Missing
-        || !validCurrent(dir.value, instanceId.toUtf8(), current, error)
-        || !reservedNamesMatch(dir.value, allowedNames(current))) {
-        fail(error, "managed credential state requires maintenance");
-        return ManagedCredentialState::RecoveryRequired;
-    }
-    return ManagedCredentialState::Selected;
+    return ManagedCredentialState::Selected; // Observed state only, not qualification.
 }
 
 ManagedCredentialOutcome selectManagedCredentialStore(const QString &directory,
-                                                    const QString &instanceId, QString &error)
+                                                       const QString &instanceId, QString &error)
 {
     error.clear();
     auto dir = openDirectory(directory, error);
+    const auto scope = instanceId.toUtf8();
     if (!dir || !validInstance(dir.value, instanceId, error))
         return ManagedCredentialOutcome::Rejected;
-    const auto id = instanceId.toUtf8();
-    QByteArray owner;
-    const auto state = readFile(dir.value, kOwner, owner, kMetadataLimit);
-    if (state == ReadResult::Ok && owner == ownerText(id))
-        return ManagedCredentialOutcome::Success; // selection only, not valid credentials
-    if (state != ReadResult::Missing || !reservedNamesMatch(dir.value, {})) {
-        fail(error, "managed credential ownership is unresolved");
-        return ManagedCredentialOutcome::Rejected;
-    }
-    if (!writeExclusive(dir.value, kOwner, ownerText(id))) {
-        fail(error, "managed credential selection could not be persisted");
-        return ManagedCredentialOutcome::Indeterminate;
+    QByteArray epoch, owner;
+    struct stat identity{};
+    const auto old = readFile(dir.value, kOwner, owner, kMetadataLimit, false, &identity);
+    if (old == ReadResult::Ok) {
+        Current c;
+        if (!parseOwner(owner, scope, epoch) || !readCurrent(dir.value, scope, epoch, c, error))
+            return ManagedCredentialOutcome::Rejected;
+        // Selection requalifies only exact protected owner, never upgrades authority.
+        if (!publishExact(dir.value, kOwner, owner, &identity, owner, epoch,
+                          c.present ? std::set<QByteArray>{kOwner, kAuthority} : std::set<QByteArray>{kOwner}))
+            return unresolved(error);
+    } else {
+        if (old != ReadResult::Missing || !reservedNamesMatch(dir.value, {}))
+            return ManagedCredentialOutcome::Rejected;
+        epoch = uuidBytes();
+        if (!validUuid(epoch)) return ManagedCredentialOutcome::Rejected;
+        if (!publishExact(dir.value, kOwner, {}, nullptr, ownerBytes(scope, epoch), epoch, {}))
+            return unresolved(error);
     }
     return ManagedCredentialOutcome::Success;
 }
-
+std::optional<ManagedCredentialSnapshot> managedCredentialSnapshot(const QString &directory,
+                                                       const QString &instanceId, QString &error)
+{
+    error.clear();
+    auto dir = openDirectory(directory, error);
+    const auto scope = instanceId.toUtf8();
+    QByteArray epoch;
+    Current c;
+    if (!dir || !validInstance(dir.value, instanceId, error)
+        || !readOwner(dir.value, scope, epoch, error)
+        || !readCurrent(dir.value, scope, epoch, c, error))
+        return std::nullopt;
+    return ManagedCredentialSnapshot{epoch, c.present ? c.envelope.revision : 0};
+}
 ManagedCredentialOutcome replaceManagedCredential(const QString &directory, const QString &instanceId,
+                                                 const ManagedCredentialToken &token,
                                                  const QByteArray &rawPassword, QString &error)
 {
-    error.clear();
-    if (!validatePasswordBytes(rawPassword, error))
-        return ManagedCredentialOutcome::Rejected;
-    auto dir = openDirectory(directory, error);
-    if (!dir || !validInstance(dir.value, instanceId, error))
-        return ManagedCredentialOutcome::Rejected;
-    const auto id = instanceId.toUtf8();
-    if (!selectedOwner(dir.value, id, error))
-        return ManagedCredentialOutcome::Rejected;
-    QByteArray current, previousRecord;
-    if (!recoverOwnedPending(dir.value, id, current, previousRecord, error))
-        return ManagedCredentialOutcome::Indeterminate;
-    const auto gen = newGeneration();
-    if (!generationValid(gen) || gen == current || previousRecord.contains(gen)
-        || credentialId(id, gen).size() > 128) {
-        fail(error, "managed credential generation is unavailable");
-        return ManagedCredentialOutcome::Rejected;
-    }
-    // Every failure after creating pending is fail-closed. A later explicit
-    // password resupply may resolve a proven self-owned pending transaction.
-    const auto record = pendingText(id, current, gen);
-    if (!recordPending(dir.value, gen, previousRecord, record)
-        || !writeExclusive(dir.value, secretName(gen), rawPassword)
-        || !writeExclusive(dir.value, stagedName(gen), descriptorText(id, gen))) {
-        fail(error, "managed credential staging is unresolved");
-        return ManagedCredentialOutcome::Indeterminate;
-    }
-    QByteArray observed;
-    if (!validCurrent(dir.value, id, observed, error) || observed != current
-        || !publishDescriptor(dir.value, stagedName(gen), current.isEmpty())) {
-        fail(error, "managed credential publication is unresolved");
-        return ManagedCredentialOutcome::Indeterminate;
-    }
-    QByteArray verified, secret;
-    const bool exact = readGeneration(dir.value, id, verified, error) && verified == gen
-        && readSecret(dir.value, gen, secret, error) && secret == rawPassword;
-    wipe(secret);
-    auto expectedNames = allowedNames(gen);
-    expectedNames.insert(kPending);
-    if (!exact || (!current.isEmpty() && !removeOwned(dir.value, secretName(current)))
-        || !reservedNamesMatch(dir.value, expectedNames)
-        || !finishPending(dir.value, record)) {
-        fail(error, "managed credential transaction is unresolved");
-        return ManagedCredentialOutcome::Indeterminate;
-    }
-    return ManagedCredentialOutcome::Success;
+    return replaceImpl(directory, instanceId, token, rawPassword, false, error);
 }
-
-std::optional<SecurityDescriptor> loadManagedCredential(const QString &directory,
-                                                       const QString &instanceId,
-                                                       QString &error)
+ManagedCredentialOutcome recoverManagedCredential(const QString &directory, const QString &instanceId,
+                                                 const ManagedCredentialToken &token,
+                                                 const QByteArray &rawPassword, QString &error)
+{
+    return replaceImpl(directory, instanceId, token, rawPassword, true, error);
+}
+ManagedCredentialQuery queryManagedCredential(const QString &directory, const QString &instanceId,
+                                               const ManagedCredentialToken &token, QString &error)
 {
     error.clear();
     auto dir = openDirectory(directory, error);
-    if (!dir || !validInstance(dir.value, instanceId, error))
+    const auto scope = instanceId.toUtf8();
+    QByteArray epoch;
+    Current c;
+    if (!dir || !validInstance(dir.value, instanceId, error)
+        || !readOwner(dir.value, scope, epoch, error) || !validToken(token, epoch)
+        || !readCurrent(dir.value, scope, epoch, c, error) || !c.present
+        || !sameToken(c.envelope.token, token)
+        || !qualifyCurrent(dir.value, scope, epoch, c, error))
+        return ManagedCredentialQuery::Unverifiable;
+    return c.envelope.phase == Phase::Prepared ? ManagedCredentialQuery::Prepared
+                                               : ManagedCredentialQuery::Committed;
+}
+std::optional<SecurityDescriptor> loadManagedCredential(const QString &directory,
+                                                       const QString &instanceId, QString &error)
+{
+    error.clear();
+    auto dir = openDirectory(directory, error);
+    const auto scope = instanceId.toUtf8();
+    QByteArray epoch;
+    Current c;
+    if (!dir || !validInstance(dir.value, instanceId, error)
+        || !readOwner(dir.value, scope, epoch, error)
+        || !readCurrent(dir.value, scope, epoch, c, error)
+        || !c.present || c.envelope.phase != Phase::CommitIntent
+        || !qualifyCurrent(dir.value, scope, epoch, c, error))
         return std::nullopt;
-    const auto id = instanceId.toUtf8();
-    QByteArray pending, gen;
-    if (!selectedOwner(dir.value, id, error)
-        || readFile(dir.value, kPending, pending, kMetadataLimit) != ReadResult::Missing
-        || !readGeneration(dir.value, id, gen, error) || gen.isEmpty()
-        || !reservedNamesMatch(dir.value, allowedNames(gen))) {
-        fail(error, "managed credential configuration is unresolved");
-        return std::nullopt;
-    }
-    SecurityDescriptor descriptor;
-    descriptor.credentialId = QString::fromLatin1(credentialId(id, gen));
-    if (!readSecret(dir.value, gen, descriptor.password, error))
-        return std::nullopt;
-    return descriptor;
+    SecurityDescriptor result;
+    result.credentialId = QString::fromLatin1(credentialId(scope, c.envelope.token.transactionId));
+    result.password = std::move(c.envelope.secret.data);
+    return result;
 }
 
 #else
 
 ManagedCredentialState managedCredentialState(const QString &, const QString &, QString &error)
 {
-    error = QStringLiteral("managed credential platform protection unavailable");
+    error = QStringLiteral("managed credential platform unavailable");
     return ManagedCredentialState::Unavailable;
 }
-ManagedCredentialOutcome selectManagedCredentialStore(const QString &, const QString &, QString &error)
-{
-    error = QStringLiteral("managed credential platform protection unavailable");
-    return ManagedCredentialOutcome::Rejected;
-}
-ManagedCredentialOutcome replaceManagedCredential(const QString &, const QString &, const QByteArray &,
-                                                 QString &error)
-{
-    error = QStringLiteral("managed credential platform protection unavailable");
-    return ManagedCredentialOutcome::Rejected;
-}
-std::optional<SecurityDescriptor> loadManagedCredential(const QString &, const QString &, QString &error)
-{
-    error = QStringLiteral("managed credential platform protection unavailable");
-    return std::nullopt;
-}
-
+ManagedCredentialOutcome selectManagedCredentialStore(const QString &, const QString &, QString &)
+{ return ManagedCredentialOutcome::Rejected; }
+std::optional<ManagedCredentialSnapshot> managedCredentialSnapshot(const QString &, const QString &, QString &)
+{ return std::nullopt; }
+ManagedCredentialOutcome replaceManagedCredential(const QString &, const QString &, const ManagedCredentialToken &,
+                                                 const QByteArray &, QString &)
+{ return ManagedCredentialOutcome::Rejected; }
+ManagedCredentialOutcome recoverManagedCredential(const QString &, const QString &, const ManagedCredentialToken &,
+                                                 const QByteArray &, QString &)
+{ return ManagedCredentialOutcome::Rejected; }
+ManagedCredentialQuery queryManagedCredential(const QString &, const QString &, const ManagedCredentialToken &, QString &)
+{ return ManagedCredentialQuery::Unverifiable; }
+std::optional<SecurityDescriptor> loadManagedCredential(const QString &, const QString &, QString &)
+{ return std::nullopt; }
 #endif
 } // namespace HyRemote::detail

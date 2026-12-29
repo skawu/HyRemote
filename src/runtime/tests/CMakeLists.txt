@@ -205,6 +205,10 @@ target_include_directories(hyremote-security-descriptor-test
     PRIVATE
         ../src
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_definitions(hyremote-security-descriptor-test PRIVATE HYREMOTE_MANAGED_V2_PRIVATE_TEST)
+    target_link_options(hyremote-security-descriptor-test PRIVATE -Wl,--wrap=renameat -Wl,--wrap=fsync -Wl,--wrap=write)
+endif()
 add_test(NAME hyremote-security-descriptor-test COMMAND hyremote-security-descriptor-test)
 set_tests_properties(hyremote-security-descriptor-test PROPERTIES TIMEOUT 15)
 

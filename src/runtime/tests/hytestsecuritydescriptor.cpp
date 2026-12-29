@@ -6,15 +6,92 @@
 #include <QFileInfo>
 #include <QLockFile>
 #include <QTemporaryDir>
+#include <QUuid>
 
 #include <cstdio>
 
 #if defined(Q_OS_LINUX)
 #include <csignal>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+
+#if defined(Q_OS_LINUX) && defined(HYREMOTE_MANAGED_V2_PRIVATE_TEST)
+namespace {
+int faultOrdinal=0, authorityRenames=0;
+bool faultArmed=false, faultSeen=false, failNewFileSync=false;
+QByteArray mutateScopeAfterBarrier;
+ino_t writeInode=0;
+size_t writeCount=0;
+bool fileSyncSeen=false, stageDirSyncSeen=false, authorityRenameSeen=false, finalDirAttemptSeen=false;
+bool authoritySequenceObserved() { return authorityRenameSeen && finalDirAttemptSeen; }
+void resetAuthorityFault(int ordinal) {
+    faultOrdinal=ordinal; authorityRenames=0; faultArmed=false; faultSeen=false; failNewFileSync=false; mutateScopeAfterBarrier.clear();
+    writeInode=0; writeCount=0; fileSyncSeen=false; stageDirSyncSeen=false; authorityRenameSeen=false; finalDirAttemptSeen=false;
+}
+bool authorityFaultObserved() { return faultSeen; }
+}
+extern "C" int __real_renameat(int,const char*,int,const char*);
+extern "C" int __real_fsync(int);
+extern "C" ssize_t __real_write(int,const void *,size_t);
+extern "C" ssize_t __wrap_write(int fd,const void *data,size_t count)
+{
+    auto result=__real_write(fd,data,count);
+    struct stat st{};
+    if (result>0 && ::fstat(fd,&st)==0 && S_ISREG(st.st_mode)) {
+        if (writeInode!=st.st_ino || fileSyncSeen) {
+            writeInode=st.st_ino; writeCount=0;
+            fileSyncSeen=false; stageDirSyncSeen=false;
+        }
+        writeCount+=size_t(result);
+    }
+    return result;
+}
+extern "C" int __wrap_renameat(int a,const char *src,int b,const char *dst)
+{
+    struct stat staged{};
+    const bool exactTrace = ::fstatat(a,src,&staged,AT_SYMLINK_NOFOLLOW)==0
+        && staged.st_ino==writeInode && writeCount==size_t(staged.st_size)
+        && fileSyncSeen && stageDirSyncSeen;
+    int result=__real_renameat(a,src,b,dst);
+    if (result==0 && std::strcmp(dst,".hyremote-managed-authority-v2")==0) {
+        faultArmed=(++authorityRenames==faultOrdinal);
+        authorityRenameSeen=exactTrace;
+        finalDirAttemptSeen=false;
+        fileSyncSeen=false; stageDirSyncSeen=false;
+    }
+    return result;
+}
+extern "C" int __wrap_fsync(int fd)
+{
+    struct stat st{};
+    const bool statOk=::fstat(fd,&st)==0;
+    if (failNewFileSync && statOk && S_ISREG(st.st_mode)) {
+        failNewFileSync=false; faultSeen=true; errno=EIO; return -1;
+    }
+    if (authorityRenameSeen && statOk && S_ISDIR(st.st_mode)) finalDirAttemptSeen=true;
+    if (faultArmed && statOk && S_ISDIR(st.st_mode)) {
+        faultArmed=false; faultSeen=true; errno=EIO; return -1;
+    }
+    const auto result=__real_fsync(fd);
+    if (result==0 && statOk && S_ISREG(st.st_mode) && st.st_ino==writeInode)
+        fileSyncSeen=true;
+    if (result==0 && statOk && S_ISDIR(st.st_mode) && fileSyncSeen)
+        stageDirSyncSeen=true;
+    if (result==0 && statOk && S_ISDIR(st.st_mode) && authorityRenames>0
+        && !mutateScopeAfterBarrier.isEmpty()) {
+        // Mutates only the test-owned scope marker after authority publication.
+        const int scope=::open(mutateScopeAfterBarrier.constData(),O_WRONLY|O_TRUNC|O_NOFOLLOW);
+        if (scope>=0) { (void)::write(scope,"other",5); ::close(scope); }
+        mutateScopeAfterBarrier.clear();
+    }
+    return result;
+}
 #endif
 
 namespace {
@@ -34,278 +111,198 @@ bool check(bool condition, const char *message)
     return condition;
 }
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && defined(HYREMOTE_MANAGED_V2_PRIVATE_TEST)
 bool managedStoreTests()
 {
     using namespace HyRemote::detail;
     const QString id = QStringLiteral("managed-test");
-    // Use this target's trusted build directory instead of assuming a
-    // normal world-writable /tmp is approved credential ancestry.
-    QTemporaryDir temp(QDir::currentPath() + QStringLiteral("/hy-managed-XXXXXX"));
-    if (!check(temp.isValid(), "managed fixture directory available")
-        || !check(writeFile(temp.filePath(QStringLiteral(".hyremote-instance")), id.toUtf8()),
-                  "named scope marker created"))
+    // Run under a caller-owned local directory, never world-writable ancestry.
+    QTemporaryDir temp(QDir::currentPath() + QStringLiteral("/hy-v2-XXXXXX"));
+    if (!check(temp.isValid(), "v2 fixture") ||
+        !check(writeFile(temp.filePath(QStringLiteral(".hyremote-instance")), id.toUtf8()), "scope marker"))
         return false;
-    const QString directory = QFileInfo(temp.path()).canonicalFilePath();
+    const auto directory = QFileInfo(temp.path()).canonicalFilePath();
+    const auto stable = temp.filePath(QStringLiteral(".hyremote-managed-authority-v2"));
+    const auto stableName = QFile::encodeName(stable);
     QLockFile scopeLock(temp.filePath(QStringLiteral(".hyremote-instance.lock")));
     scopeLock.setStaleLockTime(0);
-    if (!check(scopeLock.tryLock(0), "managed test owns actual scope lock"))
-        return false;
+    if (!check(scopeLock.tryLock(0), "v2 actual scope lock")) return false;
     QString error;
-
-    // First selection must never adopt an unowned reserved descriptor or an
-    // inconsistent owner marker, even if their permissions look acceptable.
-    QTemporaryDir foreign(QDir::currentPath() + QStringLiteral("/hy-managed-foreign-XXXXXX"));
-    if (!check(foreign.isValid(), "unknown owner fixture directory available")
-        || !check(writeFile(foreign.filePath(QStringLiteral(".hyremote-instance")), id.toUtf8()),
-                  "unknown owner fixture scope marker"))
+    auto nextToken = [&]() {
+        const auto snap = managedCredentialSnapshot(directory, id, error);
+        return snap ? ManagedCredentialToken{snap->epoch,snap->revision,QUuid::createUuid().toRfc4122()}
+                    : ManagedCredentialToken{};
+    };
+    auto inode = [&]() {
+        struct stat st{};
+        return ::stat(stableName.constData(),&st)==0 ? st.st_ino : ino_t(0);
+    };
+    auto raw = [&]() {
+        QFile f(stable);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+    };
+    if (!check(managedCredentialState(directory,id,error)==ManagedCredentialState::NotSelected,"unselected") ||
+        !check(selectManagedCredentialStore(directory,id,error)==ManagedCredentialOutcome::Success,"select v2") ||
+        !check(!loadManagedCredential(directory,id,error),"owner only rejects startup"))
         return false;
-    const auto foreignDirectory = QFileInfo(foreign.path()).canonicalFilePath();
-    QLockFile foreignLock(foreign.filePath(QStringLiteral(".hyremote-instance.lock")));
-    foreignLock.setStaleLockTime(0);
-    const auto foreignDescriptor = foreign.filePath(QStringLiteral(".hyremote-managed-security-v1"));
-    const auto foreignOwner = foreign.filePath(QStringLiteral(".hyremote-managed-owner-v1"));
-    if (!check(foreignLock.tryLock(0), "unknown owner fixture owns scope lock")
-        || !check(writeFile(foreignDescriptor, "unowned descriptor")
-                  && ::chmod(QFile::encodeName(foreignDescriptor).constData(), 0600) == 0,
-                  "pre-existing unknown descriptor fixture")
-        || !check(selectManagedCredentialStore(foreignDirectory, id, error) == ManagedCredentialOutcome::Rejected,
-                  "first selection rejects existing unknown descriptor")
-        || !check(!QFileInfo::exists(foreignOwner), "no invented ownership on selection failure")
-        || !check(writeFile(foreignOwner, "wrong owner")
-                  && ::chmod(QFile::encodeName(foreignOwner).constData(), 0600) == 0,
-                  "unknown owner marker fixture")
-        || !check(selectManagedCredentialStore(foreignDirectory, id, error) == ManagedCredentialOutcome::Rejected,
-                  "selection refuses inconsistent owner"))
+    auto first = nextToken();
+    if (!check(replaceManagedCredential(directory,id,first,QByteArray("abc\n"),error)==ManagedCredentialOutcome::Rejected,
+               "invalid input precondition") ||
+        !check(replaceManagedCredential(directory,id,first,QByteArray("alpha7"),error)==ManagedCredentialOutcome::Success,
+               "initial authority publication"))
         return false;
-    QFile unknownDescriptor(foreignDescriptor), unknownOwner(foreignOwner);
-    if (!check(unknownDescriptor.open(QIODevice::ReadOnly)
-               && unknownDescriptor.readAll() == "unowned descriptor"
-               && unknownOwner.open(QIODevice::ReadOnly) && unknownOwner.readAll() == "wrong owner",
-               "unknown descriptor and owner contents unchanged"))
+    const auto firstInode = inode();
+    auto initial = loadManagedCredential(directory,id,error);
+    if (!check(initial && initial->password=="alpha7" && inode()!=firstInode,
+               "load requires fresh full publication") ||
+        !check(queryManagedCredential(directory,id,first,error)==ManagedCredentialQuery::Committed,
+               "explicit current qualified query"))
         return false;
-    if (!check(managedCredentialState(directory, id, error) == ManagedCredentialState::NotSelected,
-               "no managed marker before explicit selection")
-        || !check(selectManagedCredentialStore(directory, id, error) == ManagedCredentialOutcome::Success, "explicit selection persists")
-        || !check(managedCredentialState(directory, id, error) == ManagedCredentialState::Selected,
-                  "persisted selection observed independently")
-        || !check(!loadManagedCredential(directory, id, error),
-                  "selected scope without password cannot load")
-        || !check(replaceManagedCredential(directory, id, QByteArray("abc\n"), error) == ManagedCredentialOutcome::Rejected,
-                  "raw API input never truncates a newline")
-        || !check(replaceManagedCredential(directory, id, QByteArray("alpha7"), error) == ManagedCredentialOutcome::Success,
-                  "first protected credential committed"))
+    const auto observedInode = inode();
+    const auto observedBytes = raw();
+    if (!check(replaceManagedCredential(directory,id,first,QByteArray("other"),error)==ManagedCredentialOutcome::Indeterminate,
+               "duplicate txn cannot execute") ||
+        !check(inode()==observedInode && raw()==observedBytes,"duplicate no persistent mutation"))
         return false;
-    const auto first = loadManagedCredential(directory, id, error);
-    if (!check(first && first->password == QByteArray("alpha7"), "first credential independently loaded"))
-        return false;
-    const auto firstGen = first->credentialId.section(QLatin1Char('-'), -1);
-    const QString firstFile = temp.filePath(QStringLiteral(".hyremote-managed-secret-") + firstGen);
-    const QString stable = temp.filePath(QStringLiteral(".hyremote-managed-security-v1"));
-    struct stat secretStat{}, descriptorStat{};
-    if (!check(::stat(QFile::encodeName(firstFile).constData(), &secretStat) == 0
-               && (secretStat.st_mode & 07777) == 0600 && secretStat.st_nlink == 1
-               && secretStat.st_uid == ::geteuid(), "secret created owner-only")
-        || !check(::stat(QFile::encodeName(stable).constData(), &descriptorStat) == 0
-                  && (descriptorStat.st_mode & 07777) == 0600, "descriptor created owner-only")
-        || !check(replaceManagedCredential(directory, id, QByteArray("123456789"), error) == ManagedCredentialOutcome::Rejected,
-                  "invalid update rejected")
-        || !check(!loadManagedCredential(directory, QStringLiteral("foreign"), error),
-                  "different scope cannot read managed material")
-        || !check(replaceManagedCredential(directory, id, QByteArray("beta8"), error) == ManagedCredentialOutcome::Success,
-                  "atomic second generation committed"))
-        return false;
-    auto second = loadManagedCredential(directory, id, error);
-    if (!check(second && second->password == QByteArray("beta8")
-               && second->credentialId != first->credentialId, "only new generation loaded")
-        || !check(!QFileInfo::exists(firstFile), "old proven generation removed"))
-        return false;
-    const QString secondGen = second->credentialId.section(QLatin1Char('-'), -1);
-    const QString secondFile = temp.filePath(QStringLiteral(".hyremote-managed-secret-") + secondGen);
-    const QString alias = temp.filePath(QStringLiteral("foreign-alias"));
-    const auto nativeSecond = QFile::encodeName(secondFile);
-    const auto nativeAlias = QFile::encodeName(alias);
-    if (!check(::link(nativeSecond.constData(), nativeAlias.constData()) == 0, "hardlink fixture created")
-        || !check(!loadManagedCredential(directory, id, error), "hardlinked secret rejected")
-        || !check(replaceManagedCredential(directory, id, QByteArray("newpass"), error) != ManagedCredentialOutcome::Success,
-                  "hardlinked old material cannot be replaced")
-        || !check(QFileInfo::exists(alias) && QFileInfo::exists(secondFile), "hardlinks not deleted")
-        || !check(::unlink(nativeAlias.constData()) == 0, "hardlink fixture removed")
-        || !check(::chmod(nativeSecond.constData(), 0644) == 0, "wide permission fixture")
-        || !check(!loadManagedCredential(directory, id, error), "wide permission secret rejected")
-        || !check(::chmod(nativeSecond.constData(), 0600) == 0, "fixture permission restored"))
-        return false;
-    // A link at the actual secret name must be rejected, not just an
-    // unrelated reserved name. Restore the fixture without altering its bytes.
-    const auto displaced = temp.filePath(QStringLiteral("displaced-material"));
-    const auto nativeDisplaced = QFile::encodeName(displaced);
-    if (!check(::rename(nativeSecond.constData(), nativeDisplaced.constData()) == 0,
-               "credential symlink fixture moves actual material")
-        || !check(::symlink(nativeDisplaced.constData(), nativeSecond.constData()) == 0,
-                  "actual secret symlink fixture")
-        || !check(!loadManagedCredential(directory, id, error), "actual secret symlink rejected")
-        || !check(replaceManagedCredential(directory, id, QByteArray("newpass"), error) != ManagedCredentialOutcome::Success,
-                  "linked secret cannot enter a new transaction")
-        || !check(QFileInfo(secondFile).isSymLink() && QFileInfo::exists(displaced),
-                  "linked file and material not removed")
-        || !check(::unlink(nativeSecond.constData()) == 0
-                  && ::rename(nativeDisplaced.constData(), nativeSecond.constData()) == 0,
-                  "secret fixture restored"))
-        return false;
-    const QString outside = temp.filePath(QStringLiteral("unowned.txt"));
-    const QString symlink = temp.filePath(QStringLiteral(".hyremote-managed-foreign"));
-    if (!check(writeFile(outside, "unowned payload"), "non-owned fixture")
-        || !check(::symlink(QFile::encodeName(outside).constData(), QFile::encodeName(symlink).constData()) == 0,
-                  "reserved symlink fixture")
-        || !check(replaceManagedCredential(directory, id, QByteArray("newpass"), error) != ManagedCredentialOutcome::Success,
-                  "unknown reserved symlink fails closed")
-        || !check(QFileInfo(symlink).isSymLink() && QFileInfo::exists(outside),
-                  "unknown symlink and target never removed")
-        || !check(::unlink(QFile::encodeName(symlink).constData()) == 0, "symlink fixture removed"))
-        return false;
-    QFile untouched(outside);
-    if (!check(untouched.open(QIODevice::ReadOnly) && untouched.readAll() == "unowned payload",
-               "foreign payload unchanged"))
+    auto wrong = nextToken(); wrong.epoch = QUuid::createUuid().toRfc4122();
+    if (!check(queryManagedCredential(directory,id,wrong,error)==ManagedCredentialQuery::Unverifiable &&
+                inode()==observedInode,"wrong scope query before qualification") ||
+        !check(replaceManagedCredential(directory,id,wrong,QByteArray("other"),error)==ManagedCredentialOutcome::Rejected &&
+                inode()==observedInode,"wrong epoch no mutation"))
         return false;
 
-    // A strictly self-owned pending record can be recovered only by
-    // explicitly supplying a new password; a normal load never chooses a side.
-    const QByteArray pendingGen("0123456789abcdef0123456789abcdef");
-    const QString pending = temp.filePath(QStringLiteral(".hyremote-managed-pending-v1"));
-    const QString staged = temp.filePath(QStringLiteral(".hyremote-managed-secret-")
-                                        + QString::fromLatin1(pendingGen));
-    const QByteArray pendingRecord = "version=1\ninstance=" + id.toUtf8()
-        + "\nold=" + secondGen.toLatin1() + "\nnext=" + pendingGen + "\n";
-    if (!check(writeFile(pending, pendingRecord) && writeFile(staged, "partial"),
-               "interrupted self-owned fixture written")
-        || !check(::chmod(QFile::encodeName(pending).constData(), 0600) == 0
-                  && ::chmod(QFile::encodeName(staged).constData(), 0600) == 0,
-                  "interrupted fixture owner-only")
-        || !check(!loadManagedCredential(directory, id, error), "pending refuses old credential")
-        || !check(managedCredentialState(directory, id, error) == ManagedCredentialState::RecoveryRequired,
-                  "pending state observable")
-        || !check(replaceManagedCredential(directory, id, QByteArray("gamma9"), error) == ManagedCredentialOutcome::Success,
-                  "explicit new password recovers proven interrupted state")
-        || !check(!QFileInfo::exists(pending) && !QFileInfo::exists(staged),
-                  "only proven pending material removed"))
+#if defined(HYREMOTE_MANAGED_V2_PRIVATE_TEST)
+    // Real same-directory rename succeeds, then the test-only wrapped next
+    // directory fsync returns EIO. The stable name may already be visible.
+    // A mutation attempted solely to requalify the old record is not a
+    // pre-mutation rejection, even when PREPARED was never published.
+    resetAuthorityFault(0);
+    failNewFileSync=true;
+    if (!check(queryManagedCredential(directory,id,first,error)==ManagedCredentialQuery::Unverifiable
+                && authorityFaultObserved() && inode()==observedInode && raw()==observedBytes,
+               "new-file sync fault: old authority unchanged and no false success") ||
+        !check(QDir(directory).entryList({QStringLiteral(".hyremote-managed-v2-stage-*")},
+                                        QDir::Files|QDir::Hidden).isEmpty(),
+               "only known own failed prepublication stage cleaned"))
         return false;
-    auto recovered = loadManagedCredential(directory, id, error);
-    if (!check(recovered && recovered->password == QByteArray("gamma9"), "recovered current generation")
-        || !check(::chmod(QFile::encodeName(directory).constData(), 0755) == 0, "wide directory fixture")
-        || !check(!loadManagedCredential(directory, id, error), "wide directory rejected")
-        || !check(::chmod(QFile::encodeName(directory).constData(), 0700) == 0, "directory permission restored"))
+    const auto preflightToken = nextToken();
+    resetAuthorityFault(1);
+    if (!check(replaceManagedCredential(directory,id,preflightToken,QByteArray("beta8"),error)
+                ==ManagedCredentialOutcome::Indeterminate && authorityFaultObserved(),
+               "old authority requalification fault is Unknown, not rejected-before-mutation"))
         return false;
-
-    // Real process interruption during the actual pending-record write:
-    // RLIMIT_FSIZE forces a short write followed by SIGXFSZ; the new process
-    // must not accept any old or partial credential on the preserved tree.
+    resetAuthorityFault(0);
+    if (!check(queryManagedCredential(directory,id,preflightToken,error)==ManagedCredentialQuery::Unverifiable,
+               "unpublished token not qualified or guessed"))
+        return false;
+    auto second = nextToken();
+    resetAuthorityFault(3); // old requalification, PREPARED, COMMIT_INTENT
+    if (!check(replaceManagedCredential(directory,id,second,QByteArray("beta8"),error)==ManagedCredentialOutcome::Indeterminate &&
+                authorityFaultObserved(),"actual final rename + test-only EIO returns Unknown"))
+        return false;
+    resetAuthorityFault(0);
     scopeLock.unlock();
-    const pid_t child = ::fork();
-    if (!check(child >= 0, "fork real interruption probe"))
-        return false;
-    if (child == 0) {
-        QLockFile childLock(temp.filePath(QStringLiteral(".hyremote-instance.lock")));
-        childLock.setStaleLockTime(0);
-        if (!childLock.tryLock(0))
-            _exit(89);
-        std::signal(SIGXFSZ, SIG_DFL);
-        const struct rlimit noCore{0, 0};
-        const struct rlimit limit{32, 32};
-        if (::setrlimit(RLIMIT_CORE, &noCore) != 0 || ::setrlimit(RLIMIT_FSIZE, &limit) != 0)
-            _exit(90);
-        const bool ok = replaceManagedCredential(directory, id, QByteArray("delta6"), error)
-            == ManagedCredentialOutcome::Success;
-        _exit(ok ? 91 : 92);
+    const auto child = ::fork();
+    if (!check(child>=0,"fork independent qualifier")) return false;
+    if (child==0) {
+        QLockFile lock(temp.filePath(QStringLiteral(".hyremote-instance.lock")));
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(0)) _exit(2);
+        const auto beforeQuery=inode();
+        resetAuthorityFault(1);
+        const bool queryRefuses = queryManagedCredential(directory,id,second,error)==ManagedCredentialQuery::Unverifiable
+            && authorityFaultObserved() && authoritySequenceObserved() && inode()!=beforeQuery;
+        const auto beforeLoad=inode();
+        resetAuthorityFault(1);
+        const bool loadRefuses = !loadManagedCredential(directory,id,error) && authorityFaultObserved()
+            && authoritySequenceObserved() && inode()!=beforeLoad;
+        lock.unlock();
+        _exit(queryRefuses && loadRefuses ? 0 : 3);
     }
-    int status = 0;
-    if (!check(::waitpid(child, &status, 0) == child
-               && WIFSIGNALED(status) && WTERMSIG(status) == SIGXFSZ,
-               "real transaction interrupted by file write failure")
-        || !check(scopeLock.tryLock(0), "new process owner reacquires dead child's scope lock")
-        || !check(QFileInfo::exists(pending), "interrupted pending marker preserved")
-        || !check(!loadManagedCredential(directory, id, error), "interrupted write blocks normal load")
-        || !check(replaceManagedCredential(directory, id, QByteArray("other"), error) == ManagedCredentialOutcome::Indeterminate,
-                  "damaged pending marker not automatically adopted")
-        || !check(QFileInfo::exists(pending), "unknown pending marker not deleted"))
+    int status=0;
+    if (!check(::waitpid(child,&status,0)==child && WIFEXITED(status) && WEXITSTATUS(status)==0,
+               "fresh process re-publication fails again: query/start refuse") ||
+        !check(scopeLock.tryLock(0),"regain scope lock"))
         return false;
-    // A separate real process is interrupted during the *handover* from an
-    // already unresolved transaction to a new pending record. The old
-    // pending must survive byte-for-byte; an unknown half-written staging
-    // entry must remain untouched and block subsequent recovery.
-    QTemporaryDir rollover(QDir::currentPath() + QStringLiteral("/hy-managed-rollover-XXXXXX"));
-    if (!check(rollover.isValid(), "rollover fixture directory")
-        || !check(writeFile(rollover.filePath(QStringLiteral(".hyremote-instance")), id.toUtf8()),
-                  "rollover fixture scope marker"))
-        return false;
-    const auto rollDirectory = QFileInfo(rollover.path()).canonicalFilePath();
-    const auto rollLockPath = rollover.filePath(QStringLiteral(".hyremote-instance.lock"));
-    QLockFile rollLock(rollLockPath);
-    rollLock.setStaleLockTime(0);
-    if (!check(rollLock.tryLock(0), "rollover test owns scope lock")
-        || !check(selectManagedCredentialStore(rollDirectory, id, error) == ManagedCredentialOutcome::Success,
-                  "rollover scope selected")
-        || !check(replaceManagedCredential(rollDirectory, id, QByteArray("seed7"), error)
-                  == ManagedCredentialOutcome::Success, "rollover prior generation committed"))
-        return false;
-    const auto prior = loadManagedCredential(rollDirectory, id, error);
-    if (!check(prior.has_value(), "rollover prior credential loaded"))
-        return false;
-    const auto priorGen = prior->credentialId.section(QLatin1Char('-'), -1);
-    const auto rollPending = rollover.filePath(QStringLiteral(".hyremote-managed-pending-v1"));
-    const auto oldStage = rollover.filePath(QStringLiteral(".hyremote-managed-secret-")
-                                           + QString::fromLatin1(pendingGen));
-    const QByteArray oldRecord = "version=1\ninstance=" + id.toUtf8()
-        + "\nold=" + priorGen.toLatin1() + "\nnext=" + pendingGen + "\n";
-    if (!check(writeFile(rollPending, oldRecord) && writeFile(oldStage, "partial"),
-               "old owned interrupted record prepared")
-        || !check(::chmod(QFile::encodeName(rollPending).constData(), 0600) == 0
-                  && ::chmod(QFile::encodeName(oldStage).constData(), 0600) == 0,
-                  "old interrupted material protected"))
-        return false;
-    rollLock.unlock();
-    const pid_t rolloverChild = ::fork();
-    if (!check(rolloverChild >= 0, "fork pending handover interruption"))
-        return false;
-    if (rolloverChild == 0) {
-        QLockFile childLock(rollLockPath);
-        childLock.setStaleLockTime(0);
-        if (!childLock.tryLock(0))
-            _exit(89);
-        std::signal(SIGXFSZ, SIG_DFL);
-        const struct rlimit noCore{0, 0};
-        const struct rlimit limit{32, 32};
-        if (::setrlimit(RLIMIT_CORE, &noCore) != 0 || ::setrlimit(RLIMIT_FSIZE, &limit) != 0)
-            _exit(90);
-        const auto outcome = replaceManagedCredential(rollDirectory, id, QByteArray("next8"), error);
-        _exit(outcome == ManagedCredentialOutcome::Success ? 91 : 92);
+    std::puts("V2_SECOND_EIO_FRESH_PROCESS=REFUSED; fresh complete write + file sync + dir sync + rename + final dir attempt traced");
+    resetAuthorityFault(0);
+    scopeLock.unlock();
+    const auto recoveryChild = ::fork();
+    if (recoveryChild<0) return false;
+    if (recoveryChild==0) {
+        QLockFile lock(temp.filePath(QStringLiteral(".hyremote-instance.lock")));
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock(0)) _exit(2);
+        const auto before=inode();
+        const bool q=queryManagedCredential(directory,id,second,error)==ManagedCredentialQuery::Committed
+            && authoritySequenceObserved() && inode()!=before;
+        auto current=loadManagedCredential(directory,id,error);
+        lock.unlock();
+        _exit(q && current && current->password=="beta8" && authoritySequenceObserved() ? 0 : 4);
     }
-    status = 0;
-    if (!check(::waitpid(rolloverChild, &status, 0) == rolloverChild
-               && WIFSIGNALED(status) && WTERMSIG(status) == SIGXFSZ,
-               "real pending rollover interrupted while writing new staging")
-        || !check(rollLock.tryLock(0), "pending handover dead owner's lock reacquired")
-        || !check(!QFileInfo::exists(oldStage), "old proven unreferenced material cleaned")
-        || !check(!loadManagedCredential(rollDirectory, id, error),
-                  "old pending prevents authentication load after interruption"))
+    if (!check(::waitpid(recoveryChild,&status,0)==recoveryChild && WIFEXITED(status) && WEXITSTATUS(status)==0,
+               "fresh complete re-persistence qualifies only exact authorized new intent") ||
+        !check(scopeLock.tryLock(0),"regain scope after success"))
         return false;
-    QFile oldPendingFile(rollPending);
-    if (!check(oldPendingFile.open(QIODevice::ReadOnly) && oldPendingFile.readAll() == oldRecord,
-               "old pending marker retained byte-for-byte across interrupted handover"))
+    std::puts("V2_NEW_DURABLE_BARRIERS_FRESH_PROCESS=QUALIFIED_EXACT_INTENT; fresh write/barriers traced; original Unknown unchanged");
+    const auto after = inode();
+    if (!check(queryManagedCredential(directory,id,first,error)==ManagedCredentialQuery::Unverifiable && inode()==after,
+               "superseded token query cannot mutate") ||
+        !check(replaceManagedCredential(directory,id,first,QByteArray("alpha7"),error)==ManagedCredentialOutcome::Rejected
+               && inode()==after, "superseded token replay rejected"))
         return false;
-    oldPendingFile.close();
-    const auto unknown = QDir(rollDirectory).entryList(
-        {QStringLiteral(".hyremote-managed-pending-stage-*")}, QDir::Files | QDir::Hidden);
-    if (!check(unknown.size() == 1, "unpublished pending-stage retained")
-        || !check(replaceManagedCredential(rollDirectory, id, QByteArray("retry9"), error)
-                  == ManagedCredentialOutcome::Indeterminate,
-                  "unknown pending-stage cannot be automatically taken or deleted")
-        || !check(QDir(rollDirectory).entryList(
-                      {QStringLiteral(".hyremote-managed-pending-stage-*")}, QDir::Files | QDir::Hidden) == unknown,
-                  "unknown pending staging unchanged")
-        || !check(!loadManagedCredential(rollDirectory, id, error), "unresolved handover remains fail-closed"))
+    auto third=nextToken();
+    resetAuthorityFault(2); // old requalification then stable PREPARED
+    if (!check(replaceManagedCredential(directory,id,third,QByteArray("gamma7"),error)==ManagedCredentialOutcome::Indeterminate
+                && authorityFaultObserved(),"published prepared final sync Unknown"))
         return false;
+    resetAuthorityFault(0);
+    if (!check(!loadManagedCredential(directory,id,error),"PREPARED rejects load") ||
+        !check(queryManagedCredential(directory,id,third,error)==ManagedCredentialQuery::Prepared,"qualified Prepared only") ||
+        !check(replaceManagedCredential(directory,id,nextToken(),QByteArray("gamma7"),error)==ManagedCredentialOutcome::Rejected,
+               "normal setter cannot take over PREPARED") ||
+        !check(recoverManagedCredential(directory,id,nextToken(),QByteArray("gamma7"),error)==ManagedCredentialOutcome::Success,
+               "explicit recovery fresh token"))
+        return false;
+#else
+    if (!check(false,"private test macro required for managed V2 tests")) return false;
+#endif
+    resetAuthorityFault(0);
+    mutateScopeAfterBarrier=QFile::encodeName(temp.filePath(QStringLiteral(".hyremote-instance")));
+    if (!check(!loadManagedCredential(directory,id,error),"final scope recheck rejects changed marker") ||
+        !check(writeFile(temp.filePath(QStringLiteral(".hyremote-instance")),id.toUtf8()),"restore test scope fixture"))
+        return false;
+    resetAuthorityFault(0);
+    const auto alias = QFile::encodeName(temp.filePath(QStringLiteral("alias")));
+    if (!check(::link(stableName.constData(),alias.constData())==0,"hardlink fixture") ||
+        !check(!loadManagedCredential(directory,id,error),"hardlinked authority rejected") ||
+        !check(::unlink(alias.constData())==0,"remove test-owned alias"))
+        return false;
+    if (!check(::chmod(stableName.constData(),0644)==0,"wide permission fixture") ||
+        !check(!loadManagedCredential(directory,id,error),"wide authority rejected") ||
+        !check(::chmod(stableName.constData(),0600)==0,"restore test-owned protection"))
+        return false;
+    auto badStage=temp.filePath(QStringLiteral(".hyremote-managed-v2-stage-unknown"));
+    if (!check(writeFile(badStage,"unknown"),"unknown staging fixture") ||
+        !check(!loadManagedCredential(directory,id,error),"unknown staging blocks load") ||
+        !check(QFileInfo::exists(badStage),"unknown staging not deleted") ||
+        !check(QFile::remove(badStage),"remove test-owned fixture"))
+        return false;
+    auto tampered = raw(); tampered[tampered.size()-1] = char(tampered.at(tampered.size()-1)^1);
+    if (!check(writeFile(stable,tampered),"corrupt checksum fixture") ||
+        !check(!loadManagedCredential(directory,id,error),"corrupt envelope refuses"))
+        return false;
+
+    QTemporaryDir old(QDir::currentPath()+QStringLiteral("/hy-v1-XXXXXX"));
+    if (!check(old.isValid() && writeFile(old.filePath(QStringLiteral(".hyremote-instance")),id.toUtf8()) &&
+                writeFile(old.filePath(QStringLiteral(".hyremote-managed-owner-v1")),"unknown"),"legacy malformed scope fixture") ||
+        !check(selectManagedCredentialStore(old.path(),id,error)==ManagedCredentialOutcome::Rejected &&
+                !loadManagedCredential(old.path(),id,error),"old managed v1 not adopted"))
+        return false;
+    std::puts("MANAGED_V2_PRIVATE_TEST=PASS process-level fault injection only; physical cold restart NOT VERIFIED");
     return true;
 }
+
 #endif
 
 }  // namespace
@@ -485,10 +482,25 @@ int main()
         return 13;
     }
 
-#if defined(Q_OS_LINUX)
+#if defined(Q_OS_LINUX) && defined(HYREMOTE_MANAGED_V2_PRIVATE_TEST)
     if (!managedStoreTests())
         return 22;
     std::puts("MANAGED_CREDENTIAL_STORE=PASS");
+#elif defined(Q_OS_LINUX)
+    // The same source compiled with no test macro must not offer storage
+    // on any filesystem or let an input opt into prototype qualification.
+    using namespace HyRemote::detail;
+    const QString id=QStringLiteral("production-gate");
+    QTemporaryDir gated(QDir::currentPath()+QStringLiteral("/hy-prod-gate-XXXXXX"));
+    if (!check(gated.isValid() && writeFile(gated.filePath(QStringLiteral(".hyremote-instance")),id.toUtf8()),
+               "production gate scope fixture") ||
+        !check(managedCredentialState(gated.path(),id,error)==ManagedCredentialState::Unavailable &&
+              selectManagedCredentialStore(gated.path(),id,error)==ManagedCredentialOutcome::Rejected &&
+              !loadManagedCredential(gated.path(),id,error) &&
+              !QFileInfo::exists(gated.filePath(QStringLiteral(".hyremote-managed-owner-v2"))),
+              "production filesystem gate rejects without mutation"))
+        return 23;
+    std::puts("MANAGED_V2_PRODUCTION_GATE=PASS");
 #endif
     return 0;
 }

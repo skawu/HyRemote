@@ -4,28 +4,29 @@
 #include "detail/hysecuritydescriptor_p.h"
 
 namespace HyRemote::detail {
-
-// Private, stopped-state storage component for a named, exclusively locked
-// instance. The caller must own the scope lock and lifecycle guard throughout
-// every operation. No transport or public API activation is conferred here.
+// Private qualification only: caller must own lifecycle guard, authenticated
+// selection, real stopped state, and exclusive instance scope lock throughout.
+// No public success path exists; production filesystem qualification is disabled.
 enum class ManagedCredentialState { NotSelected, Selected, RecoveryRequired, Unavailable };
-// Success applies to the requested storage operation only. Indeterminate
-// means the caller must fail closed and retain a failure latch; persistent
-// recovery when the final marker removal's directory sync itself fails is
-// not yet qualified. This component must not be wired to public start/setter
-// success until that boundary has been independently resolved and approved.
 enum class ManagedCredentialOutcome { Success, Rejected, Indeterminate };
-
-ManagedCredentialState managedCredentialState(const QString &directory, const QString &instanceId,
-                                               QString &error);
-ManagedCredentialOutcome selectManagedCredentialStore(const QString &directory, const QString &instanceId,
-                                  QString &error);
-ManagedCredentialOutcome replaceManagedCredential(const QString &directory, const QString &instanceId,
-                              const QByteArray &rawPassword, QString &error);
-std::optional<SecurityDescriptor> loadManagedCredential(const QString &directory,
-                                                       const QString &instanceId,
-                                                       QString &error);
-
-} // namespace HyRemote::detail
-
-#endif // HYMANAGEDCREDENTIALSTORE_P_H
+enum class ManagedCredentialQuery { Committed, Prepared, Unverifiable };
+struct ManagedCredentialToken {
+    QByteArray epoch; // 16-byte UUID
+    quint64 expectedRevision = 0;
+    QByteArray transactionId; // 16-byte UUID
+};
+struct ManagedCredentialSnapshot {
+    QByteArray epoch;
+    quint64 revision = 0; // observed, not a durable-commit proof
+};
+ManagedCredentialState managedCredentialState(const QString &, const QString &, QString &);
+ManagedCredentialOutcome selectManagedCredentialStore(const QString &, const QString &, QString &);
+std::optional<ManagedCredentialSnapshot> managedCredentialSnapshot(const QString &, const QString &, QString &);
+ManagedCredentialOutcome replaceManagedCredential(const QString &, const QString &,
+        const ManagedCredentialToken &, const QByteArray &, QString &);
+ManagedCredentialOutcome recoverManagedCredential(const QString &, const QString &,
+        const ManagedCredentialToken &, const QByteArray &, QString &);
+ManagedCredentialQuery queryManagedCredential(const QString &, const QString &, const ManagedCredentialToken &, QString &);
+std::optional<SecurityDescriptor> loadManagedCredential(const QString &, const QString &, QString &);
+}
+#endif
