@@ -641,9 +641,9 @@ bool connectProtectedViewer(QTcpSocket &socket, quint16 port)
     socket.connectToHost(QHostAddress::LocalHost,port);
     if(!socket.waitForConnected(1500) || readProtectedWire(socket,12)!="RFB 003.008\n")return false;
     socket.write("RFB 003.008\n",12);socket.flush();
-    auto count=readProtectedWire(socket,1);
-    if(count.size()!=1 || count[0]<=0)return false;
-    auto types=readProtectedWire(socket,static_cast<unsigned char>(count[0]));
+    const auto count=readProtectedWire(socket,1);
+    if(count.size()!=1 || count.at(0)=='\0')return false;
+    auto types=readProtectedWire(socket,static_cast<unsigned char>(count.at(0)));
     if(!types.contains(char(1)))return false;
     socket.write("\1",1);socket.flush();
     if(readProtectedWire(socket,4)!=QByteArray(4,'\0'))return false;
