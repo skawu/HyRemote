@@ -77,6 +77,39 @@ hyremote_deploy(TARGET MyExistingApp QPA)
 
 详见 [`../guide/deployment.md`](../guide/deployment.md)。
 
+### Qt 6.12.1 研发资格专用 SDK（非正式发行支持）
+
+普通产品接入仍按上面的 Qt 6.8.3 exact。已取得限定工程资格的 A0 Linux x86_64/GCC/qxcb、A1 Windows x64/MSVC/qwindows 可在研发中使用精确 Qt 6.12.1；不等同 GA、任意同版 Kit、完整 GPU 或其他平台资格。使用相应已安装的资格专用 SDK，独立目录内执行官方 Qt-only 学习示例：
+
+请先把前三行路径变量替换为本机实际目录；安装目录应是独立的新目录。
+
+```sh
+qt_prefix="$HOME/Qt/6.12.1/gcc_64"
+sdk_prefix="$HOME/hyremote-a0-sdk"
+app_prefix="$HOME/hyremote-qpa-a0-example"
+cmake -S examples/learning/05-qpa -B build-qpa-a0 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  "-DCMAKE_PREFIX_PATH=$qt_prefix;$sdk_prefix" \
+  "-DCMAKE_INSTALL_PREFIX=$app_prefix" \
+  -DHYREMOTE_EXAMPLE_DEPLOY_QPA=ON \
+  -DHYREMOTE_QPA_QUALIFY_6121=ON
+cmake --build build-qpa-a0
+cmake --install build-qpa-a0
+```
+
+Windows A1：打开 **VS 2022 Developer PowerShell（x64）**，使用 MSVC 19.44。把前三行路径变量替换为实际官方 Qt6.12.1 MSVC2022 x64 Kit、A1 SDK 和独立新安装目录，使用 Ninja 单配置 Release：
+
+```powershell
+$qtPrefix = 'C:\Qt\6.12.1\msvc2022_64'
+$sdkPrefix = 'C:\HyRemote\qualification-a1-sdk'
+$appPrefix = 'C:\HyRemote\qpa-a1-example'
+cmake -S examples/learning/05-qpa -B build-qpa-a1 -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qtPrefix;$sdkPrefix" "-DCMAKE_INSTALL_PREFIX=$appPrefix" -DHYREMOTE_EXAMPLE_DEPLOY_QPA=ON -DHYREMOTE_QPA_QUALIFY_6121_WINDOWS=ON
+cmake --build build-qpa-a1
+cmake --install build-qpa-a1
+```
+
+不要在 Windows 命令中使用 Linux A0 开关，不可同时开启两个资格开关，也不要复用普通 6.8.3 或 A0 的 SDK prefix。启用资格专用模式必须显式部署，缺包、普通 SDK、错平台或真实 Kit 指纹不匹配时拒绝配置，不会静默降级为普通 Qt 应用。应用仍只链接 `Qt6::Widgets`；`hyremote_deploy` 负责实际同 Kit 指纹验证。详见[学习示例](../../examples/learning/05-qpa/README.md)。以上命令只构建和部署学习例，不启动远程服务、不执行运行验收或发布；本段不改变正式兼容矩阵/发行准入。
+
 ## 启动
 
 Windows：

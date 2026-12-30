@@ -77,6 +77,39 @@ A normal deployment should not depend on SDK-specific `QT_PLUGIN_PATH`, `QT_QPA_
 
 See [`../guide/deployment.md`](../guide/deployment.md).
 
+### Qt 6.12.1 qualification-only SDK (not release support)
+
+The normal delivery path above remains exact Qt 6.8.3. Development-only A0 Linux x86_64/GCC/qxcb and A1 Windows x64/MSVC/qwindows have separate, limited Qt 6.12.1 engineering qualification; this is not GA, arbitrary same-version Kit, full GPU or broader platform qualification. Use the matching installed qualification-only SDK in isolated new build and install directories with the official Qt-only learning example:
+
+Set the first three path variables to your actual local directories; use a new, separate application install directory.
+
+```sh
+qt_prefix="$HOME/Qt/6.12.1/gcc_64"
+sdk_prefix="$HOME/hyremote-a0-sdk"
+app_prefix="$HOME/hyremote-qpa-a0-example"
+cmake -S examples/learning/05-qpa -B build-qpa-a0 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  "-DCMAKE_PREFIX_PATH=$qt_prefix;$sdk_prefix" \
+  "-DCMAKE_INSTALL_PREFIX=$app_prefix" \
+  -DHYREMOTE_EXAMPLE_DEPLOY_QPA=ON \
+  -DHYREMOTE_QPA_QUALIFY_6121=ON
+cmake --build build-qpa-a0
+cmake --install build-qpa-a0
+```
+
+For Windows A1, open **Developer PowerShell for VS 2022 (x64)** with MSVC 19.44. Set the first three variables to the actual official Qt 6.12.1 MSVC2022 x64 Kit, matching A1 SDK and separate new application install directories. Use a Ninja single-config Release build:
+
+```powershell
+$qtPrefix = 'C:\Qt\6.12.1\msvc2022_64'
+$sdkPrefix = 'C:\HyRemote\qualification-a1-sdk'
+$appPrefix = 'C:\HyRemote\qpa-a1-example'
+cmake -S examples/learning/05-qpa -B build-qpa-a1 -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qtPrefix;$sdkPrefix" "-DCMAKE_INSTALL_PREFIX=$appPrefix" -DHYREMOTE_EXAMPLE_DEPLOY_QPA=ON -DHYREMOTE_QPA_QUALIFY_6121_WINDOWS=ON
+cmake --build build-qpa-a1
+cmake --install build-qpa-a1
+```
+
+Do not use the Linux A0 flag in the Windows command, enable both flags, or reuse a normal 6.8.3 or A0 SDK prefix. Qualification requires explicit deployment. A missing/normal package, wrong platform or actual Kit fingerprint mismatch fails configuration rather than silently falling back to native-only. The application still links only `Qt6::Widgets`; `hyremote_deploy` performs the actual same-Kit fingerprint check. See the [learning example](../../../examples/learning/05-qpa/README.md). These commands build and deploy the example only: they do not start a service, perform runtime acceptance or publish a release. They do not change the formal compatibility matrix or release admission.
+
 ## Launch
 
 Windows:

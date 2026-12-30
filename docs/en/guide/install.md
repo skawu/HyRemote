@@ -87,7 +87,7 @@ qt:
 
 With no configured prefix, the build first respects `QTDIR/CMAKE_PREFIX_PATH`, then finds Qt installations. A unique usable Kit can be reported and used; **multiple usable Kits require a numbered choice at an interactive console**. There is no latest/first default and no automatic modification of the tracked profile. `--show-config` reports without asking. CI, redirected/headless or `--no-prompt` runs fail early on ambiguity and should supply the full prefix.
 
-Qt 5.15 users follow the qmake entry below rather than this Qt6/CMake configuration; Qt 6.12 is an unqualified exploration version, with QPA limited to the **exact Qt 6.8.3 private ABI**. Finding a Kit is not an official compatibility claim.
+Qt 5.15 users follow the qmake entry below rather than this Qt6/CMake configuration; Normal QPA remains limited to the **exact Qt 6.8.3 private ABI**. Qt 6.12.1 A0/A1 are limited development qualification only, requiring the corresponding installed qualification SDK and actual same-Kit fingerprint, not release support; see [the qualification-only QPA path](../getting-started/qpa-proxy.md#qt-6121-qualification-only-sdk-not-release-support). Finding a Kit is not an official compatibility claim.
 
 ## Qt 5.15: qmake source build and application integration
 
