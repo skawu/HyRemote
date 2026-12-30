@@ -11,6 +11,7 @@
 #include <QTcpSocket>
 
 #include "hyremote/core/transport.hpp"
+#include "hyremote/core/storage.hpp"
 #include "transport/hyrfbtransport_p.h"
 #include "transport/hyvncauth_p.h"
 
@@ -294,6 +295,147 @@ void testAnonymousSessionAdmissions()
         CHECK(stopped[5].first==rejoined[4].first && !stopped[5].second);
 }
 
+// Actual RFB wire and real worker. The first explicit revocation releases
+// held input and keeps the second viewer alive. A protocol rejection then
+// synchronously queues a new frame before the deferred abort: the rejected
+// peer must already be fenced from the actual FBU writer.
+void testSingleSessionRetirement()
+{
+    const auto port = probeFreePort();
+    CHECK(port != 0);
+    if (!port)
+        return;
+    auto commands = std::make_shared<HyRemote::detail::RfbClientDisconnectRequests>();
+    EventRecorder events;
+    std::mutex observations;
+    std::vector<hyremote::InputEvent> inputs;
+    std::vector<std::pair<std::uint64_t,std::uint64_t>> writes;
+    auto frame = [](std::uint64_t id) {
+        hyremote::RemoteFrame f;
+        auto storage = hyremote::CpuFrameStorage::createSinglePlane(16 * 4, 16);
+        auto *p = reinterpret_cast<unsigned char *>(storage->mutablePlane(0));
+        for (int i=0;i<256;++i) {
+            p[4*i]=static_cast<unsigned char>(id * 40);
+            p[4*i+1]=0; p[4*i+2]=0; p[4*i+3]=255;
+        }
+        f.id=id; f.geometry.size={16,16};
+        f.geometry.pixelFormat=hyremote::PixelFormat::Rgba8888;
+        f.geometry.alphaMode=hyremote::AlphaMode::Opaque;
+        f.geometry.planeCount=1; f.storage=std::move(storage);
+        f.timing.pts=hyremote::Clock::now();
+        f.damage=hyremote::Damage::fullFrame();
+        return f;
+    };
+    RfbSecurityConfig security;
+    security.vncAuthenticationRequired=true;
+    security.remoteInputEnabled=true;
+    security.password=QByteArrayLiteral("s3cret!");
+    security.initialFramebufferWidth=16; security.initialFramebufferHeight=16;
+    security.clientDisconnectRequests=commands;
+    security.clientSessionObserver=[&](const QString &id,bool connected){events.recordSession(id,connected);};
+    security.frameUpdateWrittenObserver=[&](auto viewer,auto id,auto,auto) {
+        std::lock_guard<std::mutex> lock(observations); writes.emplace_back(viewer,id);
+    };
+    auto transport = HyRemote::detail::createRfbTransport(QHostAddress::LocalHost,port,security);
+    CHECK(transport != nullptr);
+    if (!transport)
+        return;
+    CHECK(transport->start([&](const hyremote::InputEvent &input) {
+        std::lock_guard<std::mutex> lock(observations); inputs.push_back(input);
+    },[&](const hyremote::TransportEvent &event) {
+        events.record(event.code);
+        if (event.code==hyremote::TransportEventCode::RecoverableFailure)
+            transport->enqueueFrame(frame(3));
+    }));
+    transport->enqueueFrame(frame(1));
+    auto wait = [](const auto &ready) {
+        const auto end=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        while (!ready() && std::chrono::steady_clock::now()<end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        return ready();
+    };
+    auto join = [&](QTcpSocket &socket) {
+        std::uint32_t result=1;
+        socket.connectToHost(QHostAddress::LocalHost,port);
+        QByteArray bytes;
+        return socket.waitForConnected(2000)
+            && completeHandshake(socket,security.password,result) && result==0
+            && socket.write(QByteArray(1,1))==1
+            && (!socket.bytesToWrite() || socket.waitForBytesWritten(2000))
+            && readExact(socket,24,bytes) && readExact(socket,8,bytes)
+            && bytes==QByteArrayLiteral("HyRemote");
+    };
+    auto send = [](QTcpSocket &socket,const QByteArray &bytes) {
+        return socket.write(bytes)==bytes.size()
+            && (!socket.bytesToWrite() || socket.waitForBytesWritten(2000));
+    };
+    auto readFrame = [](QTcpSocket &socket) {
+        QByteArray bytes;
+        return readExact(socket,16,bytes) && bytes==QByteArray::fromHex("00000001000000000010001000000000")
+            && readExact(socket,16*16*4,bytes);
+    };
+    auto inputCount = [&](hyremote::InputEventKind kind,hyremote::KeyCode key,bool pressed) {
+        std::lock_guard<std::mutex> lock(observations);
+        return std::count_if(inputs.begin(),inputs.end(),[&](const auto &i) {
+            return i.kind==kind && (kind!=hyremote::InputEventKind::Key || i.key==key) && i.pressed==pressed;
+        });
+    };
+    const auto full = QByteArray::fromHex("03000000000000100010");
+    const auto incremental = QByteArray::fromHex("03010000000000100010");
+    const auto down = QByteArray::fromHex("0401000000000061050100010001");
+    QTcpSocket a,b;
+    CHECK(join(a)); CHECK(wait([&]{return events.sessionEvents().size()==1;}));
+    CHECK(join(b)); CHECK(wait([&]{return events.sessionEvents().size()==2;}));
+    const auto initial = events.sessionEvents();
+    if (initial.size()!=2) { transport->stop(); return; }
+    CHECK(send(a,full)); CHECK(readFrame(a));
+    CHECK(send(b,full)); CHECK(readFrame(b));
+    CHECK(send(a,down));
+    CHECK(wait([&]{return inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,true)==1
+                           && inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::A,true)==1;}));
+    CHECK(commands->request(initial[0].first)); CHECK(!commands->request(initial[0].first));
+    CHECK(disconnectedWithin(a,3000));
+    CHECK(wait([&]{return events.sessionEvents().size()==3
+                           && inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,false)==1
+                           && inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::A,false)==1;}));
+    CHECK(!commands->request(initial[0].first));
+    CHECK(b.state()==QAbstractSocket::ConnectedState);
+    // Second viewer remains genuinely operational.
+    transport->enqueueFrame(frame(2));
+    CHECK(send(b,incremental)); CHECK(readFrame(b));
+    QTcpSocket replacement;
+    CHECK(join(replacement)); CHECK(wait([&]{return events.sessionEvents().size()==4;}));
+    const auto rejoined=events.sessionEvents();
+    if (rejoined.size()!=4) { transport->stop(); return; }
+    CHECK(rejoined[2].first==initial[0].first && !rejoined[2].second);
+    CHECK(rejoined[3].first!=initial[0].first && rejoined[3].first!=initial[1].first);
+    CHECK(send(replacement,full)); CHECK(readFrame(replacement));
+    // A second actual peer's key press acts as a processing barrier for
+    // the incremental request ahead of it in the same network byte stream.
+    CHECK(send(b,incremental+QByteArray::fromHex("0401000000000063")));
+    CHECK(wait([&]{return inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::C,true)==1;}));
+    CHECK(send(replacement,incremental+down));
+    CHECK(wait([&]{return inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,true)==2;}));
+    // Protocol rejection followed by an input that must not be admitted.
+    CHECK(send(replacement,QByteArray::fromHex("ff0401000000000064")));
+    CHECK(disconnectedWithin(replacement,3000));
+    CHECK(readFrame(b));
+    CHECK(wait([&]{return events.sessionEvents().size()==5
+                           && inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,false)==2
+                           && inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::A,false)==2;}));
+    {
+        std::lock_guard<std::mutex> lock(observations);
+        CHECK(std::count(writes.begin(),writes.end(),std::make_pair(std::uint64_t(2),std::uint64_t(3)))==1);
+        CHECK(std::none_of(writes.begin(),writes.end(),[](const auto &w){return w.first==3 && w.second==3;}));
+    }
+    CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::D,true)==0);
+    CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::C,false)==0);
+    b.abort();
+    CHECK(wait([&]{return events.sessionEvents().size()==6
+                           && inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::C,false)==1;}));
+    transport->stop();
+}
+
 void testWrongCredentialIsRejected()
 {
     Fixture fixture;
@@ -366,6 +508,7 @@ int main(int argc, char *argv[])
 
     testCorrectCredentialSucceeds();
     testAnonymousSessionAdmissions();
+    testSingleSessionRetirement();
 #if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
     CHECK(HyRemote::detail::runRfbWorkerRetirementRegression());
 #endif

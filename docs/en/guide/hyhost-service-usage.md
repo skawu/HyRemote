@@ -104,7 +104,9 @@ if (!sessions.isValid())
 sessions.reset();
 ```
 
-This is current membership observation, not identity, authorization or a reliable audit trail. The queue retains at most 64 snapshots; a revision gap explicitly marks resync. Stop/rebind/restart revokes queued membership samples from the retired run and the next current sample marks resync. The identifier cannot authorize management or disconnect actions and must not be linked to a real user. Existing status queries and subscription ABI stay unchanged.
+This is current membership observation, not identity, authorization or a reliable audit trail. The queue retains at most 64 snapshots; a revision gap explicitly marks resync. Stop/rebind/restart revokes queued membership samples from the retired run and the next current sample marks resync. Do not link the identifier to a real user. Existing status queries and subscription ABI stay unchanged.
+
+The host may call `remote.requestDisconnectClient(id)` after the operator explicitly selects and confirms an ID from the current membership list. A true return means the request is queued for asynchronous worker processing, not that the peer has already disconnected. Display completion only after observing the ID removed from `clientSessions()` or the subscription. Unknown, already requested, retired, foreign-instance or unavailable listener IDs return false. Only that session is affected; this is not a permanent ban or a user identity. Reconnection gets a new ID. Call on the host owner thread; this is not authentication, cross-module authorization or Control-only revocation.
 
 **QML (develop SDK)**: Add the following object within an existing window; `configPath` is the actual path supplied by your application. After configuration, set `access.enabled = true` using your application's enable action; set it to false to stop.
 
@@ -126,6 +128,8 @@ RemoteAccess {
     // New develop SDK: replace the anonymous set; resync indicates a skipped revision.
     property var anonymousCurrent: []
     onClientSessionsChanged: anonymousCurrent = clientSessionIds
+    // After confirming a current ID, call access.requestDisconnectClient(selectedId).
+    // true means queued; observe the membership change before displaying completion.
     onErrorChanged: console.log("Remote error code:", errorCode)
 }
 ```
@@ -178,7 +182,7 @@ Run one example at a time (close the preceding process before running the next).
 
 1. On the host inspect `STATE=Running`, `LISTENER_EFFECTIVE`, `SECURITY_PROFILE` and `SECURITY_ENABLED`; ensure remote input is disabled. Running means a service is listening, not that a client has connected.
 2. Use an independent Viewer supporting classic VNC password authentication. Enter the loopback host and port 5921 (address syntax varies by Viewer), connect with the correct password, and check the actual first frame and static watermark. Do not use the public HyRemoteTool as evidence of this authentication step.
-3. Query the C++ or QML aggregate `connectedClientCount` after connection, then expect zero after disconnect. This is not user identity, client IP or an authorization record. V0.3.7.0 develop exposes only anonymous current membership, not real client identity or a disconnect API. For zero-code entry paths retain the actual host report and observe Viewer connection success/failure.
+3. Query the C++ or QML aggregate `connectedClientCount` after connection, then expect zero after disconnect. This is not user identity, client IP or an authorization record. V0.3.7.0 develop exposes anonymous current membership and a single-session disconnect request, not real client identity. For zero-code entry paths retain the actual host report and observe Viewer connection success/failure.
 4. Disconnect, retry with an incorrect password, and expect rejection without a displayed picture, then connect with the correct password. Do not switch to unauthenticated mode to mask a failed authentication.
 
 `Unavailable` means an active named interface lost its usable IPv4 address and the listener is temporarily unavailable; it may recover automatically when the interface returns. It is not `Stopped`. Stop before configuration changes. Initial start failure may return to Stopped with an error; a non-recoverable runtime failure may be Faulted and needs stop before repair.

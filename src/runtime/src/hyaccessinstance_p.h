@@ -113,6 +113,7 @@ public:
 
     AccessState state() const;
     std::size_t connectedClientCount() const noexcept;
+    bool requestDisconnectClient(const QString &anonymousSessionId);
     std::optional<Error> lastError() const;
     void clearError();
 

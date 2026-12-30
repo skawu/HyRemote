@@ -587,6 +587,12 @@ bool QmlRemoteAccess::recoverableError() const noexcept
     return m_recoverableError;
 }
 
+bool QmlRemoteAccess::requestDisconnectClient(const QString &anonymousSessionId)
+{
+    return m_access && QThread::currentThread() == thread()
+        && m_access->requestDisconnectClient(anonymousSessionId);
+}
+
 void QmlRemoteAccess::clearError()
 {
     if (m_access)

@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <map>
+#include <mutex>
 
 #include <HyRemote/RemoteAccessExport.h>
 
@@ -66,6 +68,47 @@ using RfbUpdateWrittenObserver = std::function<void(
     std::uint64_t viewerId, std::uint64_t frameId, std::uint64_t seq,
     std::chrono::steady_clock::time_point)>;
 
+// One mailbox per Runtime run, fed exclusively by actual worker admissions.
+// At most one pending request per live client; no unbounded command queue. The
+// RFB worker's existing client occupancy limit bounds entries.
+class RfbClientDisconnectRequests
+{
+public:
+    bool admit(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_clients.emplace(id, false).second;
+    }
+    bool request(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        if (it == m_clients.end() || it->second)
+            return false;
+        it->second = true;
+        return true;
+    }
+    bool requested(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        return it != m_clients.end() && it->second;
+    }
+    void retire(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_clients.erase(id);
+    }
+    void clear()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_clients.clear();
+    }
+private:
+    std::mutex m_mutex;
+    std::map<QString, bool> m_clients;
+};
+
 struct RfbSecurityConfig
 {
     bool vncAuthenticationRequired = false;
@@ -114,6 +157,7 @@ struct RfbSecurityConfig
     // Worker-only observation, immediately before the matching Core lifecycle event.
     // No user code or transport re-entry may run here.
     std::function<void(const QString &sessionId, bool connected)> clientSessionObserver;
+    std::shared_ptr<RfbClientDisconnectRequests> clientDisconnectRequests;
 };
 
 // Creates the product's bounded, dependency-light RFB correctness transport. The concrete type is

@@ -490,6 +490,7 @@ enum class ClientPhase {
     AwaitClientInit,
     AwaitInitialFrame,
     Normal,
+    Retiring,
 };
 
 enum class ClientEncoding {
@@ -664,6 +665,19 @@ public:
 #if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
     // Seed deterministic membership to isolate actual Qt retirement from the
     // separate real authenticated wire test. No production caller/export.
+    bool serverInitWriteFailureFixture()
+    {
+        auto *socket = new QTcpSocket(this);
+        auto client = std::make_unique<ClientState>();
+        client->socket = socket;
+        client->phase = ClientPhase::AwaitClientInit;
+        auto *state = client.get();
+        m_clients.emplace(socket, std::move(client));
+        sendServerInit(*state); // real unconnected QTcpSocket::write fails.
+        return state->phase == ClientPhase::Retiring && !state->connectedEventSent
+            && state->anonymousSessionId.isEmpty();
+    }
+
     void seedRetirementFixture()
     {
         for (int i = 0; i < 4; ++i) {
@@ -704,11 +718,13 @@ public:
         // Suppress further callbacks during a worker-side stop without clearing
         // the installed handlers from inside one of those handlers.
         m_stopping = true;
+        if (m_security.clientDisconnectRequests)
+            m_security.clientDisconnectRequests->clear();
     }
 
     void shutdown()
     {
-        m_stopping = true;
+        beginStopping();
         if (m_settleTimer)
             m_settleTimer->stop();
         if (m_occupancySweep)
@@ -961,6 +977,8 @@ public:
             QTcpSocket *socket = entry.first;
             ClientState &client = *entry.second;
             const bool announced = client.connectedEventSent;
+            if (m_security.clientDisconnectRequests)
+                m_security.clientDisconnectRequests->retire(client.anonymousSessionId);
             if (announced)
                 releaseHeldInput(client);
             QObject::disconnect(socket, nullptr, this, nullptr);
@@ -984,9 +1002,14 @@ public:
 private:
     void publishClientSession(const QString &id, bool connected) noexcept
     {
-        if (id.isEmpty() || !m_security.clientSessionObserver)
+        if (id.isEmpty())
             return;
-        try { m_security.clientSessionObserver(id, connected); }
+        try {
+            if (!connected && m_security.clientDisconnectRequests)
+                m_security.clientDisconnectRequests->retire(id);
+            if (m_security.clientSessionObserver)
+                m_security.clientSessionObserver(id, connected);
+        }
         catch (...) { /* Diagnostics must not change transport admission. */ }
     }
 
@@ -1121,6 +1144,8 @@ private:
                 }
                 const bool announced = client.connectedEventSent;
                 const QString sessionId = client.anonymousSessionId;
+                if (m_security.clientDisconnectRequests)
+                    m_security.clientDisconnectRequests->retire(sessionId);
                 if (announced)
                     releaseHeldInput(*it->second);
                 m_clients.erase(it);
@@ -1157,11 +1182,10 @@ private:
                 const auto it = m_clients.find(socket);
                 if (it == m_clients.end() || it->second->phase == ClientPhase::Normal
                     || it->second->phase == ClientPhase::AwaitClientInit
-                    || it->second->phase == ClientPhase::AwaitInitialFrame)
+                    || it->second->phase == ClientPhase::AwaitInitialFrame
+                    || it->second->phase == ClientPhase::Retiring)
                     return;
-                publishEvent(hyremote::TransportEventCode::RecoverableFailure,
-                             "RFB client handshake timed out");
-                socket->abort();
+                protocolFailure(*it->second, "RFB client handshake timed out");
             });
 
             static constexpr char kVersion[] = "RFB 003.008\n";
@@ -1170,41 +1194,56 @@ private:
         }
     }
 
-    void deferClientAbort(ClientState &client)
+    // The worker is the authority for the retirement boundary. Fence
+    // before any observer can enqueue more work, but defer socket abort:
+    // disconnected() synchronously erases ClientState. Keep held state
+    // until that actual disconnect balances input and membership once.
+    void retireClient(ClientState &client,
+                      std::optional<hyremote::TransportEventCode> error = {},
+                      const char *message = "")
     {
-        if (!client.socket)
+        if (!client.socket || client.phase == ClientPhase::Retiring)
             return;
-
-        // A socket abort dispatches disconnected() synchronously, and that handler erases the ClientState
-        // from m_clients. Aborting from processClient() would therefore destroy the state while its caller still
-        // holds a reference. Every handshake/protocol rejection uses the same deferred disconnect primitive so
-        // the event classification is independent from the lifetime/UAF protection.
+        client.phase = ClientPhase::Retiring;
+        client.delivery.cancelRequest();
+        client.continuousEnabled = false;
+        client.continuousRequestArmed = false;
+        client.settleDeferred = false;
+        client.input.clear();
+        client.authChallenge.clear();
+        if (m_security.clientDisconnectRequests)
+            m_security.clientDisconnectRequests->retire(client.anonymousSessionId);
         QPointer<QTcpSocket> guardedSocket(client.socket);
+        if (error)
+            publishEvent(*error, message);
+        // Do not dereference client after publishing a possibly reentrant
+        // event. Only the worker's guarded socket may be acted on later.
         QMetaObject::invokeMethod(
             this,
             [this, guardedSocket] {
                 QTcpSocket *socket = guardedSocket.data();
-                if (!socket)
-                    return;
-                if (m_clients.find(socket) == m_clients.end())
+                if (!socket || m_clients.find(socket) == m_clients.end())
                     return;
                 socket->abort();
-            },
-            Qt::QueuedConnection);
+            }, Qt::QueuedConnection);
+    }
+
+    bool retirementPending(ClientState &client)
+    {
+        if (client.phase == ClientPhase::Normal && m_security.clientDisconnectRequests
+            && m_security.clientDisconnectRequests->requested(client.anonymousSessionId))
+            retireClient(client);
+        return client.phase == ClientPhase::Retiring;
     }
 
     void protocolFailure(ClientState &client, const char *message)
     {
-        publishEvent(hyremote::TransportEventCode::RecoverableFailure, message);
-        deferClientAbort(client);
+        retireClient(client, hyremote::TransportEventCode::RecoverableFailure, message);
     }
 
     void authenticationRejected(ClientState &client, const char *message)
     {
-        // Authentication policy/credential refusal is one transport event, not a generic protocol failure plus a
-        // second rejection. #170 consumes this exact event class for session/operator observability later.
-        publishEvent(hyremote::TransportEventCode::AuthenticationRejected, message);
-        deferClientAbort(client);
+        retireClient(client, hyremote::TransportEventCode::AuthenticationRejected, message);
     }
 
     void startOccupancySweep()
@@ -1233,7 +1272,7 @@ private:
         std::vector<std::pair<ClientState *, bool>> expired;
         for (auto &entry : m_clients) {
             ClientState &client = *entry.second;
-            if (client.phase != ClientPhase::Normal || client.expiryScheduled)
+            if (retirementPending(client) || client.phase != ClientPhase::Normal || client.expiryScheduled)
                 continue;
             if (client.partialMessagePending
                 && elapsedMs(client.partialMessageSince) >= kPartialMessageDeadlineMs) {
@@ -1268,8 +1307,7 @@ private:
             const auto it = m_clients.find(socket);
             if (it == m_clients.end() || it->second->phase != stage)
                 return;
-            publishEvent(hyremote::TransportEventCode::RecoverableFailure, message);
-            socket->abort();
+            protocolFailure(*it->second, message);
         });
     }
 
@@ -1279,6 +1317,8 @@ private:
         if (it == m_clients.end())
             return;
         ClientState &client = *it->second;
+        if (m_stopping || retirementPending(client))
+            return;
         // #158: decide from the pending byte count before reading. Appending everything the socket holds and
         // checking the cap afterwards let a single burst be materialized above the documented allowance
         // first; the reject path must never be larger than the buffer it is protecting.
@@ -1350,7 +1390,7 @@ private:
     void processClient(ClientState &client)
     {
         for (;;) {
-            if (!client.socket)
+            if (m_stopping || !client.socket || retirementPending(client))
                 return;
 
             if (client.phase == ClientPhase::AwaitVersion) {
@@ -1707,7 +1747,7 @@ private:
 
     void sendServerInit(ClientState &client)
     {
-        if (!client.socket)
+        if (m_stopping || !client.socket)
             return;
         // Align ServerInit dimensions with the processed framebuffer whenever
         // one exists. The producer's newer queued resize is not yet a
@@ -1731,7 +1771,21 @@ private:
                                     : QByteArray("HyRemote (view-only)");
         appendU32(init, static_cast<std::uint32_t>(name.size()));
         init += name;
-        client.socket->write(init);
+        if (client.socket->write(init) != init.size()) {
+            protocolFailure(client, "RFB ServerInit socket write failed");
+            return;
+        }
+        const auto anonymousSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (m_security.clientDisconnectRequests) {
+            bool registered = false;
+            try { registered = m_security.clientDisconnectRequests->admit(anonymousSessionId); }
+            catch (...) { /* Admission without a controllable ID is not allowed. */ }
+            if (!registered) {
+                protocolFailure(client, "RFB client admission registry unavailable");
+                return;
+            }
+        }
+        client.anonymousSessionId = anonymousSessionId;
         client.framebufferWidth = static_cast<std::uint16_t>(width);
         client.framebufferHeight = static_cast<std::uint16_t>(height);
         client.delivery.invalidateFull(width, height);
@@ -1739,7 +1793,6 @@ private:
         client.normalEnteredAt = OccupancyClock::now();
         client.producedUsefulMessage = false;
         client.connectedEventSent = true;
-        client.anonymousSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
         publishClientSession(client.anonymousSessionId, true);
         publishEvent(hyremote::TransportEventCode::ClientConnected, "RFB client connected");
         publishCaptureBackpressure();
@@ -1791,7 +1844,7 @@ private:
 
     void sendCursor(ClientState &client)
     {
-        if (!client.socket || !client.supportsCursor)
+        if (!client.socket || client.phase != ClientPhase::Normal || !client.supportsCursor)
             return;
         // RealVNC promotes its initial 8/16-bpp framebuffer to 32 bpp but
         // cannot parse the reduced CPIXEL cursor payload in between. Keep the
@@ -1859,6 +1912,8 @@ private:
             update += rowMask;
         }
 
+        if (m_stopping || retirementPending(client))
+            return;
         if (client.socket->write(update) != update.size()) {
             protocolFailure(client, "RFB cursor update write failed");
             return;
@@ -1882,7 +1937,7 @@ private:
 
     void refreshCursor(ClientState &client)
     {
-        if (!client.supportsCursor)
+        if (m_stopping || retirementPending(client) || client.phase != ClientPhase::Normal || !client.supportsCursor)
             return;
         // Do not consume the polling interval while the viewer is still on a
         // reduced-bpp format; a later 32-bpp format change must send promptly.
@@ -2329,10 +2384,10 @@ private:
     void trySendUpdate(ClientState &client,
                        const hyremote::RemoteFrame *frameSnapshot = nullptr)
     {
-        if (!client.socket || client.phase != ClientPhase::Normal)
+        if (m_stopping || !client.socket || retirementPending(client) || client.phase != ClientPhase::Normal)
             return;
         refreshCursor(client);
-        if (client.awaitingResizeRefresh)
+        if (m_stopping || retirementPending(client) || client.awaitingResizeRefresh)
             return;
         armContinuousRequest(client);
         if (!client.delivery.hasOutstandingRequest())
@@ -2472,6 +2527,12 @@ private:
             client.tracePendingSeq = traceUpdateId;
             client.tracePendingBytes = update.size();
             client.traceBytesWritten = 0;
+        }
+        if (m_stopping || retirementPending(client)) {
+            m_encodingSocket = nullptr;
+            client.tracePendingDrain = false;
+            publishCaptureBackpressure();
+            return;
         }
         qint64 writeAccepted = 0;
         qint64 pendingAfterWrite = -1;
@@ -2919,7 +2980,25 @@ bool runRfbWorkerRetirementRegression()
         return seeded && lifetime.isNull() && onlyRetireOnWorker
             && retired == std::vector<QString>{QStringLiteral("retirement-0"), QStringLiteral("retirement-1")};
     };
-    return run(false) && run(true);
+    int failures = 0;
+    int admissions = 0;
+    RfbSecurityConfig security;
+    security.initialFramebufferWidth = 16;
+    security.initialFramebufferHeight = 16;
+    security.clientSessionObserver = [&](const QString &, bool connected) {
+        if (connected)
+            ++admissions;
+    };
+    RfbWorker worker(QHostAddress::LocalHost, 0, std::move(security),
+                     std::make_shared<SharedFrameState>(), {},
+                     [&](const hyremote::TransportEvent &event) {
+        if (event.code == hyremote::TransportEventCode::RecoverableFailure)
+            ++failures;
+        if (event.code == hyremote::TransportEventCode::ClientConnected)
+            ++admissions;
+    });
+    const bool refused = worker.serverInitWriteFailureFixture();
+    return run(false) && run(true) && refused && failures == 1 && admissions == 0;
 }
 #endif
 

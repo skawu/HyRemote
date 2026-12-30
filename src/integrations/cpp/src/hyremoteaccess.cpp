@@ -603,6 +603,12 @@ RemoteAccess::ClientSessions RemoteAccess::clientSessions() const
     return {snapshot.anonymousSessionIds, snapshot.sessionRevision, true};
 }
 
+bool RemoteAccess::requestDisconnectClient(const QString &anonymousSessionId)
+{
+    return m_impl && QThread::currentThread() == m_impl->ownerThread
+        && m_impl->access.requestDisconnectClient(anonymousSessionId);
+}
+
 RemoteAccessStatusSubscription RemoteAccess::subscribeClientSessionsChanged(
     std::function<void(const ClientSessions &)> callback)
 {
