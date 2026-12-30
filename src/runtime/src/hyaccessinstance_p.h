@@ -4,6 +4,7 @@
 #include "hyaccesstypes_p.h"
 #include "detail/hyruntimediagnostics_p.h"
 #include "detail/hyruntimenotifications_p.h"
+#include "detail/hycontrolassembly_p.h"
 
 #include <HyRemote/RemoteAccessExport.h>
 
@@ -75,6 +76,27 @@ public:
     // #589: whether this build actually contains the server-side compositor. Routes pre-check this instead of each
     // discovering the same missing capability through a failed start().
     static bool watermarkRenderingAvailable() noexcept;
+
+    // Internal trusted static CONTROL-only candidate, never an installed SDK
+    // selection API. The only selectable provider is compiled into Runtime.
+    // Same owning Runtime thread as ordinary instance configuration/lifecycle;
+    // no concurrent calls to this private composition API are authorized.
+    // Ordinary start() rejects this selection before touching product state.
+    // An unsupported explicit selection is retained (false return) so a
+    // subsequent ordinary start cannot silently fall back; explicit clear
+    // while settled is the only route back to the default.
+    bool selectStaticControlCandidate(bool enabled);
+    int startStaticControl();
+    int stopStaticControl() noexcept;
+    static void collectRetiredStaticControls() noexcept;
+    detail::HyControlAssemblySnapshot staticControlSnapshot() const noexcept;
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+    static bool staticControlRetainedForTest(std::uint64_t instance) noexcept;
+    void holdStaticStopCallbackForTest() noexcept;
+    void releaseStaticStopCallbackForTest() noexcept;
+    int staticPressureForTest() noexcept;
+    int staticLateEventForTest(std::uint64_t instance, std::uint64_t epoch) const noexcept;
+#endif
 
     bool start();
     void stop() noexcept;

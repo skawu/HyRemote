@@ -11,6 +11,7 @@ HYREMOTE_CORE_SOURCES += src/core/src/hystorage.cpp
 HYREMOTE_CORE_SOURCES += src/core/src/hytypes.cpp
 
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/hyaccessinstance.cpp
+HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hycontrolassembly.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hycomponentfactories.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hyruntimenotifications.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hyruntimediagnostics.cpp
