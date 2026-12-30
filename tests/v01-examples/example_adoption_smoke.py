@@ -155,6 +155,12 @@ def case_remoteaccess(name, executable):
     require("APP_READY" in output, name + ": the example never became ready", output)
     require("HYREMOTE_START=Running" in output, name + ": start() did not reach Running", output)
     require("HYREMOTE_STOP=Stopped" in output, name + ": stop() did not reach Stopped", output)
+    if name == "01-widgets-cpp":
+        require(f"HOST_STATUS Service state: Running | Actual listener: 0.0.0.0:{port} (bind only;" in output,
+                name + ": the actual status label did not distinguish a wildcard bind", output)
+        require("HOST_STATUS Service state: Stopped | Actual listener: Not listening | Connected viewers: 0" in output,
+                name + ": the actual label retained an endpoint after stop", output)
+
     platform_name = platform_of(output)
     check_native(name, platform_name, output)
     log("V01_EXAMPLE_CASE=" + name + " PLATFORM=" + platform_name + " PORT=" + str(port) +

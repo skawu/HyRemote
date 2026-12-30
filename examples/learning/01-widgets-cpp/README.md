@@ -71,6 +71,18 @@ view-only, which is the default.
 
 本机输入验证请使用 `--loopback`，仅在已授权的测试会话中启用远程输入。示例文本框记录键盘和鼠标的按下及释放事件，请使用非敏感测试内容。日志仅反映本示例实际收到的 Qt 事件，不能作为传输层交付或完整产品验收的证明。
 
+## Actual host status / 实际宿主状态
+
+The visible panel reads the public `status()` snapshot and keeps a revocable, owner-thread
+`subscribeStatusChanged()` handle until shutdown. It distinguishes actual listener, service state,
+viewer count (not identity or authorization) and safe error category. Use `--loopback --port 5921 --language zh-CN`
+for a Chinese local-only session, or `--language en` (default). If a port is occupied the window remains
+locally visible with Not listening and a redacted error, without announcing readiness.
+
+界面不显示请求地址冒充实际端点，绑定通配符也不是客户端连接地址。连接前/连接后/断开后查看器数量应为 0/1/0。
+可复制安装与运行命令见[中文指南](../../../docs/guide/hyhost-service-usage.md)
+及 [English guide](../../../docs/en/guide/hyhost-service-usage.md)。
+
 ## Expected result
 
 ```text
