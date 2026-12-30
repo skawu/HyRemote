@@ -1,8 +1,10 @@
 // #99: actual QML frontend, Qt Widgets capture, Runtime watermark and standard RFB over LocalHost.
 // Offscreen Qt is a protocol/pixel qualification, not a Windows interactive desktop test.
 #include <QApplication>
+#include <QBitArray>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -16,6 +18,7 @@
 #include <QVariantMap>
 #include <QWidget>
 
+#include <algorithm>
 #include <iostream>
 #include <memory>
 
@@ -86,21 +89,32 @@ quint16 reservePort() {
         return 0;
     return server.serverPort();
 }
+// A real Qt socket and the QWidget capture are both event-driven. Do not use
+// waitForReadyRead/waitForBytesWritten on this GUI thread (especially on Windows),
+// and do not mistake one TCP segment for a complete RFB message.
 QByteArray readExact(QTcpSocket &s, qsizetype n) {
     QByteArray a;
     QElapsedTimer t; t.start();
     while (a.size() < n && t.elapsed() < 4000) {
-        QCoreApplication::processEvents();
-        if (!s.bytesAvailable())
-            s.waitForReadyRead(10);
-        a += s.read(n - a.size());
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        if (s.bytesAvailable())
+            a += s.read(n - a.size());
+        else if (s.state() == QAbstractSocket::UnconnectedState)
+            break;
+        else
+            QThread::msleep(1);
     }
     return a;
 }
 bool send(QTcpSocket &s, const QByteArray &data) {
     if (s.write(data) != data.size()) return false;
     s.flush();
-    return s.bytesToWrite() == 0 || s.waitForBytesWritten(500);
+    QElapsedTimer t; t.start();
+    while (s.bytesToWrite() && s.state() == QAbstractSocket::ConnectedState && t.elapsed() < 500) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        QThread::msleep(1);
+    }
+    return s.state() == QAbstractSocket::ConnectedState && s.bytesToWrite() == 0;
 }
 quint16 u16(const QByteArray &v, int p) {
     return (quint16(quint8(v[p])) << 8) | quint8(v[p + 1]);
@@ -111,33 +125,77 @@ quint32 u32(const QByteArray &v, int p) {
 void append16(QByteArray &a, quint16 v) { a.append(char(v >> 8)); a.append(char(v)); }
 QByteArray rawFrame(quint16 port) {
     QTcpSocket s;
+    const auto fail=[&](const char *stage, qsizetype received=0, qsizetype expected=0) {
+        std::cerr << "RFB Raw stage=" << stage << " bytes=" << received << "/" << expected
+                  << " socketState=" << int(s.state()) << " socketError=" << int(s.error()) << "\n";
+        return QByteArray{};
+    };
     s.connectToHost(QHostAddress::LocalHost, port);
-    if (!s.waitForConnected(1500)) return {};
+    QElapsedTimer connectTimer; connectTimer.start();
+    while (s.state()!=QAbstractSocket::ConnectedState
+           && s.state()!=QAbstractSocket::UnconnectedState && connectTimer.elapsed()<1500) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents,5);
+        QThread::msleep(1);
+    }
+    if (s.state()!=QAbstractSocket::ConnectedState) return fail("connect");
     const QByteArray v("RFB 003.008\n");
-    if (readExact(s, 12) != v || !send(s,v)) return {};
-    const auto count = readExact(s,1);
-    if (count.size() != 1 || quint8(count[0]) < 1 || quint8(count[0]) > 16) return {};
-    const auto types = readExact(s,quint8(count[0]));
-    if (!types.contains(char(1)) || !send(s,QByteArray(1,char(1)))
-        || readExact(s,4)!=QByteArray(4,char(0)) || !send(s,QByteArray(1,char(1)))) return {};
+    const auto protocol=readExact(s,12);
+    if (protocol!=v || !send(s,v)) return fail("protocol",protocol.size(),12);
+    const auto count=readExact(s,1);
+    if (count.size()!=1 || quint8(count[0])<1 || quint8(count[0])>16)
+        return fail("security-count",count.size(),1);
+    const auto types=readExact(s,quint8(count[0]));
+    if (types.size()!=quint8(count[0]) || !types.contains(char(1)) || !send(s,QByteArray(1,char(1))))
+        return fail("security-type",types.size(),quint8(count[0]));
+    const auto auth=readExact(s,4);
+    if (auth!=QByteArray(4,char(0)) || !send(s,QByteArray(1,char(1))))
+        return fail("security-result/client-init",auth.size(),4);
     const auto init=readExact(s,24);
-    if (init.size()!=24 || quint8(init[4])!=32 || u32(init,20)>1024) return {};
+    if (init.size()!=24 || quint8(init[4])!=32 || u32(init,20)>1024)
+        return fail("server-init",init.size(),24);
     const quint16 width=u16(init,0), height=u16(init,2);
-    if (width==0 || height==0 || width>1024 || height>1024
-        || readExact(s,u32(init,20)).size()!=qsizetype(u32(init,20))) return {};
+    if (!width || !height || width>1024 || height>1024) return fail("geometry");
+    const auto name=readExact(s,u32(init,20));
+    if (name.size()!=qsizetype(u32(init,20))) return fail("server-name",name.size(),u32(init,20));
     // Only Raw, and the advertised server pixel format. Nonincremental full frame.
-    if (!send(s,QByteArray("\x02\x00\x00\x01\x00\x00\x00\x00",8))) return {};
+    if (!send(s,QByteArray("\x02\x00\x00\x01\x00\x00\x00\x00",8))) return fail("encodings");
     QByteArray request("\x03\x00\x00\x00\x00\x00",6);
     append16(request,width); append16(request,height);
-    if (!send(s,request)) return {};
+    if (!send(s,request)) return fail("full-request");
     const auto hdr=readExact(s,4);
-    if (hdr.size()!=4 || hdr[0]!=0 || u16(hdr,2)!=1) return {};
-    const auto rect=readExact(s,12);
-    if (rect.size()!=12 || u16(rect,0)!=0 || u16(rect,2)!=0
-        || u16(rect,4)!=width || u16(rect,6)!=height || u32(rect,8)!=0) return {};
-    const auto bytes=readExact(s,qsizetype(width)*height*4);
-    if (bytes.size()!=qsizetype(width)*height*4) return {};
-    return init.left(20)+bytes;
+    if (hdr.size()!=4 || hdr[0]!=0) return fail("frame-header",hdr.size(),4);
+    const quint16 rectCount=u16(hdr,2);
+    if (!rectCount || rectCount>4096) return fail("rectangle-count");
+    // RFB allows one update to comprise multiple Raw rectangles. Reassemble
+    // every pixel and insist on complete coverage; reject bad bounds/encoding
+    // or truncated input, not just a different transport packetisation.
+    const qsizetype pixelCount=qsizetype(width)*height;
+    QByteArray pixels(pixelCount*4,char(0));
+    QBitArray covered(pixelCount,false);
+    qsizetype missing=pixelCount;
+    for (quint16 index=0; index<rectCount; ++index) {
+        const auto rect=readExact(s,12);
+        if (rect.size()!=12) return fail("rectangle-header",rect.size(),12);
+        const quint16 x=u16(rect,0), y=u16(rect,2), w=u16(rect,4), h=u16(rect,6);
+        if (!w || !h || quint32(x)+w>width || quint32(y)+h>height || u32(rect,8)!=0)
+            return fail("rectangle-geometry-or-encoding");
+        const qsizetype expected=qsizetype(w)*h*4;
+        const auto bytes=readExact(s,expected);
+        if (bytes.size()!=expected) return fail("rectangle-pixels",bytes.size(),expected);
+        for (quint16 row=0;row<h;++row) {
+            const qsizetype at=qsizetype(y+row)*width+x;
+            const auto *incoming=bytes.constData()+qsizetype(row)*w*4;
+            std::copy_n(incoming,qsizetype(w)*4,pixels.data()+at*4);
+            for (quint16 column=0;column<w;++column) {
+                if (covered.testBit(at+column))
+                    return fail("overlapping-full-rectangle");
+                covered.setBit(at+column);
+                --missing;
+            }
+        }
+    }
+    if (missing) return fail("incomplete-full-coverage",pixelCount-missing,pixelCount);
+    return init.left(20)+pixels;
 }
 bool start(QObject *o, quint16 port) {
     if (!port || !o->setProperty("port",port) || !o->setProperty("enabled",true)) return false;
@@ -222,6 +280,7 @@ int main(int argc,char **argv) {
     const auto frameA=rawFrame(p1), frameB=rawFrame(p2);
     CHECK(!frameA.isEmpty() && !frameB.isEmpty() && frameA.left(20)==frameB.left(20)
           && frameA.mid(20)!=frameB.mid(20));
+    if (frameA.isEmpty() || frameB.isEmpty()) return 1;
     CHECK(w1.grab().toImage()==localA && w2.grab().toImage()==localB);
     CHECK(a1->setProperty("watermarkText",QStringLiteral("REJECTED")));
     CHECK(a1->property("watermarkText").toString()=="ALPHA");
