@@ -8,6 +8,7 @@ include(HyRemoteReleaseProfile)
 include(HyRemoteDeploy)
 include(HyRemoteQpaA0)
 include(HyRemoteQpaA1)
+include(HyRemoteQuickGlA2)
 
 # Source/add_subdirectory QML deployment metadata is configure-local truth even though the import
 # root is carried through CMake's internal cache so a child module can publish it back to the
@@ -161,6 +162,10 @@ if(HYREMOTE_QPA_QUALIFY_6121 OR HYREMOTE_QPA_QUALIFY_6121_WINDOWS)
     else()
         _hyremote_qpa_a0_verify(HYREMOTE_QPA_A0_FINGERPRINT)
     endif()
+endif()
+
+if(HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX)
+    _hyremote_a2_verify_source(HYREMOTE_A2_PUBLIC_FINGERPRINT)
 endif()
 
 if(HYREMOTE_BUILD_REMOTE_ACCESS)

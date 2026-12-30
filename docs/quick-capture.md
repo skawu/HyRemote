@@ -112,3 +112,20 @@ Runtime 保持采集工作有界，目标不再有效后不发布帧。正常 vi
 QML API 和 QPA 也是并列路线；QPA 还需要精确 Qt private-ABI 资格。
 
 精确产品状态见 [`compatibility.md`](compatibility.md) 和 [`known-limitations.md`](known-limitations.md)。
+
+
+## Qt 6.12.1 Linux 开发资格包（A2a，非正式支持）
+
+A2a 只提供精确官方 Qt 6.12.1 Linux x86_64 GCC 单配置 Release 的私有 ABI 编译、安装与独立 SDK 消费资格。它不是发行制品，也未证明 xcb 普通窗口实际 OpenGL PBO 捕获、硬件或性能。普通 Qt 6.12.x 保持公共 Qt 回退，既有 Qt 6.8.3/Qt5 路径不变。
+
+维护者在独立自有构建目录、安装官方同源 Qt Kit 后执行（请替换示例路径）：
+
+```sh
+qtPrefix="$HOME/Qt/6.12.1/gcc_64"
+sh ./build.cmd install --integrations=cpp --no-examples --no-tests --build-type=Release \
+  --qt-prefix="$qtPrefix" --build-dir=build/a2a-linux --no-prompt \
+  --cmake=HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX:BOOL=ON \
+  --cmake=HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO:BOOL=ON
+```
+
+此资格包只使用 CMake `find_package(HyRemote CONFIG REQUIRED)` 和公开头，消费者须显式选择同一精确官方 Kit 和 Release；配置时校验实际 Qt 运行库、SONAME、依赖和资格指纹，源码编译另核私有头与目标。不得混入 QPA 资格包、D3D11、activity 或 compact 读回，不可用 qmake 直接绕过校验。安装清单包含 `QUICK_GL_A2_QUALIFICATION_ONLY=ON` 与 `QUICK_GL_A2_PUBLIC_FINGERPRINT`。它不是运行时防篡改沙箱，运行时仍必须保证实际加载同一 Kit；不能以环境替换 Qt 库。真实 xcb/普通 basic/threaded OpenGL RHI、desktop GL 3.2+、默认非 MSAA FBO 的生命周期及真实像素/RFB 资格另行验证（A2b）；未知资源保持未验证。

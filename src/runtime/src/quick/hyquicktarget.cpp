@@ -3,6 +3,9 @@
 
 #include <QByteArray>
 #include <QCoreApplication>
+#if defined(HYREMOTE_A2_GL_PBO_LINUX)
+#  include <QGuiApplication>
+#endif
 #include <QImage>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
@@ -1010,6 +1013,10 @@ bool quickNativeWindowEligible(QQuickWindow *window)
 #if defined(HYREMOTE_HAS_QUICK_PRIVATE)
     if (!window || window->thread() != QThread::currentThread())
         return false;
+#if defined(HYREMOTE_A2_GL_PBO_LINUX)
+    if (QGuiApplication::platformName() != QStringLiteral("xcb"))
+        return false;
+#endif
     const QQuickWindowPrivate *priv = QQuickWindowPrivate::get(window);
     if (!priv || priv->renderControl || !priv->windowManager)
         return false;

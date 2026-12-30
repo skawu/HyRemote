@@ -58,6 +58,17 @@ if(@HYREMOTE_PACKAGE_WITH_REMOTE_ACCESS@)
     endif()
 endif()
 
+# A2a SDK is a qualification-only package, not a supported native route.
+set(HyRemote_QUICK_GL_A2_QUALIFICATION_ONLY "@HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX@")
+set(HyRemote_QUICK_GL_A2_PUBLIC_FINGERPRINT "@HYREMOTE_A2_PUBLIC_FINGERPRINT@")
+if(HyRemote_QUICK_GL_A2_QUALIFICATION_ONLY)
+    include("${CMAKE_CURRENT_LIST_DIR}/HyRemoteQuickGlA2.cmake")
+    _hyremote_a2_verify_public(_hyremote_a2_actual)
+    if(NOT _hyremote_a2_actual STREQUAL HyRemote_QUICK_GL_A2_PUBLIC_FINGERPRINT)
+        message(FATAL_ERROR "A2a installed SDK and actual Qt Kit identity differ")
+    endif()
+endif()
+
 # QML is optional package payload, not a second C++ target. Publish the import root plus the absolute
 # backing-library payload location consumed internally by hyremote_deploy(... QML). The backing file
 # metadata does not create a link target or another runtime personality; applications still consume

@@ -112,3 +112,20 @@ In the current reference environment, Qt Quick through the C++ API and Generic P
 The QML API and QPA are also peer routes. QPA additionally requires exact Qt private-ABI qualification.
 
 See [`../compatibility.md`](../compatibility.md) and [`../known-limitations.md`](../known-limitations.md) for exact product status.
+
+
+## Qt 6.12.1 Linux development qualification package (A2a, not support)
+
+A2a covers private-ABI build, install and independent SDK consumption only for the exact official Qt 6.12.1 Linux x86_64 GCC single-config Release Kit. It is not a release and does not prove actual xcb ordinary-window GL PBO capture, hardware or performance. Ordinary Qt 6.12.x retains the public Qt fallback; existing Qt 6.8.3 and Qt5 routes remain unchanged.
+
+Maintainers use an independent owned build directory and the matching official Qt Kit (replace the sample path):
+
+```sh
+qtPrefix="$HOME/Qt/6.12.1/gcc_64"
+sh ./build.cmd install --integrations=cpp --no-examples --no-tests --build-type=Release \
+  --qt-prefix="$qtPrefix" --build-dir=build/a2a-linux --no-prompt \
+  --cmake=HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX:BOOL=ON \
+  --cmake=HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO:BOOL=ON
+```
+
+Acquire this package with CMake `find_package(HyRemote CONFIG REQUIRED)` and public headers only. Explicitly select the same exact official Kit and Release; configure checks the actual Qt libraries, SONAMEs, dependencies and qualification fingerprint, while source acquisition also checks private headers and targets. No QPA qualification, D3D11, activity capture, compact readback or qmake bypass. The manifest contains `QUICK_GL_A2_QUALIFICATION_ONLY=ON` and `QUICK_GL_A2_PUBLIC_FINGERPRINT`. This is not a runtime anti-tamper sandbox: run against the actual matching Kit, never replace Qt libraries through the environment. Actual xcb ordinary basic/threaded GL RHI, desktop GL 3.2+, default non-MSAA framebuffer lifecycle, pixels and RFB need separate A2b evidence; unavailable resources remain unverified.

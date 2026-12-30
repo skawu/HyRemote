@@ -149,9 +149,16 @@ set(_hyremote_a0_manifest_line "")
 if(HYREMOTE_PACKAGE_QPA_QUALIFICATION_ONLY)
     set(_hyremote_a0_manifest_line "QPA_QUALIFICATION_ONLY=ON\n")
 endif()
+set(_hyremote_a2_manifest_line "")
+if(HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX)
+    if(NOT HYREMOTE_A2_PUBLIC_FINGERPRINT)
+        message(FATAL_ERROR "A2a install missing exact public Kit identity")
+    endif()
+    set(_hyremote_a2_manifest_line "QUICK_GL_A2_QUALIFICATION_ONLY=ON\nQUICK_GL_A2_PUBLIC_FINGERPRINT=${HYREMOTE_A2_PUBLIC_FINGERPRINT}\n")
+endif()
 set(_hyremote_manifest_file "${CMAKE_CURRENT_BINARY_DIR}/HYREMOTE-MANIFEST-$<CONFIG>.txt")
 file(GENERATE OUTPUT "${_hyremote_manifest_file}" CONTENT
-"SOURCE_SHA=${_hyremote_manifest_source_sha}\nOS=${_hyremote_manifest_os}\nARCH=${_hyremote_manifest_arch}\nQT_VERSION=${_hyremote_manifest_qt_version}\nBUILD_TYPE=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unknown>\nCPP=${_hyremote_manifest_cpp}\nQML=${HYREMOTE_PACKAGE_WITH_QML}\nGENERIC=${HYREMOTE_PACKAGE_WITH_GENERIC}\nQPA=${HYREMOTE_PACKAGE_WITH_QPA}\n${_hyremote_a0_manifest_line}LISTENER_DEFAULT=0.0.0.0:${HYREMOTE_DEFAULT_PORT}\nAUTHENTICATION_ENABLED=OFF\nAUTHENTICATION_PROFILE=none\nTRANSPORT_ENCRYPTION_ENABLED=OFF\nTRANSPORT_ENCRYPTION_PROFILE=none\nREMOTE_INPUT_DEFAULT=OFF\nTRANSPORT_SECURITY_CAPABILITY=${HYREMOTE_TRANSPORT_SECURITY_AVAILABLE}\n")
+"SOURCE_SHA=${_hyremote_manifest_source_sha}\nOS=${_hyremote_manifest_os}\nARCH=${_hyremote_manifest_arch}\nQT_VERSION=${_hyremote_manifest_qt_version}\nBUILD_TYPE=$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,unknown>\nCPP=${_hyremote_manifest_cpp}\nQML=${HYREMOTE_PACKAGE_WITH_QML}\nGENERIC=${HYREMOTE_PACKAGE_WITH_GENERIC}\nQPA=${HYREMOTE_PACKAGE_WITH_QPA}\n${_hyremote_a0_manifest_line}${_hyremote_a2_manifest_line}LISTENER_DEFAULT=0.0.0.0:${HYREMOTE_DEFAULT_PORT}\nAUTHENTICATION_ENABLED=OFF\nAUTHENTICATION_PROFILE=none\nTRANSPORT_ENCRYPTION_ENABLED=OFF\nTRANSPORT_ENCRYPTION_PROFILE=none\nREMOTE_INPUT_DEFAULT=OFF\nTRANSPORT_SECURITY_CAPABILITY=${HYREMOTE_TRANSPORT_SECURITY_AVAILABLE}\n")
 install(FILES "${_hyremote_manifest_file}" DESTINATION "." RENAME "HYREMOTE-MANIFEST.txt")
 
 # HyRemoteTool is a product executable installed by this source build, not an external source consumer.
@@ -213,6 +220,7 @@ install(
         "${CMAKE_CURRENT_LIST_DIR}/HyRemoteDeploy.cmake"
         "${CMAKE_CURRENT_LIST_DIR}/HyRemoteQpaA0.cmake"
         "${CMAKE_CURRENT_LIST_DIR}/HyRemoteQpaA1.cmake"
+        "${CMAKE_CURRENT_LIST_DIR}/HyRemoteQuickGlA2.cmake"
     DESTINATION "${HYREMOTE_INSTALL_CMAKEDIR}"
 )
 
