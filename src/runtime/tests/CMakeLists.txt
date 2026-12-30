@@ -636,7 +636,7 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS AND HYREMOTE_WITH_VNC)
     )
 endif()
 
-# ZT-72: source-only P01a C ABI contract; no Qt link, product installation or provider invocation.
+# P01a ABI and P01b trusted static CONTROL-only fixture; no Qt link or product installation.
 if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|x64)$" AND
    ((WIN32 AND MSVC) OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     add_executable(hyremote-control-abi-contract-test hytestcontrolabi.c)
