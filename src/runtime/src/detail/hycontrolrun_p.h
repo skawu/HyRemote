@@ -195,6 +195,21 @@ static inline HyResult hy_control_poll_stop(HyControlRun *c,
         return HY_RESULT_BAD_STATE;
     info.size = sizeof(info);
     r = c->provider->poll_stop(c->run, &info);
+    if ((r == HY_RESULT_OK && (info.size != sizeof(info) || info.epoch != c->epoch ||
+                              info.state > HY_CONTROL_QUARANTINED ||
+                              info.state == HY_CONTROL_QUARANTINED)) ||
+        (r != HY_RESULT_OK && r != HY_RESULT_PENDING && r != HY_RESULT_WOULD_BLOCK)) {
+        c->state = HY_CONTROL_RUN_QUARANTINED;
+        return r == HY_RESULT_OK ? HY_RESULT_BAD_STATE : hy_control_sync_result(r);
+    }
+    /* First observation at/after the budget cannot settle, even if
+     * the sampled counters are already zero. Enter quarantine; only a
+     * subsequent explicit observation may authorize recovery. */
+    if (elapsed_ms >= c->stop_budget_ms &&
+        c->state != HY_CONTROL_RUN_QUARANTINED) {
+        c->state = HY_CONTROL_RUN_QUARANTINED;
+        return HY_RESULT_STOP_TIMEOUT;
+    }
     if (r == HY_RESULT_OK && info.size == sizeof(info) &&
         info.epoch == c->epoch && info.state == HY_CONTROL_QUIESCENT &&
         !info.callbacks_inflight && !info.threads_inflight &&
@@ -209,17 +224,8 @@ static inline HyResult hy_control_poll_stop(HyControlRun *c,
         }
         return r;
     }
-    if ((r == HY_RESULT_OK && (info.size != sizeof(info) || info.epoch != c->epoch ||
-                              info.state > HY_CONTROL_QUARANTINED ||
-                              info.state == HY_CONTROL_QUARANTINED)) ||
-        (r != HY_RESULT_OK && r != HY_RESULT_PENDING && r != HY_RESULT_WOULD_BLOCK)) {
-        c->state = HY_CONTROL_RUN_QUARANTINED;
-        return r == HY_RESULT_OK ? HY_RESULT_BAD_STATE : hy_control_sync_result(r);
-    }
-    if (elapsed_ms >= c->stop_budget_ms) {
-        c->state = HY_CONTROL_RUN_QUARANTINED;
+    if (elapsed_ms >= c->stop_budget_ms)
         return HY_RESULT_STOP_TIMEOUT;
-    }
     return HY_RESULT_PENDING;
 }
 #endif

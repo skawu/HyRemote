@@ -363,6 +363,12 @@ static int test_control_run(void)
     CHECK(hy_control_request_stop(&b->c) == HY_RESULT_PENDING && POLL(b,0) == HY_RESULT_OK);
     CHECK(!strcmp(b->order,"CQPSRLD"));
     fixture_reset();
+    CHECK(START(a,1) == HY_RESULT_OK && hy_control_request_stop(&a->c) == HY_RESULT_PENDING);
+    CHECK(POLL(a,100) == HY_RESULT_STOP_TIMEOUT && a->c.state == HY_CONTROL_RUN_QUARANTINED &&
+          a->c.run == 1 && !a->c.destroy_attempted && !strcmp(a->order,"CQPSRL"));
+    CHECK(POLL(a,101) == HY_RESULT_OK && a->c.state == HY_CONTROL_RUN_RETIRED &&
+          !a->c.run && !strcmp(a->order,"CQPSRLLD"));
+    fixture_reset();
     a->zero_run = 1;
     CHECK(START(a,1) == HY_RESULT_BAD_STATE && !strcmp(a->order,"C") && a->c.state == HY_CONTROL_RUN_RETIRED);
     fixture_reset();
