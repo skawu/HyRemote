@@ -34,6 +34,11 @@ struct WatermarkFrameView {
 bool composeWatermark(const WatermarkPolicy &policy, const WatermarkFrameView &frame,
                       QByteArray &destination, QString &error);
 
+// Private protected-frame path: paints into an already owned tight opaque
+// RGBA allocation. On failure the caller must never publish these pixels.
+bool paintOwnedOpaqueWatermark(const WatermarkPolicy &policy, QByteArray &pixels,
+                               int width, int height, double devicePixelRatio, QString &error);
+
 }  // namespace HyRemote::detail
 
 #endif // HYWATERMARKCOMPOSITOR_P_H

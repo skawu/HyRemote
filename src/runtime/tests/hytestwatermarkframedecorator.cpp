@@ -2,6 +2,7 @@
 // and must expose the exact frame identity the transport's damage bookkeeping depends on.
 
 #include "../src/detail/hywatermarkframedecorator_p.h"
+#include "../src/transport/hyrfbpixelpolicy_p.h"
 
 #include "hyremote/core/storage.hpp"
 
@@ -55,6 +56,7 @@ hyremote::RemoteFrame makeFrame(hyremote::FrameId id = 7)
     frame.geometry.alphaMode = hyremote::AlphaMode::Opaque;
     frame.geometry.planeCount = 1;
     frame.storage = storage;
+    frame.timing.pts = hyremote::Clock::now();
     frame.damage = hyremote::Damage::fullFrame();
     return frame;
 }
@@ -131,7 +133,7 @@ void checkDevicePixelRatioComesFromTheFrame()
 // The compositor's QImage and temporary QByteArray have already gone out
 // of scope when transport reads this FrameStorage. Check the moved pixels
 // survive independently of the source and are never exposed as mutable data.
-void checkOwnedComposedStorageOutlivesSourceAndKeepsPaddedRows()
+void checkOwnedComposedStorageOutlivesSourceAndDropsPaddedRows()
 {
     const auto decorator = makeWatermarkFrameDecorator(enabledPolicy());
     hyremote::RemoteFrame composed;
@@ -158,6 +160,7 @@ void checkOwnedComposedStorageOutlivesSourceAndKeepsPaddedRows()
                         0xA5, 16);
         }
         original.storage = std::move(padded);
+        const auto originalBytes = readPixels(original);
         oldSource = original.storage;
         QString error;
         check(decorator(original, composed, error),
@@ -169,20 +172,16 @@ void checkOwnedComposedStorageOutlivesSourceAndKeepsPaddedRows()
         check(plane.has_value(), QStringLiteral("owned composited plane can be read"));
         if (!plane)
             return;
-        check(plane->stride == paddedStride
-                  && plane->bytes == paddedStride * static_cast<std::size_t>(kHeight),
-              QStringLiteral("owned storage keeps source stride and byte count"));
+        check(plane->stride == static_cast<std::size_t>(kWidth) * 4U
+                  && plane->bytes == static_cast<std::size_t>(kWidth) * 4U * kHeight,
+              QStringLiteral("owned protected output contains only tight visible RGBA, never padding"));
         referencePixels = readPixels(composed);
-        bool paddingUntouched = true;
-        for (int y = 0; y < kHeight; ++y) {
-            const auto pad = reinterpret_cast<const unsigned char *>(plane->data)
-                             + static_cast<std::size_t>(y) * paddedStride
-                             + static_cast<std::size_t>(kWidth) * 4U;
-            for (std::size_t j = 0; j < 16; ++j)
-                paddingUntouched = paddingUntouched && pad[j] == 0xA5;
-        }
-        check(paddingUntouched,
-              QStringLiteral("compositor preserves all 200 padded row sentinels"));
+        check(readPixels(original) == originalBytes,
+              QStringLiteral("all source visible bytes and 200 padded-row sentinels remain unchanged"));
+        auto unpadded = makeFrame(44);
+        hyremote::RemoteFrame reference;
+        check(decorator(unpadded, reference, error) && readPixels(reference) == referencePixels,
+              QStringLiteral("padded and tight source produce exactly equal protected pixels"));
     }
     check(oldSource.expired(),
           QStringLiteral("composed frame retains no source frame allocation"));
@@ -218,6 +217,7 @@ void checkIdenticalSourceStorageReusesOnlyComposedPixels()
     secondSource.requestId = 701U;
     secondSource.timing.requestTime = hyremote::Clock::now();
     secondSource.timing.completionTime = hyremote::Clock::now();
+    secondSource.timing.pts = *secondSource.timing.completionTime;
     secondSource.damage = hyremote::Damage::unknown();
     hyremote::RemoteFrame second;
     check(decorator(secondSource, second, error),
@@ -229,6 +229,7 @@ void checkIdenticalSourceStorageReusesOnlyComposedPixels()
     check(second.id == secondSource.id && second.requestId == secondSource.requestId
               && second.timing.requestTime == secondSource.timing.requestTime
               && second.timing.completionTime == secondSource.timing.completionTime
+              && second.timing.pts == secondSource.timing.pts
               && second.damage.kind == secondSource.damage.kind,
           QStringLiteral("reuse copies fresh ID, times and damage rather than the old frame"));
     check(!secondSource.storage || readPixels(secondSource) == readPixels(original),
@@ -402,6 +403,121 @@ void checkMappedPlaneBounds()
           QStringLiteral("normal watermark composition recovers after invalid mappings"));
 }
 
+void checkProtectedAlphaAndMask()
+{
+    using namespace HyRemote::detail;
+    using namespace hyremote;
+    const auto blank = WatermarkPolicy{};
+    const auto exactNoMask = ProtectedMask{ProtectedMaskAuthority::NoMask, {}};
+    const auto redactAll = ProtectedMask{ProtectedMaskAuthority::HostRectangles,
+                                         {{0, 0, kWidth, kHeight}}};
+    auto original = makeFrame();
+    auto pixels = CpuFrameStorage::createSinglePlane(kWidth * 4, kHeight);
+    auto *bytes = reinterpret_cast<uchar *>(pixels->mutablePlane(0));
+    for (int i = 0; i < kWidth * kHeight; ++i) {
+        bytes[4*i] = 200; bytes[4*i+1] = 80; bytes[4*i+2] = 50; bytes[4*i+3] = 128;
+    }
+    // Fully transparent hidden RGB must disappear, even outside the mark.
+    bytes[7] = 0;
+    original.storage = pixels;
+    original.geometry.alphaMode = AlphaMode::Straight;
+    const auto sourceBytes = readPixels(original);
+    QString error;
+    RemoteFrame output;
+    const auto watermarked = makeProtectedFrameDecorator(enabledPolicy(), exactNoMask);
+    check(watermarked(original, output, error), QStringLiteral("actual watermark accepts straight alpha"));
+    if (output.storage) {
+        const auto out = reinterpret_cast<const uchar *>(output.storage->mapRead(0)->data);
+        check(output.geometry.alphaMode == AlphaMode::Opaque
+                  && out[0] == rfbOpaqueChannel(200, 128, AlphaMode::Straight)
+                  && out[1] == rfbOpaqueChannel(80, 128, AlphaMode::Straight)
+                  && out[2] == rfbOpaqueChannel(50, 128, AlphaMode::Straight) && out[3] == 255,
+              QStringLiteral("straight RGBA is black-composited exactly like RFB before marking"));
+        check(out[4]==0 && out[5]==0 && out[6]==0 && out[7]==255,
+              QStringLiteral("fully transparent source cannot leak any hidden RGB"));
+        bool opaque = true;
+        for (int i = 0; i < kWidth*kHeight; ++i)
+            opaque &= out[4*i+3] == 255;
+        check(opaque, QStringLiteral("every output pixel is opaque including watermark glyphs"));
+    }
+    const auto masked = makeProtectedFrameDecorator(enabledPolicy(), redactAll);
+    RemoteFrame protectedFrame;
+    check(masked(original, protectedFrame, error), QStringLiteral("explicit private source-grid mask is applied"));
+    auto black = makeFrame();
+    auto blackOwner = CpuFrameStorage::createSinglePlane(kWidth*4, kHeight);
+    auto *blackBytes = reinterpret_cast<uchar *>(blackOwner->mutablePlane(0));
+    for (int i=0; i<kWidth*kHeight; ++i) {
+        blackBytes[4*i]=blackBytes[4*i+1]=blackBytes[4*i+2]=0; blackBytes[4*i+3]=255;
+    }
+    black.storage=blackOwner;
+    RemoteFrame expected;
+    check(watermarked(black, expected, error) && protectedFrame.storage && expected.storage
+              && readPixels(protectedFrame)==readPixels(expected),
+          QStringLiteral("mask-before-watermark equals actual black-frame watermark, no protected content survives"));
+    check(readPixels(original)==sourceBytes, QStringLiteral("source transparent RGB remains untouched"));
+    auto unknown=makeProtectedFrameDecorator(blank, {ProtectedMaskAuthority::Unknown, {}});
+    check(unknown && !unknown(original, output,error) && !output.storage && !error.isEmpty(),
+          QStringLiteral("unknown mask authority refuses rather than disabling protection"));
+    auto badRect=makeProtectedFrameDecorator(enabledPolicy(),
+                {ProtectedMaskAuthority::HostRectangles, {{-1,0,10,10}}});
+    check(!badRect(original,output,error) && !output.storage,
+          QStringLiteral("out-of-bounds source mask fails closed rather than clips"));
+    auto overflow=makeProtectedFrameDecorator(enabledPolicy(),
+                {ProtectedMaskAuthority::HostRectangles, {{0,0,UINT32_MAX,1}}});
+    check(!overflow(original,output,error) && !output.storage,
+          QStringLiteral("overflow-size mask fails closed"));
+    auto maskOnly=makeProtectedFrameDecorator(blank,
+                {ProtectedMaskAuthority::HostRectangles, {{0,0,1,1}}});
+    check(maskOnly(original,output,error) && output.storage,
+          QStringLiteral("private explicit mask-only preparation produces an owned frame"));
+    if (output.storage) {
+        const auto out = reinterpret_cast<const uchar *>(output.storage->mapRead(0)->data);
+        check(out[0]==0 && out[1]==0 && out[2]==0 && out[3]==255
+                  && out[4]==0 && out[7]==255
+                  && out[8]==rfbOpaqueChannel(200,128,AlphaMode::Straight),
+              QStringLiteral("private mask replaces exact rectangle and preserves adjacent visible RGB"));
+    }
+    auto malformed=original;
+    malformed.geometry.alphaMode=AlphaMode::Premultiplied;
+    check(!watermarked(malformed,output,error) && !output.storage,
+          QStringLiteral("malformed premultiplied RGB exceeding alpha is refused"));
+}
+
+void checkMetadataCannotReplayCache()
+{
+    using namespace hyremote;
+    const auto decorator = makeWatermarkFrameDecorator(enabledPolicy());
+    auto source = makeFrame();
+    RemoteFrame first, output;
+    QString error;
+    check(decorator(source, first,error),QStringLiteral("valid source establishes reuse anchor"));
+    auto trial=source;
+    trial.timing.pts={};
+    check(!decorator(trial,output,error) && !output.storage,
+          QStringLiteral("same-storage missing content PTS cannot replay protected cache"));
+    trial=source; trial.timing.ptsSource=static_cast<PtsSource>(-1);
+    check(!decorator(trial,output,error) && !output.storage,
+          QStringLiteral("unknown PTS source fails closed"));
+    trial=source; trial.geometry.transform.rotation=static_cast<Rotation>(-1);
+    check(!decorator(trial,output,error) && !output.storage,
+          QStringLiteral("unknown transform fails closed"));
+    trial=source; trial.geometry.alphaMode=static_cast<AlphaMode>(-1);
+    check(!decorator(trial,output,error) && !output.storage,
+          QStringLiteral("unknown alpha mode fails closed"));
+    trial=source; trial.geometry.devicePixelRatio=std::numeric_limits<float>::infinity();
+    check(!decorator(trial,output,error) && !output.storage,
+          QStringLiteral("non-finite DPR fails closed"));
+    trial=source; trial.damage=Damage::fromRegions({{0,0,0,1}});
+    check(!decorator(trial,output,error) && !output.storage,
+          QStringLiteral("zero damage extent fails closed"));
+    trial=source; trial.damage.kind=static_cast<DamageKind>(-1);
+    check(!decorator(trial,output,error) && !output.storage,
+          QStringLiteral("unknown damage kind fails closed"));
+    trial=source; trial.damage=Damage::fromRegions({{-3,7,10,4}});
+    check(decorator(trial,output,error) && output.storage && output.damage.regions[0].x==-3,
+          QStringLiteral("valid root-coordinate damage remains intact rather than clipped"));
+}
+
 void checkTextThatCannotFitIsRefused()
 {
     auto policy = enabledPolicy();
@@ -424,13 +540,15 @@ int main(int argc, char **argv)
 
     checkDisabledProducesNoDecorator();
     checkCompositionPreservesIdentityAndSource();
-    checkOwnedComposedStorageOutlivesSourceAndKeepsPaddedRows();
+    checkOwnedComposedStorageOutlivesSourceAndDropsPaddedRows();
     checkDevicePixelRatioComesFromTheFrame();
     checkIdenticalSourceStorageReusesOnlyComposedPixels();
     checkReuseInvalidatesOnGeometryAndFailsClosed();
     checkReuseCacheDoesNotPinFrameMemory();
     checkUnusableFrameIsRefused();
     checkMappedPlaneBounds();
+    checkProtectedAlphaAndMask();
+    checkMetadataCannotReplayCache();
     checkTextThatCannotFitIsRefused();
 
     QTextStream out(stdout);
