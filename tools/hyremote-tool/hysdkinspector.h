@@ -38,6 +38,7 @@ public:
         QString kitVersion;
         QString kitArch;
         QString sdkSourceSha;
+        bool qpaQualificationOnly = false;
 
         QJsonObject summaryObject() const;
         QVariantList checkList(bool chinese = false) const;
