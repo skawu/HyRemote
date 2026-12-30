@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QVariantMap>
 #include <QQmlParserStatus>
 #include <QtQmlIntegration/qqmlintegration.h>
 
@@ -54,6 +55,8 @@ class QmlRemoteAccess : public QObject, public QQmlParserStatus
     Q_PROPERTY(double watermarkOpacity READ watermarkOpacity WRITE setWatermarkOpacity NOTIFY watermarkChanged)
     Q_PROPERTY(int watermarkFontPointSize READ watermarkFontPointSize WRITE setWatermarkFontPointSize NOTIFY watermarkChanged)
     Q_PROPERTY(QString watermarkColor READ watermarkColor WRITE setWatermarkColor NOTIFY watermarkChanged)
+    // Resolved selected policy, distinct from the five writable requests above.
+    Q_PROPERTY(QVariantMap resolvedWatermark READ resolvedWatermark NOTIFY resolvedWatermarkChanged)
     // Actual shared Runtime bind endpoint, distinct from requested listenAddress/port.
     // Absent while not listening; a wildcard bind is not a reachable client destination.
     Q_PROPERTY(bool hasEffectiveEndpoint READ hasEffectiveEndpoint NOTIFY effectiveEndpointChanged)
@@ -144,6 +147,8 @@ public:
     QString watermarkColor() const;
     void setWatermarkColor(const QString &colorRgb);
 
+    QVariantMap resolvedWatermark() const { return m_resolvedWatermark; }
+
     bool hasEffectiveEndpoint() const noexcept;
     QString effectiveListenAddress() const;
     int effectivePort() const noexcept;
@@ -172,6 +177,7 @@ signals:
     // One notification for the five watermark properties: the policy is resolved as a whole, so a change to any
     // field can change the effective policy, its error state and the report.
     void watermarkChanged();
+    void resolvedWatermarkChanged();
     void effectiveEndpointChanged();
     void stateChanged();
     void connectedClientCountChanged();
@@ -180,6 +186,8 @@ signals:
 
 private:
     void applyWatermark(HyRemote::detail::WatermarkPolicyRequest request);
+    void refreshResolvedWatermark();
+    void publishResolvedWatermark();
 
     // A frontend-local validation error (a rejected listenAddress, a property changed while running).
     // It is kept apart from the runtime's effective error so a runtime "no error" notification cannot
@@ -212,6 +220,9 @@ private:
     // last resolved policy and a later start() cannot quietly succeed with a different watermark.
     HyRemote::detail::WatermarkPolicyRequest m_watermarkRequest;
     bool m_watermarkRequestSelected = false;  // distinguishes an explicit empty OFF from no selection
+    QVariantMap m_resolvedWatermark;
+    QVariantMap m_notifiedResolvedWatermark;
+    bool m_resolvedWatermarkNotificationQueued = false;
     ::HyRemote::Runtime::RuntimeNotificationToken m_notificationToken;
     QMetaObject::Connection m_targetDestroyedConnection;
     bool m_componentComplete = false;

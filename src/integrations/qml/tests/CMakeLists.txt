@@ -108,3 +108,20 @@ hyremote_label_test_family("contract;qml;installed"
     hyremote-qml-deploy-helper-non-qml
     hyremote-qml-deploy-helper-qml
 )
+
+# Real public QML + Qt Widgets + standard RFB loopback: no injected capture or transport.
+if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS AND HYREMOTE_WITH_VNC AND HYREMOTE_WATERMARK_RENDERING_AVAILABLE)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets Network)
+    add_executable(hyremote-qml-resolved-watermark-test hytestqmlresolvedwatermark.cpp)
+    target_link_libraries(hyremote-qml-resolved-watermark-test PRIVATE Qt6::Core Qt6::Qml Qt6::Widgets Qt6::Network)
+    target_compile_definitions(hyremote-qml-resolved-watermark-test PRIVATE HYREMOTE_QML_IMPORT_PATH="${CMAKE_BINARY_DIR}/qml")
+    add_dependencies(hyremote-qml-resolved-watermark-test hyremote-qml hyremote-qmlplugin)
+    add_test(NAME hyremote-qml-resolved-watermark-test
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_EXE=$<TARGET_FILE:hyremote-qml-resolved-watermark-test>
+            -DMODULE_RUNTIME_DIR=$<TARGET_FILE_DIR:hyremote-qml>
+            -DADDITIONAL_RUNTIME_DIR=$<TARGET_FILE_DIR:HyRemote::RemoteAccess>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/run_qml_module_test.cmake)
+    set_tests_properties(hyremote-qml-resolved-watermark-test PROPERTIES TIMEOUT 60)
+    hyremote_label_test_family("integration;qml;wire" hyremote-qml-resolved-watermark-test)
+endif()

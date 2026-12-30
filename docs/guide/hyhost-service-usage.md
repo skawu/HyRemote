@@ -171,7 +171,9 @@ QPA 使用同样环境，改用：
 
 停止后明确关闭：C++ `clearWatermark()`；QML `watermarkText = ""`；Generic 将原水印参数替换为 `watermark-state=off`；QPA 替换为 `hyremote-watermark-state=off`。再启动以执行持久化清除，检查远端画面不再显示水印。
 
-显式策略在启动时持久化到 `<状态目录>/watermark.policy`，不是调用 setter 时。下次启动未显式指定时恢复；显式配置或关闭优先。采用独立的 `HYREMOTE_STATE_DIR`（未设置时可由描述文件目录派生），避免不同实例共享策略。若要验证重启恢复，下一次运行去掉显式水印配置，而非每次重新覆盖。文件损坏或策略无效会拒绝远端输出，本地应用仍可运行；停止并提供有效完整策略或明确关闭后再启动，不应删除或忽略错误以掩盖问题。未实现图片、动态变量和模板水印。
+显式策略在启动时持久化到 `<状态目录>/watermark.policy`，不是调用 setter 时。下次启动未显式指定时恢复；显式配置或关闭优先。不同进程分别设置独立的 `HYREMOTE_STATE_DIR`。同一进程中的 QML 对象使用不同描述文件目录派生各自的状态目录（不要设置会覆盖这些目录的进程级 `HYREMOTE_STATE_DIR`）；C++ 命名实例也可使用 `setInstanceScope()` 显式选择独立目录。若要验证重启恢复，下一次运行去掉显式水印配置，而非每次重新覆盖。文件损坏或策略无效会拒绝远端输出，本地应用仍可运行；停止并提供有效完整策略或明确关闭后再启动，不应删除或忽略错误以掩盖问题。未实现图片、动态变量和模板水印。
+
+QML 提供只读 `resolvedWatermark` 映射及 `resolvedWatermarkChanged` 通知。原五个可写属性仍表示请求；没有显式请求时，可能从所选状态目录恢复不同的策略。映射包含 `valid` 与 `effectiveKnown`；仅策略有效时才有 `configuredEnabled`、`text`、`position`、`opacity`、`fontPointSize`、`color`。仅有效且 Running 时 `effectiveKnown` 才为 true，并给出 `effectiveEnabled`，表示当前运行服务已安装该策略，并非已观测每帧实际水印。`valid` 仅指水印策略有效，并不表示其他安全配置或监听均通过。无效不等于关闭，停止或不可用不等于已生效。该映射面向宿主进程内界面，包含水印文字，不应作为外发日志。通知由对象线程在配置及生命周期边界发出，不轮询外部文件；按正常停机、设置、启动流程操作，并以远端实际画面验收。
 
 ## 7. 失败诊断与独立验收
 
