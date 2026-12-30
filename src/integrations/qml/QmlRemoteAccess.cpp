@@ -180,6 +180,11 @@ bool QmlRemoteAccess::startRuntime()
     if (!m_access)
         return false;
 
+    if (!m_scopeError.isEmpty()) {
+        applyRuntimeError();
+        return false;
+    }
+    m_runtimeStartAttempted = true;
     clearLocalError();
     if (!m_access->start()) {
         // The runtime has already published the failure (its error, then Stopped). This read is the
@@ -361,6 +366,33 @@ void QmlRemoteAccess::setSecurityConfigFile(const QString &path)
     emit securityConfigFileChanged();
 }
 
+bool QmlRemoteAccess::setInstanceScope(const QString &instanceId, const QString &stateDirectory)
+{
+    if (!m_access)
+        return false;
+    // Runtime first selection clears its cached policy. Never allow a late QML first
+    // selection to erase a request or relocate the state of a previously started object.
+    if (!m_scopeSelected && (m_watermarkRequestSelected || m_runtimeStartAttempted))
+        m_scopeRequiresNewObject = true;
+
+    if (m_scopeRequiresNewObject) {
+        m_scopeError = QStringLiteral("instance scope must be selected before the first start or watermark request; create a new RemoteAccess object");
+    } else if (m_enabled || m_access->statusSnapshot().state != ::HyRemote::Runtime::AccessState::Stopped) {
+        m_scopeError = QStringLiteral("instance scope can only be selected while remote access is disabled and stopped; stop and select again");
+    } else if (!m_access->setInstanceScope(instanceId, stateDirectory)) {
+        m_scopeError = QStringLiteral("instance scope rejected; check the instance ID, dedicated state directory, or an existing scope conflict, then select the intended scope again");
+    } else {
+        m_scopeSelected = true;
+        m_scopeError.clear();
+    }
+
+    const bool accepted = m_scopeError.isEmpty();
+    refreshResolvedWatermark();
+    // A scope admission error survives unrelated property writes and clearError().
+    applyRuntimeError();
+    return accepted;
+}
+
 // The declarative route keeps the operator's *request* (including a value the policy refuses and a position token it
 // does not recognise) and hands that whole request to the shared policy on every change. Rebuilding the request from
 // the resolved policy would lose a rejected colour or an unknown position, and a later start() would then quietly
@@ -467,10 +499,13 @@ void QmlRemoteAccess::refreshResolvedWatermark()
 
     // The Runtime owns restoration, validation and the running policy. Reading it here is an
     // owner-thread snapshot at configuration/lifecycle boundaries, not a file watcher or timer.
-    const auto resolved = m_access->watermarkPolicy();
-    const bool valid = resolved.ok();
-    const bool effectiveKnown = valid
-        && m_access->statusSnapshot().state == ::HyRemote::Runtime::AccessState::Running;
+    const bool running = m_access->statusSnapshot().state == ::HyRemote::Runtime::AccessState::Running;
+    // Do not read or display a previous scope's policy after rejected admission.
+    // If a running object received a rejected request, its existing run is unchanged.
+    const bool scopeReadable = m_scopeError.isEmpty() || running;
+    const auto resolved = scopeReadable ? m_access->watermarkPolicy() : HyRemote::detail::WatermarkPolicyResult{};
+    const bool valid = scopeReadable && resolved.ok();
+    const bool effectiveKnown = valid && running;
     QVariantMap next;
     next.insert(QStringLiteral("valid"), valid);
     next.insert(QStringLiteral("effectiveKnown"), effectiveKnown);
@@ -813,11 +848,12 @@ void QmlRemoteAccess::applyRuntimeError()
     const std::optional<::HyRemote::Runtime::Error> runtimeError = m_access->lastError();
     const bool localIsSet = m_localError.code != NoError || !m_localError.message.isEmpty();
 
-    const ErrorCode nextCode = localIsSet ? m_localError.code
+    const bool scopeRejected = !m_scopeError.isEmpty();
+    const ErrorCode nextCode = scopeRejected ? InvalidConfiguration : localIsSet ? m_localError.code
                                           : (runtimeError ? mapErrorCode(runtimeError->code) : NoError);
-    const QString nextMessage = localIsSet ? m_localError.message
+    const QString nextMessage = scopeRejected ? m_scopeError : localIsSet ? m_localError.message
                                            : (runtimeError ? runtimeError->message : QString{});
-    const bool nextRecoverable = localIsSet ? m_localError.recoverable
+    const bool nextRecoverable = scopeRejected ? !m_scopeRequiresNewObject : localIsSet ? m_localError.recoverable
                                             : (runtimeError ? runtimeError->recoverable : false);
 
     if (nextCode == m_errorCode && nextMessage == m_errorString && nextRecoverable == m_recoverableError)

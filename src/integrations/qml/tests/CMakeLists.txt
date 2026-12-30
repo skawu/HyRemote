@@ -124,4 +124,16 @@ if(HYREMOTE_REMOTEACCESS_WITH_WIDGETS AND HYREMOTE_WITH_VNC AND HYREMOTE_WATERMA
             -P ${CMAKE_CURRENT_SOURCE_DIR}/run_qml_module_test.cmake)
     set_tests_properties(hyremote-qml-resolved-watermark-test PROPERTIES TIMEOUT 60)
     hyremote_label_test_family("integration;qml;wire" hyremote-qml-resolved-watermark-test)
+    add_executable(hyremote-qml-named-instance-scope-test hytestqmlnamedinstancescope.cpp)
+    target_link_libraries(hyremote-qml-named-instance-scope-test PRIVATE Qt6::Core Qt6::Qml Qt6::Widgets Qt6::Network)
+    target_compile_definitions(hyremote-qml-named-instance-scope-test PRIVATE HYREMOTE_QML_IMPORT_PATH="${CMAKE_BINARY_DIR}/qml")
+    add_dependencies(hyremote-qml-named-instance-scope-test hyremote-qml hyremote-qmlplugin)
+    add_test(NAME hyremote-qml-named-instance-scope-test
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_EXE=$<TARGET_FILE:hyremote-qml-named-instance-scope-test>
+            -DMODULE_RUNTIME_DIR=$<TARGET_FILE_DIR:hyremote-qml>
+            -DADDITIONAL_RUNTIME_DIR=$<TARGET_FILE_DIR:HyRemote::RemoteAccess>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/run_qml_module_test.cmake)
+    set_tests_properties(hyremote-qml-named-instance-scope-test PROPERTIES TIMEOUT 60)
+    hyremote_label_test_family("integration;qml;wire" hyremote-qml-named-instance-scope-test)
 endif()
