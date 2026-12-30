@@ -18,10 +18,13 @@ install(TARGETS hyremote-installed-control-abi-consumer
 
 # P02c: separate normal-installed SDK application; the original C-only
 # consumer remains Qt-free and unchanged unless explicitly selected.
-option(HYREMOTE_LINKED_CONTROL_CONSUMER "Build independent Linux linked control consumer" OFF)
+option(HYREMOTE_LINKED_CONTROL_CONSUMER "Build independent x64 linked control consumer" OFF)
 if(HYREMOTE_LINKED_CONTROL_CONSUMER)
-    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_C_COMPILER_ID STREQUAL "GNU")
-        message(FATAL_ERROR "P02c linked consumer qualification currently Linux/GCC only")
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
+       NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|x64)$" OR
+       NOT ((WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "MSVC") OR
+            (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID STREQUAL "GNU")))
+        message(FATAL_ERROR "P02c linked consumer requires Linux GCC x64 or Windows MSVC x64")
     endif()
     enable_language(CXX)
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL CMAKE_C_COMPILER_ID OR
@@ -29,10 +32,25 @@ if(HYREMOTE_LINKED_CONTROL_CONSUMER)
         message(FATAL_ERROR "P02c requires the same actual C/C++ compiler ABI")
     endif()
     find_package(HyRemote CONFIG REQUIRED)
-    find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+    if(NOT HyRemote_QT_MAJOR STREQUAL "6")
+        message(FATAL_ERROR "P02c requires an installed Qt6 HyRemote SDK")
+    endif()
+    if(WIN32)
+        # The existing Windows first-target qualification is exact Qt6.8.3;
+        # the SDK additionally validates the actual consumer/compiler tags.
+        find_package(Qt6 6.8.3 EXACT REQUIRED COMPONENTS Widgets)
+        if(NOT Qt6Core_VERSION VERSION_EQUAL "6.8.3")
+            message(FATAL_ERROR "Windows P02c requires the actual Qt6.8.3 Kit")
+        endif()
+    else()
+        find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets)
+    endif()
     find_package(Threads REQUIRED)
     add_library(hyremote-linked-provider STATIC hycontrolprovider.c)
     set_target_properties(hyremote-linked-provider PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+    if(WIN32)
+        target_compile_options(hyremote-linked-provider PRIVATE /std:c11)
+    endif()
     target_include_directories(hyremote-linked-provider PRIVATE "${HYREMOTE_CONTROL_ABI_INCLUDE}")
     target_link_libraries(hyremote-linked-provider PRIVATE Threads::Threads)
     add_executable(hyremote-linked-control-consumer hycontrolhost.cpp)
