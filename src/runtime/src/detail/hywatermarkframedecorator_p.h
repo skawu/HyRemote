@@ -9,11 +9,25 @@
 #include "transport/hyrfbtransport_p.h"
 #include "hywatermarkpolicy_p.h"
 
+#include <vector>
+
 namespace HyRemote::detail {
 
 // Returns an empty decorator when the policy is disabled, which is what keeps the disabled path copy-free: the
 // transport then encodes the captured frame itself.
 RfbFrameDecorator makeWatermarkFrameDecorator(const WatermarkPolicy &policy);
+
+// Private trusted-host boundary only. Rectangles are in the *source pixel
+// grid*, not desktop/root or transformed display coordinates. No application
+// API, config or provider can submit them in this product slice; production
+// has no mask authority configured and explicitly selects NoMask.
+enum class ProtectedMaskAuthority { Unknown, NoMask, HostRectangles };
+struct ProtectedMask {
+    ProtectedMaskAuthority authority = ProtectedMaskAuthority::Unknown;
+    std::vector<hyremote::Rect> rectangles;
+};
+RfbFrameDecorator makeProtectedFrameDecorator(const WatermarkPolicy &policy,
+                                               ProtectedMask mask);
 
 }  // namespace HyRemote::detail
 

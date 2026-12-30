@@ -3,9 +3,12 @@
 #include "hyremote/core/storage.hpp"
 #include "hywatermarkcompositor_p.h"
 #include "hyperfprobe_p.h"
+#include "transport/hyrfbpixelpolicy_p.h"
 
 #include <QByteArray>
 
+#include <cmath>
+#include <cstring>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -69,66 +72,201 @@ private:
     const std::size_t m_bytes;
 };
 
-bool decorate(const WatermarkPolicy &policy, const hyremote::RemoteFrame &source,
-              hyremote::RemoteFrame &decorated, QString &error)
+// Core's damage rectangles can be in root coordinates, including negatives.
+// Preserve that contract, but reject invalid extents/enum, not clip or trust
+// the hint for protected pixels. The worker compares the actual served RGB.
+bool validDamage(const hyremote::Damage &damage) noexcept
 {
-    if (source.geometry.pixelFormat != hyremote::PixelFormat::Rgba8888 || !source.storage) {
-        error = QStringLiteral("the watermark needs an RGBA8888 CPU frame from the capture backend");
+    using hyremote::DamageKind;
+    switch (damage.kind) {
+    case DamageKind::Unknown:
+    case DamageKind::FullFrame:
+        return damage.regions.empty();
+    case DamageKind::Regions:
+        if (damage.regions.size() > 4096U)
+            return false;
+        for (const auto &r : damage.regions) {
+            if (r.width == 0 || r.height == 0
+                || static_cast<std::int64_t>(r.x) + r.width > std::numeric_limits<std::int32_t>::max()
+                || static_cast<std::int64_t>(r.y) + r.height > std::numeric_limits<std::int32_t>::max())
+                return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool validTiming(const hyremote::FrameTiming &t) noexcept
+{
+    // Core already assigned/normalized the content timestamp. Never invent
+    // a PTS, reinterpret requestTime, or repair a corrupt completion here.
+    if (t.pts.time_since_epoch().count() == 0)
+        return false;
+    using hyremote::PtsSource;
+    switch (t.ptsSource) {
+    case PtsSource::Completion:
+        return !t.completionTime || t.pts == *t.completionTime;
+    case PtsSource::Render:
+    case PtsSource::Presentation:
+        return true;
+    }
+    return false;
+}
+
+bool validMask(const ProtectedMask &mask, std::size_t width, std::size_t height) noexcept
+{
+    switch (mask.authority) {
+    case ProtectedMaskAuthority::NoMask:
+        return mask.rectangles.empty();
+    case ProtectedMaskAuthority::HostRectangles: {
+        if (mask.rectangles.empty() || mask.rectangles.size() > 4096U)
+            return false;
+        std::uint64_t pixels = 0;
+        for (const auto &r : mask.rectangles) {
+            // Mask rectangles are source-local, unlike damage. Never silently
+            // clip an invalid policy to the frame and then expose the rest.
+            if (r.x < 0 || r.y < 0 || r.width == 0 || r.height == 0
+                || static_cast<std::uint64_t>(r.x) + r.width > width
+                || static_cast<std::uint64_t>(r.y) + r.height > height)
+                return false;
+            const auto area = static_cast<std::uint64_t>(r.width) * r.height;
+            // A bounded private mask policy cannot multiply a full-frame
+            // overwrite arbitrarily through overlapping rectangles.
+            if (area > static_cast<std::uint64_t>(width) * height - pixels)
+                return false;
+            pixels += area;
+        }
+        return true;
+    }
+    case ProtectedMaskAuthority::Unknown:
         return false;
     }
+    return false;
+}
+
+struct ProtectedPlane {
+    hyremote::PlaneView source;
+    std::size_t width = 0;
+    std::size_t height = 0;
+    std::size_t stride = 0;
+};
+
+bool readProtectedPlane(const hyremote::RemoteFrame &source, const ProtectedMask &mask,
+                        ProtectedPlane &view, QString &error)
+{
+    using namespace hyremote;
+    const auto reject = [&error](const char *reason) {
+        error = QString::fromLatin1(reason);
+        return false;
+    };
+    if (!source.storage || source.geometry.pixelFormat != PixelFormat::Rgba8888
+        || source.geometry.planeCount != 1U || source.storage->planeCount() != 1U
+        || (source.storage->kind() != StorageKind::Cpu && source.storage->kind() != StorageKind::External))
+        return reject("the protected frame requires a single RGBA8888 CPU-readable plane");
+    switch (source.geometry.alphaMode) {
+    case AlphaMode::Opaque: case AlphaMode::Straight: case AlphaMode::Premultiplied: break;
+    default: return reject("the protected frame has an unknown alpha mode");
+    }
+    switch (source.geometry.transform.rotation) {
+    case Rotation::Rotate0: case Rotation::Rotate90:
+    case Rotation::Rotate180: case Rotation::Rotate270: break;
+    default: return reject("the protected frame has an unknown transform");
+    }
+    // The existing RFB source grid is unchanged; valid transforms remain
+    // metadata. The protection operation never silently rotates the mask.
+    const double dpr = source.geometry.devicePixelRatio;
+    if (!std::isfinite(dpr) || dpr <= 0.0
+        || dpr > std::numeric_limits<std::uint16_t>::max() / (kWatermarkMaxFontPointSize * (96.0 / 72.0)))
+        return reject("the protected frame has invalid device pixel ratio");
+    if (!validTiming(source.timing) || !validDamage(source.damage))
+        return reject("the protected frame has invalid content timing or damage metadata");
 
     const auto width = static_cast<std::size_t>(source.geometry.size.width);
     const auto height = static_cast<std::size_t>(source.geometry.size.height);
-    // Validate the mapped plane before handing a raw pointer to the painter.
-    // External FrameStorage can expose a CPU mapping without Core validating it.
-    constexpr auto maxDimension = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    constexpr auto maxDimension = static_cast<std::size_t>(std::numeric_limits<std::uint16_t>::max());
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    // Qt 5 QByteArray::resize takes int; Qt 6 takes qsizetype.
-    constexpr auto maxBuffer = maxDimension;
+    constexpr auto maxBuffer = static_cast<std::size_t>(std::numeric_limits<int>::max());
 #else
     constexpr auto maxBuffer = static_cast<std::size_t>(std::numeric_limits<qsizetype>::max());
 #endif
-    const auto plane = source.storage->mapRead(0);
+    // Keep the protected CPU allocation bounded independently of Qt's address
+    // size. 256 MiB admits 8K RGBA and the prior 16Kx4K range; larger protected
+    // surfaces are not qualified by this slice.
+    constexpr std::size_t maxProtectedBytes = 256U * 1024U * 1024U;
     if (width == 0 || height == 0 || width > maxDimension || height > maxDimension
-        || width > maxBuffer / 4U || !plane || !plane->data
-        || plane->stride < width * 4U || plane->stride > maxBuffer / height
-        || plane->bytes < plane->stride * height) {
-        error = QStringLiteral("the watermark could not read the captured frame plane");
+        || width > maxBuffer / 4U)
+        return reject("the protected frame has invalid dimensions");
+    const auto tight = width * 4U;
+    if (tight > maxBuffer / height || tight > maxProtectedBytes / height
+        || !validMask(mask, width, height))
+        return reject("the protected frame exceeds its bounds or has unknown mask authority");
+    const auto plane = source.storage->mapRead(0);
+    if (!plane || !plane->data || plane->stride < tight
+        || plane->stride > (std::size_t{1} << 24)
+        || plane->stride > maxBuffer / height
+        || plane->bytes < plane->stride * height)
+        return reject("the protected frame could not read the complete captured frame plane");
+    view = {*plane, width, height, tight};
+    return true;
+}
+
+bool decorate(const WatermarkPolicy &policy, const ProtectedMask &mask,
+              const hyremote::RemoteFrame &source, const ProtectedPlane &view,
+              hyremote::RemoteFrame &decorated, QString &error)
+{
+    // Own only tight visible pixels; do not copy a source's padding or expose
+    // its straight-alpha hidden RGB. Reuse the exact RFB black-compositing
+    // rule shared by Raw, TRLE and visible damage comparison.
+    QByteArray pixels;
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    pixels.resize(static_cast<int>(view.stride * view.height));
+#else
+    pixels.resize(static_cast<qsizetype>(view.stride * view.height));
+#endif
+    if (static_cast<std::size_t>(pixels.size()) != view.stride * view.height) {
+        error = QStringLiteral("the protected frame could not allocate owned pixels");
         return false;
     }
-
-    WatermarkFrameView view;
-    view.rgba = reinterpret_cast<const uchar *>(plane->data);
-    view.stride = static_cast<qsizetype>(plane->stride);
-    view.width = static_cast<int>(source.geometry.size.width);
-    view.height = static_cast<int>(source.geometry.size.height);
-    view.premultiplied = source.geometry.alphaMode == hyremote::AlphaMode::Premultiplied;
-    view.devicePixelRatio = source.geometry.devicePixelRatio > 0.0F
-                                ? static_cast<double>(source.geometry.devicePixelRatio)
-                                : 1.0;
-
-    QByteArray composed;
-    if (!composeWatermark(policy, view, composed, error)) {
-        if (error.isEmpty())
-            error = QStringLiteral("the watermark compositor produced no frame");
-        return false;
+    auto *dst = reinterpret_cast<std::uint8_t *>(pixels.data());
+    for (std::size_t y = 0; y < view.height; ++y) {
+        const auto *row = reinterpret_cast<const std::uint8_t *>(view.source.data) + y * view.source.stride;
+        auto *out = dst + y * view.stride;
+        for (std::size_t x = 0; x < view.width; ++x) {
+            if (source.geometry.alphaMode == hyremote::AlphaMode::Premultiplied
+                && (row[x * 4] > row[x * 4 + 3] || row[x * 4 + 1] > row[x * 4 + 3]
+                    || row[x * 4 + 2] > row[x * 4 + 3])) {
+                error = QStringLiteral("the protected frame has malformed premultiplied pixels");
+                return false;
+            }
+            for (std::size_t c = 0; c < 3; ++c)
+                out[x * 4 + c] = rfbOpaqueChannel(row[x * 4 + c], row[x * 4 + 3],
+                                                   source.geometry.alphaMode);
+            out[x * 4 + 3] = 255;
+        }
     }
-
-    // The composited QByteArray ALREADY owns the exact final pixels. Moving
-    // it into an immutable CPU FrameStorage avoids a redundant allocation and
-    // whole-frame memcpy. Invalid output never reaches the transport.
+    // The policy admits only explicit source-grid rectangles. Replace
+    // protected content with opaque black BEFORE the authorized watermark.
+    for (const auto &r : mask.rectangles) {
+        for (std::size_t y = static_cast<std::size_t>(r.y); y < static_cast<std::size_t>(r.y) + r.height; ++y) {
+            auto *out = dst + y * view.stride + static_cast<std::size_t>(r.x) * 4;
+            for (std::size_t x = 0; x < r.width; ++x) {
+                std::memset(out + x * 4, 0, 3);
+                out[x * 4 + 3] = 255;
+            }
+        }
+    }
+    if (policy.enabled
+        && !paintOwnedOpaqueWatermark(policy, pixels, static_cast<int>(view.width),
+                                      static_cast<int>(view.height), source.geometry.devicePixelRatio, error))
+        return false;
     auto storage = WatermarkByteArrayFrameStorage::adopt(
-        std::move(composed), plane->stride, source.geometry.size.height);
+        std::move(pixels), view.stride, view.height);
     if (!storage) {
-        error = QStringLiteral("the watermark compositor produced invalid owned frame storage");
+        error = QStringLiteral("the protected compositor produced invalid owned frame storage");
         return false;
     }
-
-    // Identity, geometry and timing remain those of the captured frame.
-    // The RFB worker must NOT trust the source's Regions metadata for the
-    // recomposed picture: this decorator can change pixels outside the
-    // source region, and the worker derives exact delivered RGB damage.
     decorated = source;
+    decorated.geometry.alphaMode = hyremote::AlphaMode::Opaque;
     decorated.storage = std::move(storage);
     return true;
 }
@@ -149,6 +287,8 @@ struct WatermarkReuseCache
     std::weak_ptr<const hyremote::FrameStorage> source;
     std::weak_ptr<const hyremote::FrameStorage> decorated;
     hyremote::FrameGeometry geometry;
+    std::size_t sourceStride = 0;
+    std::size_t sourceBytes = 0;
     bool ready = false;
 };
 
@@ -168,53 +308,70 @@ bool sameWatermarkGeometry(const hyremote::FrameGeometry &a,
 
 RfbFrameDecorator makeWatermarkFrameDecorator(const WatermarkPolicy &policy)
 {
-    if (!policy.enabled)
+    // The present production host has a real watermark policy but no mask
+    // configuration authority. The no-mask choice is explicit, not unknown.
+    return makeProtectedFrameDecorator(policy, {ProtectedMaskAuthority::NoMask, {}});
+}
+
+RfbFrameDecorator makeProtectedFrameDecorator(const WatermarkPolicy &policy, ProtectedMask mask)
+{
+    if (!policy.enabled && mask.authority == ProtectedMaskAuthority::NoMask
+        && mask.rectangles.empty())
         return {};
 
-    // Capture the immutable policy separately for each configured Runtime
-    // session. This never reuses pixels between watermark policies, runs, or
-    // different source storage/geometry, and introduces no global cache.
     auto cache = std::make_shared<WatermarkReuseCache>();
-    return [policy, cache](const hyremote::RemoteFrame &source, hyremote::RemoteFrame &decorated,
-                           QString &error) {
+    return [policy, mask = std::move(mask), cache](const hyremote::RemoteFrame &source,
+                             hyremote::RemoteFrame &decorated, QString &error) {
         std::lock_guard<std::mutex> guard(cache->mutex);
-        if (source.storage && cache->ready
-            && sameWatermarkGeometry(cache->geometry, source.geometry)) {
-            const auto previousSource = cache->source.lock();
-            const auto previousDecorated = cache->decorated.lock();
-            if (previousSource && previousSource == source.storage && previousDecorated) {
-                // Only the immutable pixels are shared. Always copy THIS
-                // frame's id, request time, PTS, damage and metadata instead
-                // of replaying an old RemoteFrame as a new completion.
-                decorated = source;
-                decorated.storage = previousDecorated;
-                HYREMOTE_P1_COUNT(WatermarkReuse);
-                error.clear();
-                return true;
-            }
-        }
-
-        bool composed = false;
-        {
-            // CPU-clock duration includes source copy, Qt painter and
-            // immutable storage wrapping. Failed paint still costs CPU.
-            // This scope excludes the cache hit path entirely.
-            HYREMOTE_P1_SCOPE(WatermarkCompose);
-            composed = decorate(policy, source, decorated, error);
-        }
-        if (!composed) {
+        const auto fail = [&cache]() {
             cache->ready = false;
             cache->source.reset();
             cache->decorated.reset();
-            return false; // fail closed; never serve cached or unmarked pixels
+            return false;
+        };
+        if (&source == &decorated) {
+            error = QStringLiteral("the protected frame cannot alias its source");
+            return fail();
         }
-
-        cache->source = source.storage;
-        cache->decorated = decorated.storage;
-        cache->geometry = source.geometry;
-        cache->ready = true;
-        error.clear();
-        return true;
+        decorated = {};
+        try {
+            // Validate each frame, even when its immutable pixel anchor can
+            // be reused. Fresh corrupt PTS, damage or mapping cannot replay
+            // an older qualified output.
+            ProtectedPlane plane;
+            if (!readProtectedPlane(source, mask, plane, error))
+                return fail();
+            if (cache->ready && sameWatermarkGeometry(cache->geometry, source.geometry)
+                && cache->sourceStride == plane.source.stride && cache->sourceBytes == plane.source.bytes) {
+                const auto previousSource = cache->source.lock();
+                const auto previousDecorated = cache->decorated.lock();
+                if (previousSource && previousSource == source.storage && previousDecorated) {
+                    decorated = source;
+                    decorated.geometry.alphaMode = hyremote::AlphaMode::Opaque;
+                    decorated.storage = previousDecorated;
+                    HYREMOTE_P1_COUNT(WatermarkReuse);
+                    error.clear();
+                    return true;
+                }
+            }
+            {
+                HYREMOTE_P1_SCOPE(WatermarkCompose);
+                if (!decorate(policy, mask, source, plane, decorated, error))
+                    return fail();
+            }
+            cache->source = source.storage;
+            cache->decorated = decorated.storage;
+            cache->geometry = source.geometry;
+            cache->sourceStride = plane.source.stride;
+            cache->sourceBytes = plane.source.bytes;
+            cache->ready = true;
+            error.clear();
+            return true;
+        } catch (...) {
+            decorated = {};
+            error = QStringLiteral("the protected frame could not be safely prepared");
+            return fail();
+        }
     };
 }
 

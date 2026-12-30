@@ -123,36 +123,11 @@ void drawTiledWatermark(QPainter &painter, const QSizeF &size, const QString &te
 
 }  // namespace
 
-bool composeWatermark(const WatermarkPolicy &policy, const WatermarkFrameView &frame,
-                      QByteArray &destination, QString &error)
+// Both the existing compositor and the protected-frame path share the same
+// actual painting and fit checks. The protected path already owns its bytes.
+static bool paintWatermark(const WatermarkPolicy &policy, const WatermarkFrameView &frame,
+                           QByteArray &destination, QString &error)
 {
-    if (!policy.enabled)
-        return false;
-
-    if (!frame.rgba || frame.width <= 0 || frame.height <= 0
-        || static_cast<qsizetype>(frame.width) > std::numeric_limits<qsizetype>::max() / 4
-        || frame.stride < static_cast<qsizetype>(frame.width) * 4) {
-        error = QStringLiteral("the frame view cannot be watermarked (missing or malformed RGBA plane)");
-        return false;
-    }
-    if (frame.stride > static_cast<qsizetype>(1) << 24 || frame.height > (1 << 16)
-        || frame.stride > std::numeric_limits<qsizetype>::max() / frame.height) {
-        error = QStringLiteral("the frame view is too large to watermark within the protocol baseline");
-        return false;
-    }
-
-    const qsizetype total = frame.stride * frame.height;
-    destination.resize(total);
-    if (destination.size() != total) {
-        error = QStringLiteral("the compositor could not allocate the watermarked frame");
-        return false;
-    }
-    for (int row = 0; row < frame.height; ++row) {
-        std::memcpy(destination.data() + static_cast<qsizetype>(row) * frame.stride,
-                    frame.rgba + static_cast<qsizetype>(row) * frame.stride,
-                    static_cast<std::size_t>(frame.stride));
-    }
-
     QImage image(reinterpret_cast<uchar *>(destination.data()), frame.width, frame.height, frame.stride,
                  frame.premultiplied ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888);
     if (image.isNull()) {
@@ -197,6 +172,58 @@ bool composeWatermark(const WatermarkPolicy &policy, const WatermarkFrameView &f
 
     painter.end();
     return true;
+}
+
+bool composeWatermark(const WatermarkPolicy &policy, const WatermarkFrameView &frame,
+                      QByteArray &destination, QString &error)
+{
+    if (!policy.enabled)
+        return false;
+
+    if (!frame.rgba || frame.width <= 0 || frame.height <= 0
+        || static_cast<qsizetype>(frame.width) > std::numeric_limits<qsizetype>::max() / 4
+        || frame.stride < static_cast<qsizetype>(frame.width) * 4) {
+        error = QStringLiteral("the frame view cannot be watermarked (missing or malformed RGBA plane)");
+        return false;
+    }
+    if (frame.stride > static_cast<qsizetype>(1) << 24 || frame.height > (1 << 16)
+        || frame.stride > std::numeric_limits<qsizetype>::max() / frame.height) {
+        error = QStringLiteral("the frame view is too large to watermark within the protocol baseline");
+        return false;
+    }
+
+    const qsizetype total = frame.stride * frame.height;
+    destination.resize(total);
+    if (destination.size() != total) {
+        error = QStringLiteral("the compositor could not allocate the watermarked frame");
+        return false;
+    }
+    for (int row = 0; row < frame.height; ++row) {
+        std::memcpy(destination.data() + static_cast<qsizetype>(row) * frame.stride,
+                    frame.rgba + static_cast<qsizetype>(row) * frame.stride,
+                    static_cast<std::size_t>(frame.stride));
+    }
+
+    return paintWatermark(policy, frame, destination, error);
+}
+
+bool paintOwnedOpaqueWatermark(const WatermarkPolicy &policy, QByteArray &pixels,
+                               int width, int height, double devicePixelRatio, QString &error)
+{
+    // Private protected-frame caller owns tight RGBA. No source pixels or row
+    // padding are held across this entry point, and no second copy is needed.
+    const auto maxBytes = static_cast<qsizetype>(std::numeric_limits<qsizetype>::max());
+    if (!policy.enabled || width <= 0 || height <= 0
+        || static_cast<qsizetype>(width) > maxBytes / 4
+        || static_cast<qsizetype>(width) * 4 > maxBytes / height
+        || pixels.size() != static_cast<qsizetype>(width) * 4 * height
+        || !std::isfinite(devicePixelRatio) || devicePixelRatio <= 0.0) {
+        error = QStringLiteral("the owned protected frame is not tight opaque RGBA");
+        return false;
+    }
+    const WatermarkFrameView view{nullptr, static_cast<qsizetype>(width) * 4,
+                                  width, height, false, devicePixelRatio};
+    return paintWatermark(policy, view, pixels, error);
 }
 
 }  // namespace HyRemote::detail
