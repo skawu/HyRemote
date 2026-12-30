@@ -75,13 +75,22 @@ struct EventRecorder
 
     mutable std::mutex mutex;
     std::vector<hyremote::TransportEventCode> codes;
+    std::vector<std::pair<QString,bool>> sessions;
+    void recordSession(const QString &id, bool connected) {
+        std::lock_guard<std::mutex> lock(mutex);
+        sessions.emplace_back(id, connected);
+    }
+    auto sessionEvents() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return sessions;
+    }
 };
 
 bool readExact(QTcpSocket &socket, int count, QByteArray &out)
 {
     out.clear();
     while (out.size() < count) {
-        if (!socket.waitForReadyRead(5000))
+        if (!socket.bytesAvailable() && !socket.waitForReadyRead(5000))
             return false;
         out += socket.read(count - out.size());
     }
@@ -139,6 +148,7 @@ bool readSecurityResult(QTcpSocket &socket, std::uint32_t &result)
 // Starts a transport with the given security configuration on an OS-assigned port and connects a client to it.
 struct Fixture
 {
+    quint16 port = 0;
     std::unique_ptr<hyremote::Transport> transport;
     std::unique_ptr<QTcpSocket> client;
     std::shared_ptr<EventRecorder> events = std::make_shared<EventRecorder>();
@@ -153,6 +163,12 @@ bool startFixture(Fixture &fixture, const QByteArray &password, bool authenticat
     RfbSecurityConfig security;
     security.vncAuthenticationRequired = authenticationRequired;
     security.password = password;
+    security.initialFramebufferWidth = 16;
+    security.initialFramebufferHeight = 16;
+    fixture.port = port;
+    security.clientSessionObserver = [events = fixture.events](const QString &id, bool connected) {
+        events->recordSession(id, connected);
+    };
 
     fixture.transport = HyRemote::detail::createRfbTransport(QHostAddress::LocalHost, port, security);
     if (!fixture.transport)
@@ -222,6 +238,60 @@ void testCorrectCredentialSucceeds()
     // Success is not reported as a rejection, and the configured type was the only one offered.
     CHECK(!fixture.events->saw(hyremote::TransportEventCode::AuthenticationRejected));
     stopFixture(fixture);
+}
+
+void testAnonymousSessionAdmissions()
+{
+    Fixture fixture;
+    if (!startFixture(fixture, QByteArrayLiteral("s3cret!"), true)) {
+        CHECK(false); return;
+    }
+    auto waitSize = [&](size_t n) {
+        for (int i=0; i<300 && fixture.events->sessionEvents().size()<n; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return fixture.events->sessionEvents().size()==n;
+    };
+    auto admit = [](QTcpSocket &client) {
+        std::uint32_t result=1;
+        if (!completeHandshake(client,QByteArrayLiteral("s3cret!"),result) || result!=0)
+            return false;
+        writeType(client,1); // ClientInit shared; admission occurs only after ServerInit.
+        QByteArray init;
+        return readExact(client,24,init);
+    };
+    CHECK(fixture.events->sessionEvents().empty());
+    CHECK(admit(*fixture.client)); CHECK(waitSize(1));
+    QTcpSocket second;
+    second.connectToHost(QHostAddress::LocalHost,fixture.port);
+    CHECK(second.waitForConnected(2000)); CHECK(admit(second)); CHECK(waitSize(2));
+    const auto joined=fixture.events->sessionEvents();
+    if (joined.size()==2) {
+        CHECK(!joined[0].first.isEmpty() && !joined[1].first.isEmpty());
+        CHECK(joined[0].first!=joined[1].first && joined[0].second && joined[1].second);
+    }
+    QTcpSocket rejected;
+    rejected.connectToHost(QHostAddress::LocalHost,fixture.port);
+    CHECK(rejected.waitForConnected(2000));
+    std::uint32_t wrong=0;
+    CHECK(completeHandshake(rejected,QByteArrayLiteral("wr0ng!!!"),wrong) && wrong!=0);
+    CHECK(disconnectedWithin(rejected,5000)); CHECK(fixture.events->sessionEvents().size()==2);
+    second.abort(); CHECK(waitSize(3));
+    fixture.client->abort(); CHECK(waitSize(4));
+    const auto ended=fixture.events->sessionEvents();
+    if (joined.size()==2 && ended.size()==4) {
+        CHECK(ended[2].first==joined[1].first && !ended[2].second);
+        CHECK(ended[3].first==joined[0].first && !ended[3].second);
+    }
+    QTcpSocket again;
+    again.connectToHost(QHostAddress::LocalHost,fixture.port);
+    CHECK(again.waitForConnected(2000)); CHECK(admit(again)); CHECK(waitSize(5));
+    const auto rejoined=fixture.events->sessionEvents();
+    if (rejoined.size()==5 && joined.size()==2)
+        CHECK(rejoined[4].first!=joined[0].first && rejoined[4].first!=joined[1].first);
+    fixture.transport->stop(); CHECK(waitSize(6));
+    const auto stopped=fixture.events->sessionEvents();
+    if (stopped.size()==6 && rejoined.size()==5)
+        CHECK(stopped[5].first==rejoined[4].first && !stopped[5].second);
 }
 
 void testWrongCredentialIsRejected()
@@ -295,6 +365,10 @@ int main(int argc, char *argv[])
     QCoreApplication application(argc, argv);
 
     testCorrectCredentialSucceeds();
+    testAnonymousSessionAdmissions();
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+    CHECK(HyRemote::detail::runRfbWorkerRetirementRegression());
+#endif
     testWrongCredentialIsRejected();
     testSelectingNoneIsRefused();
     testStalledClientIsClosedByTheHandshakeBound();

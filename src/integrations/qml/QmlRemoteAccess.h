@@ -61,6 +61,10 @@ class QmlRemoteAccess : public QObject, public QQmlParserStatus
     Q_PROPERTY(int effectivePort READ effectivePort NOTIFY effectiveEndpointChanged)
     Q_PROPERTY(State state READ state NOTIFY stateChanged)
     Q_PROPERTY(quint64 connectedClientCount READ connectedClientCount NOTIFY connectedClientCountChanged)
+    // Current anonymous RFB membership; revision gaps require replacing the set.
+    Q_PROPERTY(QStringList clientSessionIds READ clientSessionIds NOTIFY clientSessionsChanged)
+    Q_PROPERTY(quint64 clientSessionRevision READ clientSessionRevision NOTIFY clientSessionsChanged)
+    Q_PROPERTY(bool clientSessionsResync READ clientSessionsResync NOTIFY clientSessionsChanged)
     Q_PROPERTY(QString errorString READ errorString NOTIFY errorChanged)
     Q_PROPERTY(ErrorCode errorCode READ errorCode NOTIFY errorChanged)
     Q_PROPERTY(bool recoverableError READ recoverableError NOTIFY errorChanged)
@@ -145,6 +149,9 @@ public:
     int effectivePort() const noexcept;
     State state() const noexcept;
     quint64 connectedClientCount() const noexcept;
+    QStringList clientSessionIds() const { return m_clientSessionIds; }
+    quint64 clientSessionRevision() const noexcept { return m_clientSessionRevision; }
+    bool clientSessionsResync() const noexcept { return m_clientSessionsResync; }
     QString errorString() const;
     ErrorCode errorCode() const noexcept;
     bool recoverableError() const noexcept;
@@ -168,6 +175,7 @@ signals:
     void effectiveEndpointChanged();
     void stateChanged();
     void connectedClientCountChanged();
+    void clientSessionsChanged();
     void errorChanged();
 
 private:
@@ -188,6 +196,8 @@ private:
     void unsubscribeFromRuntimeNotifications();
     void dispatchRuntimeNotification(void (QmlRemoteAccess::*apply)());
     void refreshRuntimeEndpoint();
+    struct ClientSessionMailbox;
+    void drainClientSessions(const std::shared_ptr<ClientSessionMailbox> &mailbox);
     void applyRuntimeEndpoint(const ::HyRemote::Runtime::RuntimeStatusSnapshot &snapshot);
     void publishEffectiveEndpoint();
     void applyRuntimeState();
@@ -217,6 +227,11 @@ private:
     QString m_notifiedEffectiveListenAddress;
     int m_notifiedEffectivePort = 0;
     quint64 m_connectedClientCount = 0;
+    std::shared_ptr<ClientSessionMailbox> m_clientSessionMailbox;
+    QStringList m_clientSessionIds;
+    quint64 m_clientSessionRevision = 0;
+    quint64 m_clientSessionGeneration = 0;
+    bool m_clientSessionsResync = true;
     ErrorCode m_errorCode = NoError;
     QString m_errorString;
     bool m_recoverableError = false;

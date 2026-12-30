@@ -29,6 +29,7 @@
 #include "../hyaccesstypes_p.h"
 
 #include <QHostAddress>
+#include <QStringList>
 
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,9 @@ struct RuntimeStatusSnapshot
     std::optional<quint16> effectivePort;
     std::size_t connectedClientCount = 0;
     std::optional<Error> lastError;
+    QStringList anonymousSessionIds;
+    std::uint64_t sessionRevision = 0;
+    std::uint64_t sessionGeneration = 0;
 };
 
 inline bool operator==(const RuntimeStatusSnapshot &a, const RuntimeStatusSnapshot &b)
@@ -57,7 +61,9 @@ inline bool operator==(const RuntimeStatusSnapshot &a, const RuntimeStatusSnapsh
             && a.lastError->recoverable == b.lastError->recoverable);
     return a.state == b.state && a.effectiveListenAddress == b.effectiveListenAddress
         && a.effectivePort == b.effectivePort
-        && a.connectedClientCount == b.connectedClientCount && sameError;
+        && a.connectedClientCount == b.connectedClientCount && sameError
+        && a.anonymousSessionIds == b.anonymousSessionIds && a.sessionRevision == b.sessionRevision
+        && a.sessionGeneration == b.sessionGeneration;
 }
 
 struct RuntimeStatusNotification

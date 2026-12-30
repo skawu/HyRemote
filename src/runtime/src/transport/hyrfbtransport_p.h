@@ -3,6 +3,7 @@
 
 #include <QByteArray>
 #include <QHostAddress>
+#include <QString>
 
 #include <chrono>
 #include <cstdint>
@@ -98,6 +99,10 @@ struct RfbSecurityConfig
     // This remains Runtime-private; standalone transports need no callback.
     std::function<void()> frameFullRefreshObserver;
     RfbUpdateWrittenObserver frameUpdateWrittenObserver;
+    // Anonymous per-admission token, never the socket, credentials or trace identity.
+    // Worker-only observation, immediately before the matching Core lifecycle event.
+    // No user code or transport re-entry may run here.
+    std::function<void(const QString &sessionId, bool connected)> clientSessionObserver;
 };
 
 // Creates the product's bounded, dependency-light RFB correctness transport. The concrete type is
@@ -108,6 +113,9 @@ struct RfbSecurityConfig
 // release the single-flight token; not installed as product API.
 HYREMOTE_REMOTEACCESS_EXPORT bool runRfbNotificationPostFailureRegression();
 HYREMOTE_REMOTEACCESS_EXPORT bool runRfbSettleBoundaryRegression();
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+HYREMOTE_REMOTEACCESS_EXPORT bool runRfbWorkerRetirementRegression();
+#endif
 
 HYREMOTE_REMOTEACCESS_EXPORT std::unique_ptr<hyremote::Transport> createRfbTransport(
     const QHostAddress &listenAddress,

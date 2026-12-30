@@ -87,9 +87,27 @@ if (!subscription.isValid()) {
 subscription.reset();
 ```
 
-`status()` 和订阅返回同源 Runtime 状态、实际绑定地址/端口、聚合连接数及产品级错误。只在 Running 且确有监听时提供有效端点；`0.0.0.0` 是绑定通配符，不是客户端应连接的地址，更不表示公网可达。回调在宿主应用线程的 Qt 事件循环中投递初始及去重后的状态；句柄移动转移所有权，销毁或 `reset()` 会撤销已排队回调，`RemoteAccess` 销毁同样撤销。它是有界当前状态观察，不是逐客户端事件审计流，事件循环堆积时可能舍弃较旧快照。Running 不等于有连接；连接数量不表示身份或授权。旧查询方法保持不变。QML 等入口仍使用本页原有方式，不把此 C++ 研发展开视为新平台资格。
+`status()` 和订阅返回同源 Runtime 状态、实际绑定地址/端口、聚合连接数及产品级错误。只在 Running 且确有监听时提供有效端点；`0.0.0.0` 是绑定通配符，不是客户端应连接的地址，更不表示公网可达。回调在宿主应用线程的 Qt 事件循环中投递初始及去重后的状态；句柄移动转移所有权，销毁或 `reset()` 会撤销已排队回调，`RemoteAccess` 销毁同样撤销。它是有界当前状态观察，不是逐客户端事件审计流，事件循环堆积时可能舍弃较旧快照。Running 不等于有连接；连接数量不表示身份或授权。旧查询方法保持不变。不把此研发展开视为新平台资格。
 
-**QML**：在现有窗口内加入以下对象，`configPath` 是应用提供的实际路径。完成配置后再通过应用的启用操作设置 `access.enabled = true`；停止设置为 false。
+**V0.3.7.0 develop 匿名会话观察（尚未正式发行）**：使用与状态相同的宿主线程、实际 RFB 接纳/断开事实。每次接纳产生新的临时随机标识；重连不是原会话，拒绝认证不产生标识。以下代码在已有 `remote` 对象启动前注册：
+
+```cpp
+QStringList activeSessions;
+auto sessions = remote.subscribeClientSessionsChanged(
+    [&activeSessions](const HyRemote::RemoteAccess::ClientSessions &value) {
+        // resync=true：初次订阅或中间成员变化未被完整观察；幂等替换集合。
+        // resync=false：相邻 revision，可对比前后集合获知匿名接纳/断开。
+        activeSessions = value.ids;
+    });
+if (!sessions.isValid())
+    activeSessions = remote.clientSessions().ids;
+// 退出或释放 UI 前，停止观察：
+sessions.reset();
+```
+
+它是当前成员观察而不是身份/授权记录或可靠审计流；队列最多保留64个快照，拥塞后的 revision 跳变显式标记 resync。停止/重绑/新运行撤销未投递的旧代成员快照，新代初次观察标记 resync，不能使用标识执行管理或断开动作，也不得关联真实用户。旧查询和订阅 ABI 保持不变。
+
+**QML（develop SDK）**：在现有窗口内加入以下对象，`configPath` 是应用提供的实际路径。完成配置后再通过应用的启用操作设置 `access.enabled = true`；停止设置为 false。
 
 ```qml
 import HyRemote
@@ -106,11 +124,14 @@ RemoteAccess {
     watermarkText: "内部资料"
     onStateChanged: console.log("Remote state:", state)
     onConnectedClientCountChanged: console.log("Clients:", connectedClientCount)
+    // 以下为 develop 新SDK：替换匿名集合，revision 跳变时需重新同步。
+    property var anonymousCurrent: []
+    onClientSessionsChanged: anonymousCurrent = clientSessionIds
     onErrorChanged: console.log("Remote error code:", errorCode)
 }
 ```
 
-状态与连接数量可直接绑定到应用标签，错误可显示 `errorString`；不要把完整报告或文件内容输出到公开日志。
+V0.3.6.0 应省略 anonymousCurrent 属性与 onClientSessionsChanged 处理器。develop QML 路径同样最多保留64个成员快照，revision 跳变设置 clientSessionsResync。状态与连接数量可直接绑定到应用标签，错误可显示 `errorString`；不要把完整报告或文件内容输出到公开日志。
 
 **Generic / QPA**：在宿主启动进程的 PowerShell 环境中设置描述文件的实际绝对路径与实例专用状态目录（目录父级须存在、可写），使用下面两条命令之一。将 `MyApp.exe` 替换为实际已部署应用路径：
 
@@ -132,7 +153,7 @@ QPA 使用同样环境，改用：
 
 1. 从宿主确认 `STATE=Running`、`LISTENER_EFFECTIVE`、`SECURITY_PROFILE` 和 `SECURITY_ENABLED`，并核对远程输入未启用。仅运行状态并不意味着客户端已连接。
 2. 使用独立支持传统 VNC 密码认证的 Viewer，输入回环地址和 5921 端口（不同 Viewer 地址格式可能不同），用正确密码连接并确认实际窗口首帧以及静态水印。公共的 HyRemoteTool 不应作为此认证步骤的证明。
-3. C++ 查询或 QML 绑定的 `connectedClientCount` 在连接后反映聚合数量，断开后回落到 0；这个数字不是账户、客户端 IP 或授权记录，也没有逐客户端枚举或断开 API。零代码入口记录实际日志并观察 Viewer 成功或失败。
+3. C++ 查询或 QML 绑定的 `connectedClientCount` 在连接后反映聚合数量，断开后回落到 0；这个数字不是账户、客户端 IP 或授权记录，V0.3.7.0 develop 新增仅匿名当前会话集合，不提供真实客户端身份或断开 API。零代码入口记录实际日志并观察 Viewer 成功或失败。
 4. 断开后使用错误密码重连，预期不接纳连接、不显示画面；再用正确密码接回。禁止用未认证模式掩盖认证失败。
 
 `Unavailable` 表示运行中的命名网卡失去有效 IPv4 地址、监听暂不可用；网卡恢复后可自动重新建立。它不是 `Stopped`。修改配置前必须停止。初次启动失败可返回 Stopped 并保留错误；不可恢复的运行故障可为 Faulted，应停止再修复。

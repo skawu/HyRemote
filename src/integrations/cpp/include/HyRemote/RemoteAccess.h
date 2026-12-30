@@ -1,9 +1,11 @@
 #pragma once
 
 #include <QHostAddress>
+#include <QStringList>
 #include <QString>
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -220,6 +222,19 @@ public:
     // Empty callback, missing dispatcher or exhausted observer capacity returns an invalid handle.
     RemoteAccessStatusSubscription subscribeStatusChanged(
         std::function<void(const RemoteAccessStatus &)> callback);
+
+    // Anonymous, ephemeral RFB admissions. No identity, socket, credentials or authorization.
+    // revision counts membership transitions, not transport frames. resync is true for the
+    // initial sample, new run or whenever bounded delivery skipped one or more transitions. In that case
+    // replace your local set; never infer a complete event history. Stop/rebind retires queued old-run samples.
+    struct ClientSessions {
+        QStringList ids;
+        std::uint64_t revision = 0;
+        bool resync = true;
+    };
+    ClientSessions clientSessions() const;
+    RemoteAccessStatusSubscription subscribeClientSessionsChanged(
+        std::function<void(const ClientSessions &)> callback);
 
     // #335: bounded support report from the one Shared Runtime diagnostic snapshot/formatter.
     // The report contains product-support facts only and never exposes backend objects, credential

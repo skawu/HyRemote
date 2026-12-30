@@ -948,6 +948,21 @@ struct AccessInstance::Impl
     // synchronously inside start()/stop(), so an observer would otherwise never see those two states.
     // Every other state is read from the Core Session, so no second state machine exists here.
     RuntimeNotificationSink notifications;
+    mutable std::mutex clientSessionsMutex;
+    QStringList clientSessions;
+    std::uint64_t clientSessionRevision = 0;
+    std::uint64_t clientSessionGeneration = 0;
+    void clearClientSessions()
+    {
+        const std::lock_guard<std::mutex> lock(clientSessionsMutex);
+        // A teardown/recomposition retires the previous run even when its last
+        // membership happened to be empty. Its queued observations are obsolete.
+        ++clientSessionGeneration;
+        if (!clientSessions.isEmpty()) {
+            clientSessionRevision += static_cast<std::uint64_t>(clientSessions.size());
+            clientSessions.clear();
+        }
+    }
     std::optional<AccessState> transitionState;
     std::shared_ptr<std::atomic<bool>> runActive;
     std::uint64_t lastFailureRevision = 0;
@@ -1119,6 +1134,7 @@ struct AccessInstance::Impl
         if (runActive)
             runActive->store(false, std::memory_order_release);
 
+        clearClientSessions();
         if (!session) {
             inputSink.reset();
             cursorReceiverStop.request();
@@ -1188,6 +1204,12 @@ struct AccessInstance::Impl
         RuntimeStatusSnapshot result;
         result.state = projectedState();
         result.connectedClientCount = connectedClients->load(std::memory_order_relaxed);
+        {
+            const std::lock_guard<std::mutex> lock(clientSessionsMutex);
+            result.anonymousSessionIds = clientSessions;
+            result.sessionRevision = clientSessionRevision;
+            result.sessionGeneration = clientSessionGeneration;
+        }
         result.lastError = effectiveError();
         if (result.state == AccessState::Running) {
             result.effectiveListenAddress = boundAddress();
@@ -2113,6 +2135,21 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
         if (auto gate = weak.lock())
             gate->noteFrameChange(changed);
     };
+    // Create the run guard before the private transport factory receives its callback.
+    runActive = std::make_shared<std::atomic<bool>>(false);
+    effectiveSecurity.clientSessionObserver = [this, activity = runActive](const QString &id, bool connected) {
+        const std::lock_guard<std::mutex> lock(clientSessionsMutex);
+        if (!activity->load(std::memory_order_acquire))
+            return;
+        const bool present = clientSessions.contains(id);
+        if (connected == present)
+            return;
+        if (connected)
+            clientSessions.append(id);
+        else
+            clientSessions.removeAll(id);
+        ++clientSessionRevision;
+    };
     detail::TransportComponent transport = detail::createDefaultTransport(address, port, effectiveSecurity);
     if (!transport.transport) {
         const QString message = transport.error.isEmpty()
@@ -2124,7 +2161,6 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
 
     // The run's activity token is created before the components are composed so both wrappers can hold it. It is
     // activated immediately before the Session starts and cleared by every teardown.
-    runActive = std::make_shared<std::atomic<bool>>(false);
     const auto observeRuntime = [impl = this] { impl->publishSnapshotNoexcept(true); };
 
     transport.transport = std::make_unique<ClientCountingTransport>(std::move(transport.transport),
@@ -2167,6 +2203,7 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
             setError(ErrorCode::StartFailed, QStringLiteral("HyRemote runtime failed to start"));
 
         freshSession->stop();
+        clearClientSessions();
         return false;
     }
 
