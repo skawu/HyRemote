@@ -843,7 +843,25 @@ public:
         if (m_security.frameDecorator) {
             hyremote::RemoteFrame decorated;
             QString decorationError;
-            if (!m_security.frameDecorator(*frame, decorated, decorationError)) {
+            const auto result = m_security.frameDecorator(*frame, decorated, decorationError);
+            if (result.status == RfbDecorationStatus::WouldBlock) {
+                // No new protected picture: stop all NEW sends of any old
+                // baseline, but keep clients and their actual update demand.
+                // Bytes already submitted to Qt cannot be taken back here.
+                m_observedFrame.reset();
+                m_sharedUpdate.reset();
+                m_lastComparedFrameUnchanged = false;
+                for (auto &entry : m_clients) {
+                    auto &client = *entry.second;
+                    client.settleDeferred = false;
+                    client.settleDeadline = {};
+                    client.lastLargeUpdateSentAt = {};
+                }
+                armSettledUpdateTimer();
+                publishCaptureBackpressure();
+                return; // next successful protected frame forces full baseline
+            }
+            if (!result) {
                 failDecoration(decorationError);
                 return;
             }

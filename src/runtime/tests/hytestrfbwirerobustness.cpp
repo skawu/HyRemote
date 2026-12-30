@@ -1274,7 +1274,7 @@ void testProducerBackedReconnectWatermarkFailsClosed()
     security.initialFramebufferHeight = 128;
     security.releaseIdleFrameBuffers = true;
     security.frameDecorator = [&](const hyremote::RemoteFrame &source,
-                                  hyremote::RemoteFrame &decorated, QString &error) {
+                                  hyremote::RemoteFrame &decorated, QString &error) -> HyRemote::detail::RfbDecorationResult {
         if (failOnNewFrame.load()) {
             error = QStringLiteral("intentional reconnect decorator failure");
             return false;

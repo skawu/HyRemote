@@ -9,10 +9,22 @@
 #include <QGuiApplication>
 #include <QString>
 #include <QTextStream>
+#include <QElapsedTimer>
+#ifdef HYREMOTE_TEST_PROTECTED_RFB
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QtEndian>
+#endif
 
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -35,14 +47,14 @@ using HyRemote::detail::makeWatermarkFrameDecorator;
 constexpr int kWidth = 320;
 constexpr int kHeight = 200;
 
-hyremote::RemoteFrame makeFrame(hyremote::FrameId id = 7)
+hyremote::RemoteFrame makeFrame(hyremote::FrameId id = 7, uchar red = 30)
 {
     auto storage = hyremote::CpuFrameStorage::createSinglePlane(kWidth * 4, kHeight);
     std::byte *plane = storage->mutablePlane(0);
     for (int y = 0; y < kHeight; ++y) {
         for (int x = 0; x < kWidth; ++x) {
             uchar *pixel = reinterpret_cast<uchar *>(plane) + (y * kWidth + x) * 4;
-            pixel[0] = 30;
+            pixel[0] = red;
             pixel[1] = 32;
             pixel[2] = 34;
             pixel[3] = 255;
@@ -532,12 +544,256 @@ void checkTextThatCannotFitIsRefused()
     check(error.contains(QStringLiteral("does not fit")), QStringLiteral("the refusal names the reason"));
 }
 
+using HyRemote::detail::ProtectedBudgetProfile;
+using HyRemote::detail::ProtectedMaskAuthority;
+using HyRemote::detail::RfbDecorationStatus;
+using HyRemote::detail::makeProtectedFrameDecorator;
+
+hyremote::RemoteFrame makeLargeFrame(std::uint32_t width, std::uint32_t height)
+{
+    hyremote::RemoteFrame f = makeFrame();
+    auto owned = hyremote::CpuFrameStorage::createSinglePlane(static_cast<std::size_t>(width) * 4, height);
+    if (!owned || !owned->mutablePlane(0))
+        return {};
+    std::memset(owned->mutablePlane(0), 255, static_cast<std::size_t>(width) * height * 4);
+    f.geometry.size = {width, height};
+    f.storage = std::move(owned);
+    return f;
+}
+
+void checkActualProtectedBudget()
+{
+    auto decorate = makeProtectedFrameDecorator(enabledPolicy(), {ProtectedMaskAuthority::NoMask, {}},
+                                                ProtectedBudgetProfile::Qualification64MiB);
+    QString error;
+    std::array<hyremote::RemoteFrame,3> held{};
+    const auto sharedSource = makeFrame(203);
+    check(decorate(makeFrame(201),held[0],error) && held[0].storage,
+          QStringLiteral("qualified Run reserves first real immutable output"));
+    check(decorate(makeFrame(202),held[1],error) && held[1].storage,
+          QStringLiteral("qualified Run reserves second actual independent output"));
+    check(decorate(sharedSource,held[2],error) && held[2].storage,
+          QStringLiteral("qualified Run reserves third real independent output"));
+    if (!held[0].storage || !held[1].storage || !held[2].storage) return;
+    hyremote::RemoteFrame duplicate, fourth;
+    check(decorate(sharedSource,duplicate,error) && duplicate.storage==held[2].storage,
+          QStringLiteral("same actual storage reuses pixels at three-buffer limit without another reservation"));
+    check(decorate(makeFrame(204),fourth,error).status==RfbDecorationStatus::WouldBlock && !fourth.storage,
+          QStringLiteral("fourth independent allocation returns WouldBlock, no protected output"));
+    auto independent = makeProtectedFrameDecorator(enabledPolicy(), {ProtectedMaskAuthority::NoMask, {}},
+                                                   ProtectedBudgetProfile::Qualification64MiB);
+    check(independent(makeFrame(210),fourth,error) && fourth.storage,
+          QStringLiteral("second Run owns separate actual budget while first is full"));
+    held[2].storage.reset();
+    check(decorate(makeFrame(205),fourth,error).status==RfbDecorationStatus::WouldBlock && !fourth.storage,
+          QStringLiteral("releasing one shared Ref is not last actual storage release"));
+    std::weak_ptr<const hyremote::FrameStorage> weak = duplicate.storage;
+    std::thread released([owned=std::move(duplicate.storage)]() mutable { owned.reset(); });
+    released.join();
+    check(weak.expired() && decorate(makeFrame(206),fourth,error) && fourth.storage,
+          QStringLiteral("last actual storage release from another thread permits next independent frame"));
+
+    // Reserve exactly 64 MiB with two actual 32 MiB immutable RGBA buffers.
+    // Third small frame fails on bytes, not the independent-buffer count.
+    auto byteLimited=makeProtectedFrameDecorator(enabledPolicy(),{ProtectedMaskAuthority::NoMask,{}},
+                                                 ProtectedBudgetProfile::Qualification64MiB);
+    hyremote::RemoteFrame largeA,largeB,small;
+    check(byteLimited(makeLargeFrame(4096,2048),largeA,error) && largeA.storage,
+          QStringLiteral("actual 32 MiB protected first allocation"));
+    check(byteLimited(makeLargeFrame(4096,2048),largeB,error) && largeB.storage,
+          QStringLiteral("actual 64 MiB aggregate protected allocations"));
+    if (largeA.storage && largeB.storage) {
+        check(largeA.storage->mapRead(0)->bytes==32U*1024U*1024U &&
+              largeB.storage->mapRead(0)->bytes==32U*1024U*1024U,
+              QStringLiteral("both actual mapped storage sizes equal reserved 32 MiB each"));
+        check(byteLimited(makeFrame(211),small,error).status==RfbDecorationStatus::WouldBlock && !small.storage,
+              QStringLiteral("aggregate 64 MiB cap prevents third allocation despite slot capacity"));
+        largeA.storage.reset();
+        check(byteLimited(makeFrame(212),small,error) && small.storage,
+              QStringLiteral("actual byte release permits smaller new protected frame"));
+    }
+    largeA.storage.reset();largeB.storage.reset();small.storage.reset();
+    check(byteLimited(makeLargeFrame(8192,2049),small,error).status==RfbDecorationStatus::Invalid &&
+          !small.storage,QStringLiteral("single frame larger than empty qualification budget rejects configuration"));
+    auto impossible=enabledPolicy(); impossible.text=QString(128,QLatin1Char('W'));
+    auto invalid=makeProtectedFrameDecorator(impossible,{ProtectedMaskAuthority::NoMask,{}},
+                                              ProtectedBudgetProfile::Qualification64MiB);
+    for (int i=0;i<4;++i)
+        check(invalid(makeFrame(220+i),small,error).status==RfbDecorationStatus::Invalid && !small.storage,
+              QStringLiteral("failed actual composition returns its provisional allocation without exhausting slot"));
+}
+
+#ifdef HYREMOTE_TEST_PROTECTED_RFB
+QByteArray readProtectedWire(QTcpSocket &socket, qsizetype n)
+{
+    QByteArray b;
+    QElapsedTimer timeout;timeout.start();
+    while(b.size()<n && timeout.elapsed()<3500) {
+        QCoreApplication::processEvents();
+        if(socket.bytesAvailable())b += socket.read(n-b.size());
+        else if(socket.state()!=QAbstractSocket::ConnectedState)break;
+        else socket.waitForReadyRead(15);
+    }
+    return b;
+}
+bool connectProtectedViewer(QTcpSocket &socket, quint16 port)
+{
+    socket.connectToHost(QHostAddress::LocalHost,port);
+    if(!socket.waitForConnected(1500) || readProtectedWire(socket,12)!="RFB 003.008\n")return false;
+    socket.write("RFB 003.008\n",12);socket.flush();
+    const auto count=readProtectedWire(socket,1);
+    if(count.size()!=1 || count.at(0)=='\0')return false;
+    auto types=readProtectedWire(socket,static_cast<unsigned char>(count.at(0)));
+    if(!types.contains(char(1)))return false;
+    socket.write("\1",1);socket.flush();
+    if(readProtectedWire(socket,4)!=QByteArray(4,'\0'))return false;
+    socket.write("\1",1);socket.flush();
+    auto init=readProtectedWire(socket,24);
+    if(init.size()!=24 || qFromBigEndian<quint16>(init.constData())!=kWidth ||
+        qFromBigEndian<quint16>(init.constData()+2)!=kHeight)return false;
+    auto nameBytes=qFromBigEndian<quint32>(init.constData()+20);
+    if(nameBytes>4096 || readProtectedWire(socket,nameBytes).size()!=nameBytes)return false;
+    QByteArray fmt(20,'\0');fmt[4]=32;fmt[5]=24;fmt[7]=1;
+    fmt[9]=fmt[11]=fmt[13]=char(255);fmt[14]=16;fmt[15]=8;
+    QByteArray enc(8,'\0');enc[0]=2;enc[3]=1;
+    if(socket.write(fmt)!=fmt.size() || socket.write(enc)!=enc.size())return false;
+    socket.flush();
+    return true;
+}
+bool requestProtectedFull(QTcpSocket &socket)
+{
+    QByteArray req(10,'\0');req[0]=3;
+    qToBigEndian<quint16>(kWidth,req.data()+6);
+    qToBigEndian<quint16>(kHeight,req.data()+8);
+    if(socket.write(req)!=req.size())return false;
+    socket.flush();
+    return true;
+}
+QByteArray readProtectedFull(QTcpSocket &socket)
+{
+    const auto head=readProtectedWire(socket,4);
+    if(head.size()!=4 || head[0]!=0)return {};
+    const auto n=qFromBigEndian<quint16>(head.constData()+2);
+    if(!n || n>kWidth*kHeight)return {};
+    QByteArray pixels(kWidth*kHeight*4,'\0'), seen(kWidth*kHeight,'\0');
+    int count=0;
+    for(quint16 i=0;i<n;++i){
+        auto r=readProtectedWire(socket,12);
+        if(r.size()!=12 || qFromBigEndian<qint32>(r.constData()+8)!=0)return {};
+        int x=qFromBigEndian<quint16>(r.constData()), y=qFromBigEndian<quint16>(r.constData()+2);
+        int w=qFromBigEndian<quint16>(r.constData()+4), h=qFromBigEndian<quint16>(r.constData()+6);
+        if(!w||!h||x+w>kWidth||y+h>kHeight)return {};
+        auto raw=readProtectedWire(socket,w*h*4);
+        if(raw.size()!=w*h*4)return {};
+        for(int yy=0;yy<h;++yy)for(int xx=0;xx<w;++xx){
+            int target=(y+yy)*kWidth+x+xx,from=(yy*w+xx)*4;
+            if(seen.at(target)!=0)return {};
+            seen[target]=1;++count;
+            pixels[target*4]=raw[from+2];pixels[target*4+1]=raw[from+1];
+            pixels[target*4+2]=raw[from];pixels[target*4+3]=char(255);
+        }
+    }
+    return count==kWidth*kHeight?pixels:QByteArray{};
+}
+bool waitObserved(const std::atomic<int> &count, int expected)
+{
+    QElapsedTimer t;t.start();
+    while(count.load(std::memory_order_acquire)<expected && t.elapsed()<3500){
+        QCoreApplication::processEvents();std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return count.load(std::memory_order_acquire)>=expected;
+}
+void checkActualDualViewerPressureRecovery()
+{
+    auto actual = makeProtectedFrameDecorator(enabledPolicy(),{ProtectedMaskAuthority::NoMask,{}},
+                                              ProtectedBudgetProfile::Qualification64MiB);
+    hyremote::RemoteFrame heldA,heldB;
+    QString error;
+    check(actual(makeFrame(300),heldA,error)&&actual(makeFrame(301),heldB,error),
+          QStringLiteral("two actual protected storage allocations retained before real RFB worker"));
+    if(!heldA.storage||!heldB.storage)return;
+    std::mutex framesMutex;
+    std::vector<hyremote::RemoteFrame> actualServed;
+    std::atomic<int> completed{0}, pressured{0}, invalid{0}, connected{0}, fatal{0};
+    HyRemote::detail::RfbSecurityConfig security;
+    security.initialFramebufferWidth=kWidth;security.initialFramebufferHeight=kHeight;
+    security.frameDecorator=[&](const hyremote::RemoteFrame &source,hyremote::RemoteFrame &out,
+                                QString &why)->HyRemote::detail::RfbDecorationResult {
+        auto result=actual(source,out,why); // production decorator, never inject a fake status
+        if(result.status==RfbDecorationStatus::Completed) {
+            {std::lock_guard<std::mutex> guard(framesMutex);actualServed.push_back(out);}
+            ++completed;
+        }else if(result.status==RfbDecorationStatus::WouldBlock)++pressured;
+        else ++invalid;
+        return result;
+    };
+    QTcpServer lease;
+    if(!lease.listen(QHostAddress::LocalHost,0)){check(false,QStringLiteral("LocalHost port available"));return;}
+    quint16 port=lease.serverPort();lease.close();
+    auto transport=HyRemote::detail::createRfbTransport(QHostAddress::LocalHost,port,security);
+    if(!transport || !transport->start([](const hyremote::InputEvent &) {},
+       [&](const hyremote::TransportEvent &e){
+           if(e.code==hyremote::TransportEventCode::ClientConnected)++connected;
+           if(e.code==hyremote::TransportEventCode::ClientDisconnected)--connected;
+           if(e.code==hyremote::TransportEventCode::FatalFailure)++fatal;
+       })){check(false,QStringLiteral("real LocalHost RFB worker started"));return;}
+    struct Stop {hyremote::Transport *t;~Stop(){t->stop();}} stop{transport.get()};
+    transport->enqueueFrame(makeFrame(302,30));
+    if(!waitObserved(completed,1)){check(false,QStringLiteral("third actual protected output from worker"));return;}
+    QTcpSocket a,b;
+    if(!connectProtectedViewer(a,port)||!connectProtectedViewer(b,port)){
+        check(false,QStringLiteral("two real RFB clients joined"));return;
+    }
+    check(waitObserved(connected,2),QStringLiteral("two actual connected viewers"));
+    QByteArray initial;
+    {std::lock_guard<std::mutex> guard(framesMutex);initial=readPixels(actualServed.front());}
+    if(!requestProtectedFull(a)||!requestProtectedFull(b)){
+        check(false,QStringLiteral("two real initial full requests"));return;
+    }
+    check(!initial.isEmpty()&&initial!=readPixels(makeFrame(999,30)) &&
+          readProtectedFull(a)==initial&&readProtectedFull(b)==initial,
+          QStringLiteral("both actual remote initial pictures equal protected (not raw) pixels"));
+
+    // Three real allocations remain held; the worker's prior frame is
+    // still held by the witness. Force actual allocation refusal, not an
+    // injected return code. After return pending requests cannot use old data.
+    transport->enqueueFrame(makeFrame(303,60));
+    if(!waitObserved(pressured,1)){check(false,QStringLiteral("real worker observed protected allocation pressure"));return;}
+    check(invalid==0&&fatal==0,QStringLiteral("pressure is not damaged-frame failure"));
+    if(!requestProtectedFull(a)||!requestProtectedFull(b)){
+        check(false,QStringLiteral("both real pressure-phase full requests"));return;
+    }
+    const bool oldA=a.waitForReadyRead(160)||a.bytesAvailable()!=0;
+    const bool oldB=b.waitForReadyRead(160)||b.bytesAvailable()!=0;
+    check(!oldA&&!oldB&&connected==2&&fatal==0,QStringLiteral("pressure emits zero new old/raw bytes, keeps both viewers"));
+
+    std::weak_ptr<const hyremote::FrameStorage> gone=heldA.storage;
+    std::thread release([owned=std::move(heldA.storage)]() mutable {owned.reset();});
+    release.join();
+    check(gone.expired(),QStringLiteral("actual last protected storage release on another thread"));
+    transport->enqueueFrame(makeFrame(304,90)); // no new viewer requests
+    if(!waitObserved(completed,2)){check(false,QStringLiteral("new protected allocation after real release"));return;}
+    QByteArray resumed;
+    {std::lock_guard<std::mutex> guard(framesMutex);resumed=readPixels(actualServed.back());}
+    check(!resumed.isEmpty()&&resumed!=initial&&resumed!=readPixels(makeFrame(998,90)) &&
+          readProtectedFull(a)==resumed&&readProtectedFull(b)==resumed&&fatal==0&&connected==2,
+          QStringLiteral("retained requests resume with new protected Full picture on both actual viewers"));
+}
+#endif
+
 }  // namespace
 
 int main(int argc, char **argv)
 {
     QGuiApplication application(argc, argv);
 
+    if (application.arguments().contains(QStringLiteral("--protected-budget-only"))) {
+        checkActualProtectedBudget();
+#ifdef HYREMOTE_TEST_PROTECTED_RFB
+        checkActualDualViewerPressureRecovery();
+#endif
+        return failures == 0 ? 0 : 2;
+    }
     checkDisabledProducesNoDecorator();
     checkCompositionPreservesIdentityAndSource();
     checkOwnedComposedStorageOutlivesSourceAndDropsPaddedRows();
@@ -550,6 +806,10 @@ int main(int argc, char **argv)
     checkProtectedAlphaAndMask();
     checkMetadataCannotReplayCache();
     checkTextThatCannotFitIsRefused();
+    checkActualProtectedBudget();
+#ifdef HYREMOTE_TEST_PROTECTED_RFB
+    checkActualDualViewerPressureRecovery();
+#endif
 
     QTextStream out(stdout);
     out << (failures == 0 ? "watermark frame decorator checks passed\n"

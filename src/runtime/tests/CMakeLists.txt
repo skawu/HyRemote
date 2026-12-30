@@ -186,6 +186,10 @@ if(TARGET Qt6::Gui)
             Qt6::Core
             Qt6::Gui
     )
+    if(HYREMOTE_WITH_VNC AND TARGET Qt6::Network)
+        target_link_libraries(hyremote-watermark-frame-decorator-test PRIVATE Qt6::Network)
+        target_compile_definitions(hyremote-watermark-frame-decorator-test PRIVATE HYREMOTE_TEST_PROTECTED_RFB=1)
+    endif()
     add_test(NAME hyremote-watermark-frame-decorator-test COMMAND hyremote-watermark-frame-decorator-test)
     set_tests_properties(hyremote-watermark-frame-decorator-test PROPERTIES TIMEOUT 60)
 endif()

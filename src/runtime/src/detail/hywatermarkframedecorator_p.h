@@ -26,8 +26,12 @@ struct ProtectedMask {
     ProtectedMaskAuthority authority = ProtectedMaskAuthority::Unknown;
     std::vector<hyremote::Rect> rectangles;
 };
+// The optional-extension qualification budget is not the legacy RFB
+// compatibility profile. Both share the real immutable storage ledger.
+enum class ProtectedBudgetProfile { LegacyRfb, Qualification64MiB };
 RfbFrameDecorator makeProtectedFrameDecorator(const WatermarkPolicy &policy,
-                                               ProtectedMask mask);
+                                               ProtectedMask mask,
+                                               ProtectedBudgetProfile profile = ProtectedBudgetProfile::LegacyRfb);
 
 }  // namespace HyRemote::detail
 
