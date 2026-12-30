@@ -57,8 +57,8 @@ else()
     message(STATUS "  learning/04-qml skipped: declarative HyRemote module unavailable")
 endif()
 
-# 05 QPA intentionally carries the exact Qt 6.8.3 qualification boundary. Do not let that
-# private-ABI version coupling narrow Embedded C++ or QML example builds when QPA is not selected.
+# 05 QPA carries the normal exact Qt 6.8.3 boundary and an explicit, separate
+# Qt 6.12.1 qualification path. Do not narrow C++/QML builds when QPA is not selected.
 if(HYREMOTE_WITH_QPA_PROXY AND TARGET Qt6::Widgets)
     add_subdirectory(learning/05-qpa)
 else()

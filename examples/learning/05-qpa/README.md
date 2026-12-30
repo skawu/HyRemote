@@ -19,7 +19,7 @@ The executable target always links **only `Qt6::Widgets`**. The optional HyRemot
 
 ## 2. Reference compatibility boundary
 
-The V1 Transparent QPA reference package is version-coupled to **Qt 6.8.3 exactly**:
+The normal V1 Transparent QPA reference package is version-coupled to **Qt 6.8.3 exactly**:
 
 - Windows x86_64 -> native `qwindows` delegate;
 - Linux x86_64 -> native `qxcb` delegate.
@@ -27,6 +27,8 @@ The V1 Transparent QPA reference package is version-coupled to **Qt 6.8.3 exactl
 Current production-path capture classification is documented in `docs/internal/qpa-capture-classification-qt-6.8.3.md`.
 
 Do not generalize this example to arbitrary Qt versions, Wayland, EGLFS, foreign/native windows or unsupported custom surfaces without separate compatibility evidence.
+
+**Development qualification only (not release or GA support):** exact Qt 6.12.1 official Linux x86_64 GCC/qxcb A0 and Windows x64 MSVC/qwindows A1 have separate opt-in engineering paths. Other versions/Kits, mixed payloads, native GPU capture and production release are not qualified by this learning example. The installed package must declare the qualification-only profile; the existing deploy helper verifies the actual same-Kit fingerprint. The ordinary 6.8.3 path remains unchanged.
 
 ## 3. Build and install HyRemote with the QPA payload
 
@@ -47,7 +49,7 @@ The SDK keeps its qualified proxy module under its own prefix. Normal applicatio
 
 ## 4. Prove the application is ordinary Qt first
 
-The default example configuration requires only Qt:
+The standalone default example configuration requires only Qt:
 
 ```sh
 cmake -S examples/learning/05-qpa -B build-qpa-example \
@@ -86,6 +88,8 @@ cmake --build build-qpa-deployed --config Release
 cmake --install build-qpa-deployed --config Release
 ```
 
+When explicitly enabled in a standalone build, deployment must find the installed HyRemote CONFIG package and its QPA payload. Missing or mismatched packages fail configuration rather than silently building a native-only application. Repository builds retain their existing default-on behavior when the QPA frontend is selected.
+
 The entire HyRemote packaging integration is:
 
 ```cmake
@@ -97,6 +101,39 @@ hyremote_deploy(TARGET hyremote-qpa-proxy-existing-app QPA)
 The installed package does **not** expose a `HyRemote::QpaPlatform` application target. `hyremote_deploy(... QPA)` resolves the package-owned `qhyremote` payload internally, preserves Qt's normal native application deployment and carries the same shared `HyRemoteRemoteAccess` runtime.
 
 The deployed application must therefore **not require `QT_PLUGIN_PATH` or `QT_QPA_PLATFORM_PLUGIN_PATH`** for normal use.
+
+### Qt 6.12.1 qualification-only installed consumer
+
+Use an **already qualified** SDK prefix built with the matching official Kit, and an isolated new build/install prefix. For Linux A0 (Ninja, Release):
+
+Set the first three path variables to your actual local directories; use a new, separate application install directory.
+
+```sh
+qt_prefix="$HOME/Qt/6.12.1/gcc_64"
+sdk_prefix="$HOME/hyremote-a0-sdk"
+app_prefix="$HOME/hyremote-qpa-a0-example"
+cmake -S examples/learning/05-qpa -B build-qpa-a0 -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  "-DCMAKE_PREFIX_PATH=$qt_prefix;$sdk_prefix" \
+  "-DCMAKE_INSTALL_PREFIX=$app_prefix" \
+  -DHYREMOTE_EXAMPLE_DEPLOY_QPA=ON \
+  -DHYREMOTE_QPA_QUALIFY_6121=ON
+cmake --build build-qpa-a0
+cmake --install build-qpa-a0
+```
+
+For Windows A1, open **Developer PowerShell for VS 2022 (x64)** with MSVC 19.44, and set the first three path variables to your actual matching official Qt 6.12.1 MSVC2022 x64 Kit, A1 SDK and new application install directories. Use a separate Ninja single-config Release build:
+
+```powershell
+$qtPrefix = 'C:\Qt\6.12.1\msvc2022_64'
+$sdkPrefix = 'C:\HyRemote\qualification-a1-sdk'
+$appPrefix = 'C:\HyRemote\qpa-a1-example'
+cmake -S examples/learning/05-qpa -B build-qpa-a1 -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qtPrefix;$sdkPrefix" "-DCMAKE_INSTALL_PREFIX=$appPrefix" -DHYREMOTE_EXAMPLE_DEPLOY_QPA=ON -DHYREMOTE_QPA_QUALIFY_6121_WINDOWS=ON
+cmake --build build-qpa-a1
+cmake --install build-qpa-a1
+```
+
+Do not use the Linux A0 flag in the Windows command or use both flags. Do not reuse a 6.8.3 or A0 prefix. A flag without explicit deployment, absent package, normal SDK with the qualification flag, wrong OS or mismatched Kit must fail. The application itself still links only Widgets; these commands build and deploy it only, without starting a service, running acceptance or publishing a release. Build/deployment success is not release qualification or proof that every target platform has been run.
 
 ## 6. Launch deployed view-only mode
 
