@@ -1,0 +1,146 @@
+name: HyRemote Windows native watermark font and first-frame diagnostic (once)
+on:
+  push:
+    branches: [diagnostic/zt99-native-watermark-font-once]
+    paths: [.github/workflows/zt99-native-watermark-font-once.yml]
+permissions:
+  contents: read
+concurrency:
+  group: zt99-native-watermark-font-once
+  cancel-in-progress: false
+jobs:
+  qualify:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    env:
+      SOURCE_TREE: fef1bcbc2b61fb6c843a139e68056d923f92b4f0
+      SOURCE_PREVIOUS: 4e2ae8d52c87767ae8c5a78cb403efbfcc1260d3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Exact source parent without diagnostic workflow; actual desktop and loopback
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ev=Join-Path $env:RUNNER_TEMP 'zt99-evidence'
+          New-Item -ItemType Directory $ev | Out-Null
+          "ZT99_EVIDENCE=$ev" >> $env:GITHUB_ENV
+          $build=Join-Path $env:RUNNER_TEMP 'zt99-build'
+          "ZT99_BUILD=$build" >> $env:GITHUB_ENV
+          $parents=@((git show -s --format=%P HEAD).Trim().Split(' '))
+          if ($parents.Count -ne 1) { throw 'diagnostic must have exactly one source parent' }
+          $source=$parents[0]
+          $only=@(git diff --name-only $source HEAD)
+          if ($only.Count -ne 1 -or $only[0] -ne '.github/workflows/zt99-native-watermark-font-once.yml') { throw 'diagnostic changed product tree' }
+          git checkout --detach $source
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -ne $source -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE -or (git rev-parse 'HEAD^') -ne $env:SOURCE_PREVIOUS -or (git status --porcelain)) { throw 'source identity mismatch' }
+          "ZT99_SOURCE=$source" >> $env:GITHUB_ENV
+          "source=$source tree=$env:SOURCE_TREE previous=$env:SOURCE_PREVIOUS" | Tee-Object (Join-Path $ev 'preflight.log')
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class Zt99Desktop {
+            [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+            [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+          }
+          '@
+          if (![Environment]::UserInteractive) { throw 'native Windows desktop not qualified' }
+          $desktop=[Zt99Desktop]::OpenInputDesktop(0,$false,1)
+          if ($desktop -eq [IntPtr]::Zero) { throw 'native Windows desktop cannot be opened' }
+          [void][Zt99Desktop]::CloseDesktop($desktop)
+          $listener=[System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
+          try { $listener.Start(); if (([System.Net.IPEndPoint]$listener.LocalEndpoint).Port -le 0) { throw 'LocalHost unavailable' } }
+          finally { $listener.Stop() }
+          'NATIVE_WINDOWS_DESKTOP_LOOPBACK_QUALIFIED' | Tee-Object -Append (Join-Path $ev 'preflight.log')
+      - name: Restore exact official Qt SDK cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/Qt
+          key: hyremote-qt-v4-Windows-6.8.3-win64_msvc2022_64
+      - name: Validate or install same official 6.8.3 MSVC Kit once
+        shell: bash
+        run: |
+          set -euo pipefail
+          QT_ROOT="${RUNNER_TEMP//\\//}/Qt"
+          QT_PREFIX="$QT_ROOT/6.8.3/msvc2022_64"
+          check() {
+            python .github/scripts/validate-qt-sdk.py --prefix "$QT_PREFIX" --qt-version 6.8.3 --platform windows --need-qml true --need-qpa false --cmake-components Qt6CoreConfig.cmake Qt6GuiConfig.cmake Qt6NetworkConfig.cmake Qt6WidgetsConfig.cmake Qt6QuickConfig.cmake --private-headers qguiapplication_p.h
+          }
+          if ! check; then
+            rm -rf "$QT_ROOT"
+            python -m pip install --disable-pip-version-check aqtinstall
+            aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 --outputdir "$QT_ROOT"
+            check
+          fi
+          test -f "$QT_PREFIX/plugins/platforms/qwindows.dll"
+          test -f "$QT_PREFIX/plugins/platforms/qoffscreen.dll"
+          if ! command -v ninja >/dev/null 2>&1; then python -m pip install --disable-pip-version-check ninja; fi
+          echo "QT_PREFIX=$QT_PREFIX" >> "$GITHUB_ENV"
+          echo "$QT_PREFIX/bin" >> "$GITHUB_PATH"
+      - name: Build only affected QML real watermark fixture and dependencies
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          echo int main(){return 0;} > "%RUNNER_TEMP%\zt99-cl-probe.c"
+          cl /nologo /Bv /TC "%RUNNER_TEMP%\zt99-cl-probe.c" /Fe:"%RUNNER_TEMP%\zt99-cl-probe.exe" /Fo:"%RUNNER_TEMP%\zt99-cl-probe.obj" > "%ZT99_EVIDENCE%\compiler.log" 2>&1
+          if errorlevel 1 (type "%ZT99_EVIDENCE%\compiler.log" & exit /b 1)
+          "%RUNNER_TEMP%\zt99-cl-probe.exe" || exit /b 1
+          cmake -S "%GITHUB_WORKSPACE%" -B "%ZT99_BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT_PREFIX%" -DHYREMOTE_BUILD_CPP_API=OFF -DHYREMOTE_BUILD_QML_API=ON -DHYREMOTE_BUILD_WIDGETS_ADAPTER=ON -DHYREMOTE_BUILD_QUICK_ADAPTER=ON -DHYREMOTE_BUILD_TESTS=ON -DHYREMOTE_BUILD_EXAMPLES=OFF -DHYREMOTE_WITH_GENERIC_PLUGIN=OFF -DHYREMOTE_WITH_QPA_PROXY=OFF -DHYREMOTE_WITH_VNC=ON -DHYREMOTE_WITH_TRANSPORT_SECURITY=OFF > "%ZT99_EVIDENCE%\configure.log" 2>&1
+          if errorlevel 1 (type "%ZT99_EVIDENCE%\configure.log" & exit /b 1)
+          cmake --build "%ZT99_BUILD%" --parallel 4 --target hyremote-qml-resolved-watermark-test > "%ZT99_EVIDENCE%\build.log" 2>&1
+          if errorlevel 1 (type "%ZT99_EVIDENCE%\build.log" & exit /b 1)
+      - name: Actual offscreen font comparison and native Windows RFB qualification
+        shell: cmd
+        run: |
+          set "QT_QPA_PLATFORM="
+          set "QT_PLUGIN_PATH="
+          set "QT_QPA_PLATFORM_PLUGIN_PATH="
+          set "QT_QPA_FONTDIR="
+          set "PATH=%QT_PREFIX%\bin;%ZT99_BUILD%\qml\HyRemote;%ZT99_BUILD%\runtime;%PATH%"
+          "%ZT99_BUILD%\qml\HyRemote\tests\hyremote-qml-resolved-watermark-test.exe" --font-preflight-offscreen > "%ZT99_EVIDENCE%\offscreen-font.log" 2>&1
+          set "OFFSCREEN_RC=%ERRORLEVEL%"
+          echo OFFSCREEN_FONT_PROBE_EXIT=%OFFSCREEN_RC% >> "%ZT99_EVIDENCE%\offscreen-font.log"
+          type "%ZT99_EVIDENCE%\offscreen-font.log"
+          set "OFFSCREEN_PROBE_VALID=0"
+          findstr /c:"WATERMARK_FONT_QUALIFICATION platform=offscreen qt=6.8.3" "%ZT99_EVIDENCE%\offscreen-font.log" >nul
+          if not errorlevel 1 (
+            if "%OFFSCREEN_RC%"=="0" (
+              findstr /c:"fixture_glyphs_available=1" "%ZT99_EVIDENCE%\offscreen-font.log" >nul
+              if not errorlevel 1 set "OFFSCREEN_PROBE_VALID=1"
+            )
+            if "%OFFSCREEN_RC%"=="3" (
+              findstr /c:"WATERMARK_FONT_NOT_QUALIFIED" "%ZT99_EVIDENCE%\offscreen-font.log" >nul
+              if not errorlevel 1 set "OFFSCREEN_PROBE_VALID=1"
+            )
+          )
+          echo OFFSCREEN_PROBE_VALID=%OFFSCREEN_PROBE_VALID% >> "%ZT99_EVIDENCE%\offscreen-font.log"
+          ctest --test-dir "%ZT99_BUILD%" --output-on-failure -V -R "^hyremote-qml-resolved-watermark-test$" > "%ZT99_EVIDENCE%\native.log" 2>&1
+          set "NATIVE_RC=%ERRORLEVEL%"
+          echo NATIVE_RFB_EXIT=%NATIVE_RC% >> "%ZT99_EVIDENCE%\native.log"
+          type "%ZT99_EVIDENCE%\native.log"
+          if not "%NATIVE_RC%"=="0" exit /b 1
+          findstr /c:"WATERMARK_FONT_QUALIFICATION platform=windows qt=6.8.3" "%ZT99_EVIDENCE%\native.log" >nul || exit /b 1
+          findstr /c:"fixture_glyphs_available=1" "%ZT99_EVIDENCE%\native.log" >nul || exit /b 1
+          findstr /c:"RFB_SERVER_INIT phase=A-marked" "%ZT99_EVIDENCE%\native.log" >nul || exit /b 1
+          findstr /c:"QML_RESOLVED_WATERMARK_REAL_RFB_PASS" "%ZT99_EVIDENCE%\native.log" >nul || exit /b 1
+          findstr /c:"1/1 Test" "%ZT99_EVIDENCE%\native.log" >nul || exit /b 1
+          if not "%OFFSCREEN_PROBE_VALID%"=="1" exit /b 1
+      - name: Hash actual test and Qt binaries
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if (!$env:ZT99_EVIDENCE) { exit 0 }
+          $files=@((Join-Path $env:ZT99_BUILD 'qml\HyRemote\tests\hyremote-qml-resolved-watermark-test.exe'))
+          if ($env:QT_PREFIX) { $files+=@((Join-Path $env:QT_PREFIX 'bin\Qt6Core.dll'),(Join-Path $env:QT_PREFIX 'bin\Qt6Gui.dll'),(Join-Path $env:QT_PREFIX 'plugins\platforms\qwindows.dll'),(Join-Path $env:QT_PREFIX 'plugins\platforms\qoffscreen.dll')) }
+          foreach ($file in $files) { if (Test-Path $file) { "$(Split-Path $file -Leaf) $((Get-FileHash $file -Algorithm SHA256).Hash)" | Out-File -Append (Join-Path $env:ZT99_EVIDENCE 'binaries.sha256') } }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zt99-native-watermark-font-evidence
+          path: ${{ runner.temp }}/zt99-evidence
+          if-no-files-found: warn
