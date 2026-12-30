@@ -151,6 +151,257 @@ static HyResult HY_CALL poll_stop(HyRun r, HyStopInfoV1 *s)
     p = good_provider; p.field = NULL; PROVIDER_RESULT(p, HY_RESULT_ABI_MISMATCH); \
 } while (0)
 
+#include "detail/hycontrolrun_p.h"
+
+/* Fixed trusted C test instances, not a production registry. The owner
+ * retains contexts and actual nested callback counts. No listener or data. */
+typedef struct {
+    HyControlRun c;
+    char order[64];
+    unsigned n;
+    uint32_t inflight;
+    HyResult create_result, prepare_result, start_result, stop_result, destroy_result;
+    const HyHostV1 *host;
+    int emit_failure;
+    HyStopInfoV1 stop;
+    int zero_run, bad_extension;
+} HyFixture;
+static HyFixture fx[2];
+static HyProviderV1 fixture_provider;
+static HyCapsV1 fixture_caps;
+static unsigned queries, inspections;
+
+static HyFixture *fixture(HyRun r)
+{
+    return r == 1 || r == 2 ? &fx[r-1] : NULL;
+}
+static void trace(HyFixture *f, char ch)
+{
+    if (f && f->n < sizeof(f->order)-1)
+        f->order[f->n++] = ch;
+}
+static HyResult HY_CALL fixture_event(HyInstance i, const HyEventV1 *e)
+{
+    HyFixture *f = fixture(i);
+    HyResult r;
+    if (!f)
+        return HY_RESULT_INVALID_ARGUMENT;
+    ++f->inflight;
+    r = hy_control_accept_event(&f->c, i, e);
+    --f->inflight;
+    return r;
+}
+static HyResult HY_CALL fixture_lease(HyInstance i, uint64_t e, HyLease l)
+{
+    (void)i; (void)e; (void)l;
+    return HY_RESULT_CAPABILITY_UNAVAILABLE;
+}
+static HyResult HY_CALL fixture_inspect(HyCapsV1 *caps)
+{
+    ++inspections;
+    if (caps->size != sizeof(*caps))
+        return HY_RESULT_INVALID_ARGUMENT;
+    *caps = fixture_caps;
+    return HY_RESULT_OK;
+}
+static HyResult HY_CALL fixture_create(HyInstance i, const HyHostV1 *host, HyRun *r)
+{
+    HyFixture *f = fixture(i);
+    if (!f || !host)
+        return HY_RESULT_INVALID_ARGUMENT;
+    f->host = host;
+    trace(f, 'C');
+    *r = f->zero_run ? 0 : i;
+    return f->create_result;
+}
+static HyResult HY_CALL fixture_extension(HyRun r, uint32_t kind, uint16_t major,
+                                           uint16_t minor, const HyHeader **out)
+{
+    HyFixture *f = fixture(r);
+    trace(f, 'Q');
+    if (!f || kind != UINT32_MAX || major != 1 || minor != 0)
+        return HY_RESULT_INVALID_ARGUMENT;
+    if (f->bad_extension) {
+        *out = &fixture_provider.h;
+        return HY_RESULT_OK;
+    }
+    *out = NULL;
+    return HY_RESULT_CAPABILITY_UNAVAILABLE;
+}
+static HyResult HY_CALL fixture_prepare(HyRun r, const HyPrepareV1 *p)
+{
+    HyFixture *f = fixture(r);
+    trace(f, 'P');
+    if (!f || p->size != sizeof(*p) || p->instance != r || p->epoch != f->c.epoch ||
+        p->flags || p->reserved || p->required_caps != HY_CAP_CONTROL ||
+        p->max_queued_frames || p->max_leases || p->stop_budget_ms != 100)
+        return HY_RESULT_INVALID_ARGUMENT;
+    return f->prepare_result;
+}
+static HyResult HY_CALL fixture_start(HyRun r)
+{
+    HyFixture *f = fixture(r);
+    trace(f, 'S');
+    if (f->emit_failure) {
+        HyEventV1 failure = {sizeof(failure), HY_CONTROL_EVENT_START_FAILED,
+                            f->c.epoch, 1, 0, HY_RESULT_START_FAILED, 0, 0};
+        if (f->host->post_event(f->c.instance, &failure) != HY_RESULT_OK)
+            return HY_RESULT_INTERNAL_FAILURE;
+    }
+    return f->start_result;
+}
+static HyResult HY_CALL fixture_request_stop(HyRun r)
+{
+    HyFixture *f = fixture(r);
+    trace(f, 'R');
+    return f->stop_result;
+}
+static HyResult HY_CALL fixture_poll(HyRun r, HyStopInfoV1 *s)
+{
+    HyFixture *f = fixture(r);
+    trace(f, 'L');
+    if (s->size != sizeof(*s))
+        return HY_RESULT_INVALID_ARGUMENT;
+    *s = f->stop;
+    return HY_RESULT_OK;
+}
+static HyResult HY_CALL fixture_destroy(HyRun r)
+{
+    HyFixture *f = fixture(r);
+    trace(f, 'D');
+    return f->destroy_result;
+}
+static HyResult HY_CALL fixture_query(uint16_t major, uint16_t minor,
+                                      const HyProviderV1 **out)
+{
+    ++queries;
+    if (major != 1 || minor != 0)
+        return HY_RESULT_ABI_MISMATCH;
+    *out = &fixture_provider;
+    return HY_RESULT_OK;
+}
+static uint32_t fixture_inflight(HyInstance i)
+{
+    return fixture(i)->inflight;
+}
+static void fixture_reset(void)
+{
+    const HyProviderV1 p = {{sizeof(p), 1, 0, HY_CONTROL_KIND_PROVIDER, 0},
+        fixture_inspect, fixture_create, fixture_prepare, fixture_extension,
+        fixture_start, fixture_request_stop, fixture_poll, fixture_destroy};
+    const HyCapsV1 caps = {sizeof(caps), 0, HY_CAP_CONTROL, 0, 0, 0};
+    memset(fx, 0, sizeof(fx));
+    fixture_provider = p;
+    fixture_caps = caps;
+    queries = inspections = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        fx[i].stop_result = HY_RESULT_PENDING;
+        fx[i].stop.size = sizeof(HyStopInfoV1);
+        fx[i].stop.epoch = 17+i;
+        fx[i].stop.state = HY_CONTROL_QUIESCENT;
+    }
+}
+static int test_control_run(void)
+{
+    const HyHostV1 h = {{sizeof(h), 1, 0, HY_CONTROL_KIND_HOST, 0},
+                       fixture_event, fixture_lease};
+    HyEventV1 e = {sizeof(e), HY_CONTROL_EVENT_STOP_ACK, 17, 1, 0, 0, 0, 0};
+    HyFixture *a = &fx[0], *b = &fx[1];
+#define START(f, i) hy_control_start(&(f)->c, fixture_query, sizeof(fixture_provider), &h, sizeof(h), i, 16+i, 100)
+#define POLL(f, ms) hy_control_poll_stop(&(f)->c, ms, fixture_inflight)
+    fixture_reset();
+    CHECK(hy_control_start(&a->c, fixture_query, sizeof(fixture_provider), &h, sizeof(h), 0, 17, 100) == HY_RESULT_INVALID_ARGUMENT);
+    CHECK(hy_control_start(&a->c, fixture_query, sizeof(fixture_provider), &h, sizeof(h), 1, 17, 99) == HY_RESULT_INVALID_ARGUMENT);
+    CHECK(hy_control_start(&a->c, fixture_query, sizeof(fixture_provider), &h, sizeof(h)-1, 1, 17, 100) == HY_RESULT_ABI_MISMATCH);
+    CHECK(!queries);
+    CHECK(hy_control_start(&a->c, fixture_query, sizeof(fixture_provider)-1, &h, sizeof(h), 1, 17, 100) == HY_RESULT_ABI_MISMATCH);
+    CHECK(queries == 1 && !inspections && !a->n);
+    fixture_provider.h.major = 2;
+    CHECK(START(a,1) == HY_RESULT_ABI_MISMATCH && !inspections);
+    fixture_reset();
+    fixture_provider.start = NULL;
+    CHECK(START(a,1) == HY_RESULT_ABI_MISMATCH && !inspections);
+    fixture_reset();
+    fixture_caps.advertised_caps |= HY_CAP_INPUT;
+    CHECK(START(a,1) == HY_RESULT_CAPABILITY_UNAVAILABLE && inspections == 1 && !a->n);
+    fixture_reset();
+    CHECK(START(a,1) == HY_RESULT_OK && START(b,2) == HY_RESULT_OK);
+    CHECK(!strcmp(a->order,"CQPS") && !strcmp(b->order,"CQPS"));
+    CHECK(h.post_event(1,&e) == HY_RESULT_BAD_STATE);
+    CHECK(h.post_event(2,&e) == HY_RESULT_STALE_EPOCH);
+    e.kind = UINT32_MAX;
+    CHECK(h.post_event(1,&e) == HY_RESULT_INVALID_ARGUMENT && !a->c.sequence);
+    e.kind = HY_CONTROL_EVENT_RESOURCE_PRESSURE; e.sequence = 2;
+    CHECK(h.post_event(1,&e) == HY_RESULT_BAD_STATE && !a->c.sequence);
+    e.sequence = 1; e.flags = 1;
+    CHECK(h.post_event(1,&e) == HY_RESULT_INVALID_ARGUMENT);
+    e.flags = 0;
+    CHECK(h.post_event(1,&e) == HY_RESULT_OK);
+    e.kind = HY_CONTROL_EVENT_STOP_ACK; e.sequence = 2;
+    CHECK(hy_control_request_stop(&a->c) == HY_RESULT_PENDING);
+    CHECK(hy_control_request_stop(&a->c) == HY_RESULT_PENDING && !strcmp(a->order,"CQPSR"));
+    CHECK(h.post_event(1,&e) == HY_RESULT_OK);
+    CHECK(h.post_event(1,&e) == HY_RESULT_BAD_STATE);
+    a->stop.state = HY_CONTROL_STOPPING;
+    CHECK(POLL(a,1) == HY_RESULT_PENDING && !a->c.destroy_attempted);
+    a->stop.state = HY_CONTROL_QUIESCENT;
+    a->stop.callbacks_inflight = 1;
+    CHECK(POLL(a,2) == HY_RESULT_PENDING);
+    a->stop.callbacks_inflight = 0; a->stop.threads_inflight = 1;
+    CHECK(POLL(a,3) == HY_RESULT_PENDING);
+    a->stop.threads_inflight = 0; a->stop.leases_held = 1;
+    CHECK(POLL(a,4) == HY_RESULT_PENDING);
+    a->stop.leases_held = 0; a->stop.listeners_open = 1;
+    CHECK(POLL(a,5) == HY_RESULT_PENDING);
+    a->stop.listeners_open = 0; a->inflight = 1;
+    CHECK(POLL(a,100) == HY_RESULT_STOP_TIMEOUT && a->c.state == HY_CONTROL_RUN_QUARANTINED);
+    CHECK(a->c.run == 1 && !a->c.destroy_attempted && b->c.state == HY_CONTROL_RUN_RUNNING);
+    a->inflight = 0;
+    CHECK(POLL(a,101) == HY_RESULT_OK && !a->c.run && a->c.state == HY_CONTROL_RUN_RETIRED);
+    CHECK(POLL(a,102) == HY_RESULT_BAD_STATE && h.post_event(1,&e) == HY_RESULT_BAD_STATE);
+    CHECK(!strcmp(a->order,"CQPSRLLLLLLLD") && !strcmp(b->order,"CQPS"));
+    CHECK(hy_control_request_stop(&b->c) == HY_RESULT_PENDING && POLL(b,0) == HY_RESULT_OK);
+    CHECK(!strcmp(b->order,"CQPSRLD"));
+    fixture_reset();
+    a->zero_run = 1;
+    CHECK(START(a,1) == HY_RESULT_BAD_STATE && !strcmp(a->order,"C") && a->c.state == HY_CONTROL_RUN_RETIRED);
+    fixture_reset();
+    a->create_result = HY_RESULT_INTERNAL_FAILURE;
+    CHECK(START(a,1) == HY_RESULT_INTERNAL_FAILURE && !strcmp(a->order,"CR") && POLL(a,0) == HY_RESULT_OK);
+    fixture_reset();
+    a->bad_extension = 1;
+    CHECK(START(a,1) == HY_RESULT_CAPABILITY_UNAVAILABLE && !strcmp(a->order,"CQR") && POLL(a,0) == HY_RESULT_OK);
+    fixture_reset();
+    a->prepare_result = 77;
+    CHECK(START(a,1) == HY_RESULT_BAD_STATE && !strcmp(a->order,"CQPR") && POLL(a,0) == HY_RESULT_OK);
+    fixture_reset();
+    a->emit_failure = 1;
+    CHECK(START(a,1) == HY_RESULT_START_FAILED && !strcmp(a->order,"CQPSR"));
+    CHECK(a->c.start_failure.sequence == 1 && a->c.control_failed);
+    CHECK(!a->inflight && POLL(a,0) == HY_RESULT_OK);
+    fixture_reset();
+    a->stop_result = 77;
+    CHECK(START(a,1) == HY_RESULT_OK);
+    CHECK(hy_control_request_stop(&a->c) == HY_RESULT_BAD_STATE &&
+          hy_control_request_stop(&a->c) == HY_RESULT_BAD_STATE &&
+          a->c.state == HY_CONTROL_RUN_QUARANTINED && !strcmp(a->order,"CQPSR"));
+    CHECK(POLL(a,0) == HY_RESULT_OK);
+    fixture_reset();
+    a->start_result = HY_RESULT_START_FAILED;
+    CHECK(START(a,1) == HY_RESULT_START_FAILED && !strcmp(a->order,"CQPSR"));
+    a->stop.epoch = 16;
+    CHECK(POLL(a,0) == HY_RESULT_BAD_STATE && !a->c.destroy_attempted);
+    a->stop.epoch = 17;
+    a->destroy_result = HY_RESULT_INTERNAL_FAILURE;
+    CHECK(POLL(a,0) == HY_RESULT_INTERNAL_FAILURE && a->c.run == 1 && a->c.destroy_attempted);
+    CHECK(POLL(a,0) == HY_RESULT_BAD_STATE && !strcmp(a->order,"CQPSRLLD"));
+#undef START
+#undef POLL
+    puts("PASS: trusted static CONTROL-only lifecycle, actual C table calls and refusal/settlement boundaries");
+    return 0;
+}
+
+
 int main(void)
 {
     const HyHostV1 good_host = {
@@ -226,5 +477,5 @@ int main(void)
     caps = good_caps; caps.available_tables = UINT64_C(1) << 63; CAPS_RESULT(caps, HY_RESULT_CAPABILITY_UNAVAILABLE);
     CHECK(calls == 0);
     puts("PASS: C11 control v1 layouts, signatures, bounded positive/negative validation; provider calls=0");
-    return 0;
+    return test_control_run();
 }
