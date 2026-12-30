@@ -143,6 +143,11 @@ inline bool hasRequiredPboFenceApi(const QOpenGLContext *ctx) noexcept
     if (!ctx)
         return false;
     const auto version = ctx->format();
+#if defined(HYREMOTE_A2_GL_PBO_LINUX)
+    if (ctx->isOpenGLES() || version.majorVersion() < 3
+        || (version.majorVersion() == 3 && version.minorVersion() < 2))
+        return false;
+#endif
     // GL 3.0 supplies the buffer/map operations; ARB_sync can supply
     // the remaining fence operations without a 3.2 core context.
     if (version.majorVersion() < 3)
@@ -1639,7 +1644,12 @@ private:
                 postToDispatcher(s, [s, generation] {
                     requestFallbackRenderIfNoNormalFrame(s, s->window, generation);
                 });
-            }, !s->compactDisabled);
+            },
+#if defined(HYREMOTE_A2_GL_PBO_LINUX)
+            false); // Compact readback is not qualified by A2a.
+#else
+            !s->compactDisabled);
+#endif
         // #790: the worker owns deletion in the share group that created the
         // name. This hook runs on the worker thread and only hands out the PBO
         // when no accepted request can still use it.

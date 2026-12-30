@@ -257,6 +257,9 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
                 endif()
                 message(WARNING
                     "TEST ONLY Qt5.15 direct-OpenGL PBO CaptureSource is ON; not product qualified")
+            elseif(HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX)
+                message(STATUS "  A2a qualification only: Linux exact Qt6.12.1 GL PBO, public fallback retained")
+                target_compile_definitions(hyremote-remoteaccess PRIVATE HYREMOTE_A2_GL_PBO_LINUX=1)
             elseif(NOT Qt6Core_VERSION VERSION_EQUAL 6.8.3)
                 if(HYREMOTE_QUICK_GL_PBO_EXPLICIT)
                     message(FATAL_ERROR
@@ -288,14 +291,16 @@ if(HYREMOTE_BUILD_QUICK_ADAPTER)
             message(STATUS "  Windows Qt6.8.3 D3D11 staging capture enabled; public fallback retained")
         endif()
         if(NOT HYREMOTE_QT_MAJOR STREQUAL "5"
-           AND Qt6Core_VERSION VERSION_EQUAL 6.8.3
+           AND (Qt6Core_VERSION VERSION_EQUAL 6.8.3 OR HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX)
            AND (HYREMOTE_EXPERIMENTAL_QUICK_GL_PBO
                 OR HYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING))
             # AR-04 minimal exception: native Quick capture may read the real
             # window's renderControl/windowManager and synchronize ordinary
             # basic/threaded loops. Private types never leave this Runtime
             # translation unit and never enter the public Qt dependency surface.
-            find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS QuickPrivate)
+            if(NOT HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX)
+                find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS QuickPrivate)
+            endif()
             if(NOT TARGET Qt6::QuickPrivate)
                 message(FATAL_ERROR
                     "Native Quick capture requires the exact Qt 6.8.3 QuickPrivate development target")

@@ -10,6 +10,13 @@
 #   QT += widgets
 #   SOURCES += main.cpp
 
+# The A2a private-ABI qualification must use the CMake exact-Kit verifier;
+# a plain qmake link cannot prove that identity. Normal Qt5/Qt6 SDKs are unchanged.
+HYREMOTE_QUICK_GL_A2_PACKAGE = @HYREMOTE_QUICK_GL_PBO_QUALIFY_6121_LINUX@
+equals(HYREMOTE_QUICK_GL_A2_PACKAGE, ON) {
+    error("A2a qualification SDK must be acquired through find_package(HyRemote)")
+}
+
 HYREMOTE_PREFIX = $$clean_path($$PWD/../../..)
 
 QT += core network gui
