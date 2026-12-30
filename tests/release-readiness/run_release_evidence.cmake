@@ -101,7 +101,17 @@ if(NOT _a0_cache_count EQUAL 1 OR NOT _a0_cache_entries MATCHES "^HYREMOTE_QPA_Q
     message(FATAL_ERROR "Cannot establish A0 qualification state: missing/duplicate/noncanonical BOOL cache value")
 endif()
 set(_a0_cache_value "${CMAKE_MATCH_1}")
-if(_a0_cache_value STREQUAL "ON")
+file(STRINGS "${HYREMOTE_BUILD_DIR}/CMakeCache.txt" _a1_cache_entries REGEX "^HYREMOTE_QPA_QUALIFY_6121_WINDOWS[:=]")
+list(LENGTH _a1_cache_entries _a1_cache_count)
+if(NOT _a1_cache_count EQUAL 1 OR NOT _a1_cache_entries MATCHES "^HYREMOTE_QPA_QUALIFY_6121_WINDOWS:BOOL=(ON|OFF)$")
+    message(FATAL_ERROR "Cannot establish A1 qualification state: missing/duplicate/noncanonical BOOL cache value")
+endif()
+set(_a1_cache_value "${CMAKE_MATCH_1}")
+if(_a1_cache_value STREQUAL "ON" AND _a0_cache_value STREQUAL "ON")
+    message(FATAL_ERROR "A0 and A1 qualification cannot be combined")
+endif()
+
+if(_a0_cache_value STREQUAL "ON" OR _a1_cache_value STREQUAL "ON")
     set(_qpa_a0_qualification ON)
     foreach(_cell IN LISTS EVIDENCE_CELLS)
         if(NOT _cell MATCHES "^(clean-install|installed-qpa-product-fit|source-qpa-product-fit)$")
@@ -121,6 +131,21 @@ set(QT_PREFIX_CACHE "${CMAKE_MATCH_1}")
 # Consumers must be built by the same toolchain as the product they consume, otherwise a mixed-compiler link
 # failure would masquerade as a deployment defect. The compiler identity is taken from the product's own cache.
 set(CONSUMER_TOOLCHAIN_ARGS "")
+# A1 has an explicit single-config ABI contract. The consumer must not
+# silently pick Windows' default Visual Studio multi-config generator.
+# Read the actual source cache identity and propagate the same generator
+# only for A1; ordinary and Linux A0 evidence retain their existing paths.
+if(_a1_cache_value STREQUAL "ON")
+    file(STRINGS "${HYREMOTE_BUILD_DIR}/CMakeCache.txt" _a1_generators REGEX "^CMAKE_GENERATOR:INTERNAL=")
+    list(LENGTH _a1_generators _a1_generator_count)
+    if(NOT _a1_generator_count EQUAL 1
+       OR NOT _a1_generators MATCHES "^CMAKE_GENERATOR:INTERNAL=(Ninja|NMake Makefiles|NMake Makefiles JOM)$")
+        message(FATAL_ERROR "A1 evidence requires a single actual native Windows single-config generator")
+    endif()
+    set(_a1_generator "${CMAKE_MATCH_1}")
+    list(APPEND CONSUMER_TOOLCHAIN_ARGS "-G" "${_a1_generator}")
+endif()
+
 if(TOOLCHAIN_C)
     list(APPEND CONSUMER_TOOLCHAIN_ARGS "-DCMAKE_C_COMPILER=${TOOLCHAIN_C}")
 endif()
@@ -748,7 +773,9 @@ endif()
 # tests/consumer-installed-qpa/product_fit.py against the deployed executable.
 function(qpa_product_fit cell fixture)
     set(_a0_consumer_args "")
-    if(_qpa_a0_qualification)
+    if(_a1_cache_value STREQUAL "ON")
+        list(APPEND _a0_consumer_args "-DHYREMOTE_QPA_QUALIFY_6121_WINDOWS=ON")
+    elseif(_qpa_a0_qualification)
         list(APPEND _a0_consumer_args "-DHYREMOTE_QPA_QUALIFY_6121=ON")
     endif()
     if(NOT HARNESS_EXECUTOR)

@@ -89,10 +89,10 @@ if(TARGET Qt6::Widgets)
 
 
     # Production capture classification for QWidget + QOpenGLWidget through the real sidecar path.
-    if(NOT HYREMOTE_QPA_QUALIFY_6121)
+    if(NOT HYREMOTE_QPA_QUALIFY_6121 AND NOT HYREMOTE_QPA_QUALIFY_6121_WINDOWS)
         find_package(Qt6 6.8.3 EXACT QUIET COMPONENTS OpenGLWidgets)
     endif()
-    if(TARGET Qt6::OpenGLWidgets AND NOT HYREMOTE_QPA_QUALIFY_6121)
+    if(TARGET Qt6::OpenGLWidgets AND NOT HYREMOTE_QPA_QUALIFY_6121 AND NOT HYREMOTE_QPA_QUALIFY_6121_WINDOWS)
         add_executable(hyremote-qpa-widget-opengl-capture-smoke
             hyqpawidgetopenglcapturesmoke.cpp
         )
@@ -105,7 +105,7 @@ if(TARGET Qt6::Widgets)
     endif()
 endif()
 
-if(TARGET Qt6::Quick AND NOT HYREMOTE_QPA_QUALIFY_6121)
+if(TARGET Qt6::Quick AND NOT HYREMOTE_QPA_QUALIFY_6121 AND NOT HYREMOTE_QPA_QUALIFY_6121_WINDOWS)
     add_executable(hyremote-qpa-quick-multi-window-connection-smoke
         hyqpaquickmultiwindowconnectionsmoke.cpp
     )
@@ -123,6 +123,8 @@ endif()
 set(_hyremote_qpa_group all)
 if(HYREMOTE_QPA_QUALIFY_6121)
     set(_hyremote_qpa_group a0)
+elseif(HYREMOTE_QPA_QUALIFY_6121_WINDOWS)
+    set(_hyremote_qpa_group a1)
 endif()
 set(_hyremote_qpa_runtime_args
     "-DQT_PLUGIN_PATH=${CMAKE_BINARY_DIR}/plugins"

@@ -13,6 +13,17 @@
 #include <qpa/qplatformintegration.h>
 #include <qpa/qplatformintegrationplugin.h>
 
+#ifdef HYREMOTE_QPA_A1_RUNTIME_IDENTITY
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QFile>
+#include <QtCore/QFileInfo>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#endif
+
 #include <memory>
 #include <utility>
 
@@ -47,6 +58,98 @@ QString referenceNativeDelegate()
     return {};
 #endif
 }
+
+#ifdef HYREMOTE_QPA_A1_RUNTIME_IDENTITY
+// A1 remains qualification only: verify actual loaded native Qt DLLs and
+// candidate qwindows bytes, not merely their advertised patch version.
+// This guards accidental mixed installations, not hostile code in-process.
+bool a1FileIdentity(const QString &path, const QByteArray &expected)
+{
+    QFile source(path);
+    if (!source.open(QIODevice::ReadOnly))
+        return false;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    return hash.addData(&source) && hash.result().toHex() == expected;
+}
+
+bool a1LoadedModuleIdentity(const wchar_t *name, const QByteArray &expected)
+{
+    // GetModuleHandleW(name) alone is ambiguous if more than one module
+    // with the same basename is loaded. Reject an incomplete enumeration,
+    // any ambiguity, or a missing module before hashing the precise path.
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
+                                                    GetCurrentProcessId());
+    if (snapshot == INVALID_HANDLE_VALUE)
+        return false;
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    HMODULE module = nullptr;
+    unsigned count = 0;
+    if (!Module32FirstW(snapshot, &entry)) {
+        CloseHandle(snapshot);
+        return false;
+    }
+    do {
+        if (QString::fromWCharArray(entry.szModule).compare(QString::fromWCharArray(name),
+                                                           Qt::CaseInsensitive) == 0) {
+            module = entry.hModule;
+            ++count;
+        }
+    } while (Module32NextW(snapshot, &entry));
+    const bool complete = GetLastError() == ERROR_NO_MORE_FILES;
+    CloseHandle(snapshot);
+    if (!complete || count != 1 || !module)
+        return false;
+    wchar_t path[32768];
+    const DWORD size = GetModuleFileNameW(module, path, DWORD(sizeof(path) / sizeof(path[0])));
+    if (!size || size >= DWORD(sizeof(path) / sizeof(path[0])))
+        return false;
+    return a1FileIdentity(QString::fromWCharArray(path, int(size)), expected);
+}
+
+bool a1CheckNativeCandidate(const QString &path, bool required, bool &found)
+{
+    const QFileInfo candidate(path);
+    if (!candidate.exists())
+        return !required;
+    if (!candidate.isFile()
+        || !a1FileIdentity(candidate.absoluteFilePath(), QByteArrayLiteral(HYREMOTE_QPA_A1_QWindowsIntegrationPlugin_SHA)))
+        return false;
+    found = true;
+    return true;
+}
+
+bool a1NativeCandidatesIdentity()
+{
+    if (!a1LoadedModuleIdentity(L"Qt6Core.dll", QByteArrayLiteral(HYREMOTE_QPA_A1_Core_SHA))
+        || !a1LoadedModuleIdentity(L"Qt6Gui.dll", QByteArrayLiteral(HYREMOTE_QPA_A1_Gui_SHA)))
+        return false;
+    QStringList roots = QCoreApplication::libraryPaths();
+    roots.append(QLibraryInfo::path(QLibraryInfo::PluginsPath));
+    // Qt's normal plugin roots and explicit extra paths are different
+    // inputs. Check the raw environment too, rather than trusting when
+    // QGuiApplication incorporated it into libraryPaths().
+    const QString extraRoots = qEnvironmentVariable("QT_PLUGIN_PATH");
+    if (!extraRoots.isEmpty())
+        roots.append(extraRoots.split(QDir::listSeparator(), Qt::SkipEmptyParts));
+    roots.removeDuplicates();
+    bool found = false;
+    for (const QString &root : roots) {
+        if (!a1CheckNativeCandidate(QDir(root).filePath(QStringLiteral("platforms/qwindows.dll")),
+                                    false, found))
+            return false;
+    }
+    // QT_QPA_PLATFORM_PLUGIN_PATH names the platform-plugin directory
+    // itself, not a normal plugin root. A1 refuses an explicit path
+    // without the qualified native payload (even if fallback is possible).
+    const QString platformPath = qEnvironmentVariable("QT_QPA_PLATFORM_PLUGIN_PATH");
+    if (!platformPath.isEmpty()
+        && !a1CheckNativeCandidate(QDir(platformPath).filePath(QStringLiteral("qwindows.dll")),
+                                   true, found))
+        return false;
+    return found;
+}
+#endif
 
 ::HyRemote::Runtime::SecurityProfile runtimeSecurityProfile(::HyRemote::Qpa::SecurityProfile profile)
 {
@@ -150,6 +253,12 @@ public:
         // Factory Trampoline: create the real native Qt platform integration and return that exact
         // object to QGuiApplication. HyRemote does not wrap/reimplement QPlatformIntegration and
         // therefore does not have to mirror protected virtuals or backend-specific native interfaces.
+#ifdef HYREMOTE_QPA_A1_RUNTIME_IDENTITY
+        if (!a1NativeCandidatesIdentity()) {
+            qCritical() << "HyRemote A1 rejected incompatible loaded Qt or qwindows candidate identity";
+            return nullptr;
+        }
+#endif
         QPlatformIntegration *delegate =
             QPlatformIntegrationFactory::create(delegateName,
                                                 delegateParameters,
@@ -167,6 +276,14 @@ public:
                             QCoreApplication::libraryPaths().join(QStringLiteral(", ")));
             return nullptr;
         }
+
+#ifdef HYREMOTE_QPA_A1_RUNTIME_IDENTITY
+        if (!a1LoadedModuleIdentity(L"qwindows.dll", QByteArrayLiteral(HYREMOTE_QPA_A1_QWindowsIntegrationPlugin_SHA))) {
+            qCritical() << "HyRemote A1 rejected actual loaded qwindows identity";
+            delete delegate;
+            return nullptr;
+        }
+#endif
 
         // Remote capability is sidecar behavior. A failure to arm HyRemote must never invalidate the
         // native QPA that Qt successfully created; the local application remains authoritative/live.
