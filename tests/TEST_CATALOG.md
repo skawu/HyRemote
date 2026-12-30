@@ -110,6 +110,7 @@ All currently registered tests are `KEEP`. Historical `MOVE`/`SPLIT` decisions w
 | --- | --- |
 | `hyremote-qml-module-test` | Import/type registration, safe defaults, transactional enable/config/error and target lifetime. Failure invalidates the public declarative wrapper. |
 | `hyremote-qml-notifications-test` | Proves QML observes the shared Runtime's typed state/client/error notifications on the object thread. Failure invalidates declarative parity without duplicating Runtime mechanics. |
+| `hyremote-qml-resolved-watermark-test` | Actual QML frontend, offscreen Qt Widgets capture and LocalHost RFB Raw pixels: resolved versus requested policy, dual selected stores, restoration, change/clear, host image unchanged and corrupt policy fail-closed. Not native desktop or full four-route qualification. |
 
 ## T2 — Generic frontend
 

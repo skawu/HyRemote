@@ -356,6 +356,7 @@ void QmlRemoteAccess::setSecurityConfigFile(const QString &path)
                       QStringLiteral("securityConfigFile can only be changed while remote access is stopped"));
         return;
     }
+    refreshResolvedWatermark();
     clearLocalError();
     emit securityConfigFileChanged();
 }
@@ -451,11 +452,64 @@ void QmlRemoteAccess::applyWatermark(HyRemote::detail::WatermarkPolicyRequest re
     m_watermarkRequest = std::move(request);
     m_watermarkRequestSelected = true;
     const HyRemote::detail::WatermarkPolicyResult resolved = m_access->watermarkPolicy();
+    refreshResolvedWatermark();
     if (!resolved.ok())
         setLocalError(InvalidConfiguration, resolved.error);
     else
         clearLocalError();
     emit watermarkChanged();
+}
+
+void QmlRemoteAccess::refreshResolvedWatermark()
+{
+    if (!m_access)
+        return;
+
+    // The Runtime owns restoration, validation and the running policy. Reading it here is an
+    // owner-thread snapshot at configuration/lifecycle boundaries, not a file watcher or timer.
+    const auto resolved = m_access->watermarkPolicy();
+    const bool valid = resolved.ok();
+    const bool effectiveKnown = valid
+        && m_access->statusSnapshot().state == ::HyRemote::Runtime::AccessState::Running;
+    QVariantMap next;
+    next.insert(QStringLiteral("valid"), valid);
+    next.insert(QStringLiteral("effectiveKnown"), effectiveKnown);
+    if (valid) {
+        const auto &policy = resolved.policy;
+        next.insert(QStringLiteral("configuredEnabled"), policy.enabled);
+        next.insert(QStringLiteral("text"), policy.text);
+        next.insert(QStringLiteral("position"), HyRemote::detail::watermarkPositionName(policy.position));
+        next.insert(QStringLiteral("opacity"), policy.opacity);
+        next.insert(QStringLiteral("fontPointSize"), policy.fontPointSize);
+        next.insert(QStringLiteral("color"), QStringLiteral("#%1")
+                    .arg(policy.colorRgb, 6, 16, QLatin1Char('0')).toUpper());
+        if (effectiveKnown)
+            next.insert(QStringLiteral("effectiveEnabled"), policy.enabled);
+    }
+    // Omit any apparent on/off value when invalid, and effectiveEnabled when not running.
+    // No raw descriptor, path, secret or unsupported per-frame assertion is exposed.
+    if (m_resolvedWatermark == next)
+        return;
+    m_resolvedWatermark = std::move(next);
+    if (m_resolvedWatermarkNotificationQueued)
+        return;
+    m_resolvedWatermarkNotificationQueued = true;
+    const QPointer<QmlRemoteAccess> guard(this);
+    // Synchronous getters are coherent, but never enter application code from a Runtime callback.
+    QMetaObject::invokeMethod(this, [guard] {
+        if (guard)
+            guard->publishResolvedWatermark();
+    }, Qt::QueuedConnection);
+}
+
+void QmlRemoteAccess::publishResolvedWatermark()
+{
+    m_resolvedWatermarkNotificationQueued = false;
+    if (m_notifiedResolvedWatermark == m_resolvedWatermark)
+        return;
+    m_notifiedResolvedWatermark = m_resolvedWatermark;
+    // A handler may change configuration or destroy the QObject. Do not access it after emission.
+    emit resolvedWatermarkChanged();
 }
 
 bool QmlRemoteAccess::hasEffectiveEndpoint() const noexcept
@@ -729,6 +783,7 @@ void QmlRemoteAccess::applyRuntimeState()
     const bool changed = nextState != m_state;
     m_state = nextState;
     applyRuntimeEndpoint(snapshot);
+    refreshResolvedWatermark();
     if (changed)
         emit stateChanged();
 }
