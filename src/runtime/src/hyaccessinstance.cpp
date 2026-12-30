@@ -962,6 +962,7 @@ struct AccessInstance::Impl
     RuntimeNotificationSink notifications;
     mutable std::mutex clientSessionsMutex;
     QStringList clientSessions;
+    std::shared_ptr<detail::RfbClientDisconnectRequests> clientDisconnectRequests;
     std::uint64_t clientSessionRevision = 0;
     std::uint64_t clientSessionGeneration = 0;
     void clearClientSessions()
@@ -1147,6 +1148,7 @@ struct AccessInstance::Impl
         if (runActive)
             runActive->store(false, std::memory_order_release);
 
+        clientDisconnectRequests.reset();
         clearClientSessions();
         if (!session) {
             inputSink.reset();
@@ -1988,6 +1990,14 @@ RuntimeStatusSnapshot AccessInstance::statusSnapshot() const
     return m_impl ? m_impl->statusSnapshot() : RuntimeStatusSnapshot{};
 }
 
+bool AccessInstance::requestDisconnectClient(const QString &id)
+{
+    return m_impl && m_impl->clientDisconnectRequests && m_impl->runActive
+        && m_impl->runActive->load(std::memory_order_acquire)
+        && state() == AccessState::Running
+        && m_impl->clientDisconnectRequests->request(id);
+}
+
 void AccessInstance::clearError()
 {
     if (!m_impl)
@@ -2323,6 +2333,8 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     };
     // Create the run guard before the private transport factory receives its callback.
     runActive = std::make_shared<std::atomic<bool>>(false);
+    auto disconnectRequests = std::make_shared<detail::RfbClientDisconnectRequests>();
+    effectiveSecurity.clientDisconnectRequests = disconnectRequests;
     effectiveSecurity.clientSessionObserver = [this, activity = runActive](const QString &id, bool connected) {
         const std::lock_guard<std::mutex> lock(clientSessionsMutex);
         if (!activity->load(std::memory_order_acquire))
@@ -2395,6 +2407,7 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
 
     inputSink = std::move(freshInputSink);
     session = std::move(freshSession);
+    clientDisconnectRequests = std::move(disconnectRequests);
     return true;
 }
 

@@ -986,9 +986,21 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
         auto revision=access.clientSessions().revision;
         CHECK(authenticatePeer(bad,port,"wrong",false));
         settle(); CHECK(access.clientSessions().revision==revision && access.connectedClientCount()==2);
-        b.abort();
-        CHECK(waitUntil([&]{return !events.empty() && events.back().ids.size()==1;}));
-        CHECK(access.connectedClientCount()==1);
+        const QString toRemove = both.value(1);
+        CHECK(!access.requestDisconnectClient(QStringLiteral("not-a-session")));
+        HyRemote::RemoteAccess foreign(&target);
+        CHECK(!foreign.requestDisconnectClient(toRemove));
+        CHECK(access.requestDisconnectClient(toRemove));
+        CHECK(!access.requestDisconnectClient(toRemove));
+        CHECK(waitUntil([&]{return !events.empty() && events.back().ids == first
+                                   && b.state()==QAbstractSocket::UnconnectedState;}));
+        CHECK(access.connectedClientCount()==1 && a.state()==QAbstractSocket::ConnectedState);
+        CHECK(!access.requestDisconnectClient(toRemove));
+        QTcpSocket replacement; CHECK(authenticatePeer(replacement,port,pass,true));
+        CHECK(waitUntil([&]{return access.clientSessions().ids.size()==2;}));
+        CHECK(!access.clientSessions().ids.contains(toRemove));
+        replacement.abort();
+        CHECK(waitUntil([&]{return access.clientSessions().ids==first;}));
         sub.reset();
         const auto seen=events.size();
         a.abort(); CHECK(waitUntil([&]{return access.clientSessions().ids.isEmpty();}));
@@ -1022,8 +1034,21 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
             const auto revision=access->property("clientSessionRevision").toULongLong();
             CHECK(authenticatePeer(bad,port,"wrong",false)); settle();
             CHECK(access->property("clientSessionRevision").toULongLong()==revision);
-            a.abort(); b.abort();
+            const QString toRemove = ids().value(1);
+            auto request = [&](const QString &id) {
+                bool result = false;
+                CHECK(QMetaObject::invokeMethod(access.get(), "requestDisconnectClient",
+                    Q_RETURN_ARG(bool,result), Q_ARG(QString,id)));
+                return result;
+            };
+            CHECK(!request(QStringLiteral("not-a-session")));
+            CHECK(request(toRemove));
+            CHECK(!request(toRemove));
+            CHECK(waitUntil([&]{return ids()==first && b.state()==QAbstractSocket::UnconnectedState;}));
+            CHECK(a.state()==QAbstractSocket::ConnectedState);
+            a.abort();
             CHECK(waitUntil([&]{return ids().isEmpty() && access->property("connectedClientCount").toInt()==0;}));
+            CHECK(!request(toRemove));
             // Destroy the frontend with an admitted peer; teardown must quiesce the worker.
             QTcpSocket again; CHECK(authenticatePeer(again,port,pass,true));
             access.reset(); settle(); CHECK(again.state()==QAbstractSocket::UnconnectedState || again.waitForDisconnected(1000));

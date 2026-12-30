@@ -233,6 +233,11 @@ public:
         bool resync = true;
     };
     ClientSessions clientSessions() const;
+    // Owner thread only. true means a request for this current anonymous
+    // RFB admission was queued; actual disconnection is confirmed by its
+    // removal from clientSessions(). No permanent ban or identity lookup.
+    // An unknown, stale, already requested or unavailable ID returns false.
+    bool requestDisconnectClient(const QString &anonymousSessionId);
     RemoteAccessStatusSubscription subscribeClientSessionsChanged(
         std::function<void(const ClientSessions &)> callback);
 

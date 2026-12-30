@@ -105,7 +105,9 @@ if (!sessions.isValid())
 sessions.reset();
 ```
 
-它是当前成员观察而不是身份/授权记录或可靠审计流；队列最多保留64个快照，拥塞后的 revision 跳变显式标记 resync。停止/重绑/新运行撤销未投递的旧代成员快照，新代初次观察标记 resync，不能使用标识执行管理或断开动作，也不得关联真实用户。旧查询和订阅 ABI 保持不变。
+它是当前成员观察而不是身份/授权记录或可靠审计流；队列最多保留64个快照，拥塞后的 revision 跳变显式标记 resync。停止/重绑/新运行撤销未投递的旧代成员快照，新代初次观察标记 resync，不得将标识关联真实用户。旧查询和订阅 ABI 保持不变。
+
+宿主可通过 `remote.requestDisconnectClient(id)` 请求结束当前匿名 RFB 会话；应由用户在本应用中明确选择并确认当前列表中的会话。返回 true 表示请求已受理（工作线程异步处理），不是已经断开；应观察该 ID 从 `clientSessions()` 或订阅集合中移除后再显示完成。无效、已受理、已退役、其他实例或监听停止的 ID 返回 false。只影响选中会话；不是封禁该用户或永久阻止重连。重连将得到新 ID。调用必须在宿主线程，不等同认证、跨模块授权或 Control-only 撤销。
 
 **QML（develop SDK）**：在现有窗口内加入以下对象，`configPath` 是应用提供的实际路径。完成配置后再通过应用的启用操作设置 `access.enabled = true`；停止设置为 false。
 
@@ -127,6 +129,8 @@ RemoteAccess {
     // 以下为 develop 新SDK：替换匿名集合，revision 跳变时需重新同步。
     property var anonymousCurrent: []
     onClientSessionsChanged: anonymousCurrent = clientSessionIds
+    // 确认选定当前 ID 后，调用 access.requestDisconnectClient(selectedId)；
+    // true 只是受理，收到下面的成员变化再显示完成。
     onErrorChanged: console.log("Remote error code:", errorCode)
 }
 ```
@@ -179,7 +183,7 @@ sh ./build.cmd install --integrations=cpp,qml --examples --qt-prefix="$qtPrefix"
 
 1. 从宿主确认 `STATE=Running`、`LISTENER_EFFECTIVE`、`SECURITY_PROFILE` 和 `SECURITY_ENABLED`，并核对远程输入未启用。仅运行状态并不意味着客户端已连接。
 2. 使用独立支持传统 VNC 密码认证的 Viewer，输入回环地址和 5921 端口（不同 Viewer 地址格式可能不同），用正确密码连接并确认实际窗口首帧以及静态水印。公共的 HyRemoteTool 不应作为此认证步骤的证明。
-3. C++ 查询或 QML 绑定的 `connectedClientCount` 在连接后反映聚合数量，断开后回落到 0；这个数字不是账户、客户端 IP 或授权记录，V0.3.7.0 develop 新增仅匿名当前会话集合，不提供真实客户端身份或断开 API。零代码入口记录实际日志并观察 Viewer 成功或失败。
+3. C++ 查询或 QML 绑定的 `connectedClientCount` 在连接后反映聚合数量，断开后回落到 0；这个数字不是账户、客户端 IP 或授权记录，V0.3.7.0 develop 新增匿名当前会话集合和单会话断开请求，不提供真实客户端身份。零代码入口记录实际日志并观察 Viewer 成功或失败。
 4. 断开后使用错误密码重连，预期不接纳连接、不显示画面；再用正确密码接回。禁止用未认证模式掩盖认证失败。
 
 `Unavailable` 表示运行中的命名网卡失去有效 IPv4 地址、监听暂不可用；网卡恢复后可自动重新建立。它不是 `Stopped`。修改配置前必须停止。初次启动失败可返回 Stopped 并保留错误；不可恢复的运行故障可为 Faulted，应停止再修复。

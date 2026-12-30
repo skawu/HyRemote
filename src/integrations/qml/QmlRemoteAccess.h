@@ -161,6 +161,9 @@ public:
     ErrorCode errorCode() const noexcept;
     bool recoverableError() const noexcept;
 
+    // Same owner-thread, queued-only semantics as the C++ SDK.
+    Q_INVOKABLE bool requestDisconnectClient(const QString &anonymousSessionId);
+
     // Select one named Runtime scope atomically before the first start and watermark request.
     // The same accepted scope may be selected again while stopped; it is never replaced in place.
     Q_INVOKABLE bool setInstanceScope(const QString &instanceId, const QString &stateDirectory);
