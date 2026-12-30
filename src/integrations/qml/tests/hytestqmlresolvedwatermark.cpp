@@ -1,5 +1,6 @@
 // #99: actual QML frontend, Qt Widgets capture, Runtime watermark and standard RFB over LocalHost.
-// Offscreen Qt is a protocol/pixel qualification, not a Windows interactive desktop test.
+// Native Qt on Windows provides the actual system font backend; Linux uses offscreen.
+// This qualifies real protocol/pixels, not human interactive desktop use.
 #include <QApplication>
 #include <QBitArray>
 #include <QDir>
@@ -7,6 +8,11 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontDatabase>
+#include <QFontInfo>
+#include <QFontMetricsF>
+#include <QLibraryInfo>
+#include <QtMath>
 #include <QImage>
 #include <QPainter>
 #include <QQmlComponent>
@@ -41,6 +47,61 @@ private:
     const char *name; QByteArray old; bool existed;
 };
 QVariantMap snapshot(QObject *o) { return o->property("resolvedWatermark").toMap(); }
+bool fontPreflight(const QString &expectedPlatform) {
+    const auto actual=QGuiApplication::platformName();
+    const QStringList families=QFontDatabase::families();
+    QFont font;
+    // Same preference order as the Runtime's watermark policy. This test-only
+    // preflight never changes the font database, installs fonts, or masks a missing glyph.
+    font.setFamilies({QStringLiteral("Microsoft YaHei UI"), QStringLiteral("Microsoft YaHei"),
+                      QStringLiteral("Segoe UI"), QStringLiteral("Noto Sans CJK SC"),
+                      QStringLiteral("Noto Sans SC"), QStringLiteral("DejaVu Sans"),
+                      QStringLiteral("sans-serif")});
+    font.setPixelSize(24); font.setBold(true);
+    const QFontMetricsF metrics(font);
+    bool glyphs=!families.isEmpty();
+    for (const QChar ch : QStringLiteral("ALPHBETCNGD"))
+        glyphs = glyphs && metrics.inFontUcs4(ch.unicode());
+    const auto bundledFonts=QLibraryInfo::path(QLibraryInfo::LibrariesPath)+QStringLiteral("/fonts");
+    std::cout << "WATERMARK_FONT_QUALIFICATION platform=" << actual.toStdString()
+              << " qt=" << qVersion() << " families=" << families.size()
+              << " selected=" << QFontInfo(font).family().toStdString()
+              << " qt_fontdir_exists=" << QFileInfo(bundledFonts).isDir()
+              << " fontdir_env_set=" << qEnvironmentVariableIsSet("QT_QPA_FONTDIR")
+              << " fixture_glyphs_available=" << glyphs << "\n";
+    if (actual!=expectedPlatform || !glyphs) {
+        std::cerr << "WATERMARK_FONT_NOT_QUALIFIED: actual platform or fixture glyph precondition failed\n";
+        return false;
+    }
+    return true;
+}
+void reportRuntime(QObject *o, const char *phase, bool awaitDisconnectNotification) {
+    if (awaitDisconnectNotification) {
+        QElapsedTimer elapsed; elapsed.start();
+        while (elapsed.elapsed()<200 && o->property("state").toInt()!=4) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents,5);
+            QThread::msleep(1);
+        }
+    }
+    const auto m=snapshot(o);
+    // This fixture uses only synthetic policies and LocalHost. Report the precise
+    // bounded Runtime error, not diagnosticReport() paths or a watermark's text.
+    QString error=o->property("errorString").toString().left(320);
+    error.replace(QDir::tempPath(),QStringLiteral("<temp>"));
+    error.replace(QLatin1Char('\n'),QLatin1Char(' '));
+    error.replace(QLatin1Char('\r'),QLatin1Char(' '));
+    std::cerr << "WATERMARK_RUNTIME phase=" << phase
+              << " state=" << o->property("state").toInt()
+              << " clients=" << o->property("connectedClientCount").toULongLong()
+              << " errorCode=" << o->property("errorCode").toInt()
+              << " recoverable=" << o->property("recoverableError").toBool()
+              << " valid=" << m.value("valid").toBool()
+              << " effectiveKnown=" << m.value("effectiveKnown").toBool()
+              << " effectiveEnabledPresent=" << m.contains("effectiveEnabled")
+              << " effectiveEnabled=" << (m.contains("effectiveEnabled")
+                    ? (m.value("effectiveEnabled").toBool() ? "true" : "false") : "unknown")
+              << " error=" << error.toStdString() << "\n";
+}
 bool writeFile(const QString &name, const QByteArray &data) {
     QFile f(name);
     return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(data) == data.size();
@@ -123,11 +184,12 @@ quint32 u32(const QByteArray &v, int p) {
     return (quint32(u16(v,p)) << 16) | u16(v,p+2);
 }
 void append16(QByteArray &a, quint16 v) { a.append(char(v >> 8)); a.append(char(v)); }
-QByteArray rawFrame(quint16 port) {
+QByteArray rawFrame(quint16 port, QObject *access, const QWidget &widget, const char *phase) {
     QTcpSocket s;
     const auto fail=[&](const char *stage, qsizetype received=0, qsizetype expected=0) {
-        std::cerr << "RFB Raw stage=" << stage << " bytes=" << received << "/" << expected
+        std::cerr << "RFB Raw phase=" << phase << " stage=" << stage << " bytes=" << received << "/" << expected
                   << " socketState=" << int(s.state()) << " socketError=" << int(s.error()) << "\n";
+        reportRuntime(access,phase,true);
         return QByteArray{};
     };
     s.connectToHost(QHostAddress::LocalHost, port);
@@ -154,6 +216,12 @@ QByteArray rawFrame(quint16 port) {
     if (init.size()!=24 || quint8(init[4])!=32 || u32(init,20)>1024)
         return fail("server-init",init.size(),24);
     const quint16 width=u16(init,0), height=u16(init,2);
+    const qreal dpr=widget.devicePixelRatioF();
+    std::cout << "RFB_SERVER_INIT phase=" << phase << " geometry=" << width << "x" << height
+              << " widget_logical=" << widget.width() << "x" << widget.height()
+              << " dpr=" << dpr << " qRound=" << qRound(widget.width()*dpr) << "x" << qRound(widget.height()*dpr)
+              << " qCeil=" << qCeil(widget.width()*dpr) << "x" << qCeil(widget.height()*dpr)
+              << " pixel_format=" << init.mid(4,16).toHex().constData() << "\n";
     if (!width || !height || width>1024 || height>1024) return fail("geometry");
     const auto name=readExact(s,u32(init,20));
     if (name.size()!=qsizetype(u32(init,20))) return fail("server-name",name.size(),u32(init,20));
@@ -202,7 +270,7 @@ bool start(QObject *o, quint16 port) {
     QCoreApplication::processEvents();
     const auto map=snapshot(o);
     if (!o->property("enabled").toBool() || !map.value("effectiveKnown").toBool()) {
-        std::cerr << "actual start error: " << o->property("errorString").toString().toStdString() << "\n";
+        reportRuntime(o,"start",false);
         return false;
     }
     return o->property("effectiveListenAddress").toString()=="127.0.0.1";
@@ -215,10 +283,20 @@ void stop(QObject *o) {
 }
 
 int main(int argc,char **argv) {
-    // All actual listeners are explicitly LocalHost; no input or external targets. The fixture
-    // uses an actual painted offscreen QWidget, rather than substituting a capture/transport.
-    qputenv("QT_QPA_PLATFORM", "offscreen");
+    // All actual listeners are explicitly LocalHost; no input or external targets.
+    // Windows uses the native font backend, like the existing watermark compositor
+    // tests. The offscreen probe is diagnostics only and is NOT a registered test.
+    const bool offscreenProbe=argc==2 && QByteArray(argv[1])=="--font-preflight-offscreen";
+#ifdef Q_OS_WIN
+    const QByteArray platform=offscreenProbe ? "offscreen" : "windows";
+#else
+    const QByteArray platform="offscreen";
+#endif
+    qputenv("QT_QPA_PLATFORM",platform);
     QApplication app(argc,argv);
+    const bool fontQualified=fontPreflight(QString::fromLatin1(platform));
+    if (offscreenProbe) return fontQualified ? 0 : 3;
+    if (!fontQualified) return 3;
     QTemporaryDir dir;
     if (!dir.isValid()) return 1;
     EnvGuard a("HYREMOTE_CONFIG_FILE"), b("HYREMOTE_STATE_DIR"), c("HYREMOTE_SECRET_FILE");
@@ -277,7 +355,7 @@ int main(int argc,char **argv) {
     if (!start(b1.get(),p2)) return 1;
     CHECK(snapshot(a1.get()).value("effectiveEnabled").toBool());
     CHECK(snapshot(b1.get()).value("effectiveEnabled").toBool());
-    const auto frameA=rawFrame(p1), frameB=rawFrame(p2);
+    const auto frameA=rawFrame(p1,a1.get(),w1,"A-marked"), frameB=rawFrame(p2,b1.get(),w2,"B-marked");
     CHECK(!frameA.isEmpty() && !frameB.isEmpty() && frameA.left(20)==frameB.left(20)
           && frameA.mid(20)!=frameB.mid(20));
     if (frameA.isEmpty() || frameB.isEmpty()) return 1;
@@ -299,17 +377,17 @@ int main(int argc,char **argv) {
     CHECK(snapshot(a1.get()).value("text").toString()=="ALPHA");
     const auto p3=reservePort();
     if (!start(a1.get(),p3)) return 1;
-    const auto restored=rawFrame(p3);
+    const auto restored=rawFrame(p3,a1.get(),w1,"A-restored");
     CHECK(restored==frameA && !restored.isEmpty()); stop(a1.get());
     CHECK(a1->setProperty("watermarkText",QStringLiteral("CHANGED")));
     const auto p4=reservePort();
     if (!start(a1.get(),p4)) return 1;
-    const auto changed=rawFrame(p4);
+    const auto changed=rawFrame(p4,a1.get(),w1,"A-changed");
     CHECK(!changed.isEmpty() && changed.left(20)==frameA.left(20) && changed.mid(20)!=frameA.mid(20)); stop(a1.get());
     CHECK(a1->setProperty("watermarkText",QString()));
     const auto p5=reservePort();
     if (!start(a1.get(),p5)) return 1;
-    const auto unmarked=rawFrame(p5);
+    const auto unmarked=rawFrame(p5,a1.get(),w1,"A-disabled");
     CHECK(snapshot(a1.get()).contains("effectiveEnabled") && !snapshot(a1.get()).value("effectiveEnabled").toBool());
     CHECK(!unmarked.isEmpty() && unmarked.left(20)==frameA.left(20)
           && unmarked.left(20)==changed.left(20) && unmarked.left(20)==frameB.left(20));
@@ -320,7 +398,7 @@ int main(int argc,char **argv) {
     CHECK(!QFile::exists(wa) && QFile::exists(wb));
     const auto p6=reservePort();
     if (!start(b1.get(),p6)) return 1;
-    CHECK(rawFrame(p6)==frameB); stop(b1.get()); b1.reset();
+    CHECK(rawFrame(p6,b1.get(),w2,"B-restored")==frameB); stop(b1.get()); b1.reset();
     CHECK(writeFile(wb,"not a watermark policy\n"));
     b1=make(engine,w2,db);
     if (!b1) return 1;
