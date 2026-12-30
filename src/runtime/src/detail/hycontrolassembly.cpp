@@ -23,7 +23,9 @@
 namespace HyRemote::detail {
 namespace {
 using Clock = std::chrono::steady_clock;
-constexpr std::size_t routeCapacity = 16;
+constexpr std::size_t controlRouteCapacity = 16;
+constexpr std::size_t sessionPreflightCapacity = 4;
+constexpr std::size_t routeCapacity = controlRouteCapacity + sessionPreflightCapacity;
 constexpr std::size_t pressureCapacity = 16;
 constexpr std::uint32_t stopBudgetMs = 100;
 constexpr std::uint32_t startupBudgetMs = 1000;
@@ -54,11 +56,20 @@ std::uint64_t ownerThread() noexcept
 }
 struct HyControlRoute
 {
-    explicit HyControlRoute(HyInstance value, std::uint64_t runEpoch)
-        : owner(ownerThread()), id(value), epoch(runEpoch) {}
+    explicit HyControlRoute(HyInstance value, std::uint64_t runEpoch,
+                            uint64_t target, uint64_t scope, bool targetSelected)
+        : owner(ownerThread()), id(value), epoch(runEpoch),
+          targetId(target), scopeId(scope), sessionTargetSelected(targetSelected) {}
     const std::uint64_t owner;
     const HyInstance id;
     const std::uint64_t epoch; // independently allocated, delivered at prepare
+    const uint64_t targetId, scopeId;
+    const bool sessionTargetSelected;
+    // Guarded by mutex. P03a never issues a SessionRef: no external
+    // channel verifier or required data plane has been authorized yet.
+    bool sessionBound = false;
+    bool sessionFenced = false;
+    bool sessionStopObserved = false; // owner-only, no possible pre-prepare settlement
     HyControlRun control{};
     std::mutex mutex;
     std::condition_variable wake;
@@ -94,6 +105,8 @@ struct HyControlRoutes
     std::array<std::shared_ptr<HyControlRoute>, routeCapacity> entries{};
     HyInstance next = 1;
     std::uint64_t nextEpoch = UINT64_C(0x100000000);
+    uint64_t nextTarget = UINT64_C(0x200000000);
+    uint64_t nextScope = UINT64_C(0x300000000);
 };
 
 // Intentionally process-lifetime, bounded storage. Failed settlement must
@@ -113,15 +126,19 @@ std::shared_ptr<HyControlRoute> find(HyInstance id)
             return e;
     return {};
 }
-std::shared_ptr<HyControlRoute> allocate()
+std::shared_ptr<HyControlRoute> allocate(bool targetSelected)
 {
     auto &r = routes();
     const std::lock_guard<std::mutex> lock(r.mutex);
-    auto empty = std::find(r.entries.begin(), r.entries.end(), nullptr);
-    if (empty == r.entries.end() || r.next == std::numeric_limits<HyInstance>::max() ||
-        r.nextEpoch == UINT64_MAX)
+    // A deliberately quarantined Session table probe must never consume
+    // the existing CONTROL route capacity. No unbounded probe pool.
+    const auto first = targetSelected ? r.entries.begin() + controlRouteCapacity : r.entries.begin();
+    const auto last = targetSelected ? r.entries.end() : r.entries.begin() + controlRouteCapacity;
+    auto empty = std::find(first, last, nullptr);
+    if (empty == last || r.next == std::numeric_limits<HyInstance>::max() ||
+        r.nextEpoch == UINT64_MAX || r.nextTarget == UINT64_MAX || r.nextScope == UINT64_MAX)
         return {};
-    auto fresh = std::make_shared<HyControlRoute>(r.next++, r.nextEpoch++);
+    auto fresh = std::make_shared<HyControlRoute>(r.next++, r.nextEpoch++, r.nextTarget++, r.nextScope++, targetSelected);
     *empty = fresh;
     return fresh;
 }
@@ -344,6 +361,170 @@ HyResult validateLinked(const HyProviderV1 *p, std::size_t length)
     return HY_RESULT_OK;
 }
 
+/* Only input structures from the trusted linked provider are borrowed.
+ * Reject malformed size before reading the rest; no error writes output. */
+template<class T>
+bool sessionInput(const T *input, T &copy) noexcept
+{
+    if (!input || reinterpret_cast<std::uintptr_t>(input) % alignof(T))
+        return false;
+    uint32_t size = 0;
+    std::memcpy(&size, input, sizeof(size));
+    if (size != sizeof(T))
+        return false;
+    std::memcpy(&copy, input, sizeof(copy));
+    return true;
+}
+template<class T>
+bool sessionOutput(T *output) noexcept
+{
+    if (!output || reinterpret_cast<std::uintptr_t>(output) % alignof(T))
+        return false;
+    uint32_t size = 0;
+    std::memcpy(&size, output, sizeof(size));
+    return size == sizeof(T);
+}
+
+template<class F>
+HyResult withSessionRoute(HyInstance id, F operation) noexcept
+{
+    std::shared_ptr<HyControlRoute> route;
+    {
+        auto &registry = routes();
+        std::unique_lock<std::mutex> lock(registry.mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return HY_RESULT_WOULD_BLOCK;
+        for (const auto &entry : registry.entries)
+            if (entry && entry->id == id) { route = entry; break; }
+    }
+    if (!route)
+        return HY_RESULT_STALE_EPOCH;
+    std::unique_lock<std::mutex> lock(route->mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return HY_RESULT_WOULD_BLOCK;
+    return operation(*route);
+}
+
+HyResult HY_CALL sessionBegin(HyInstance i, uint64_t epoch,
+                               const HySessionRequestV1 *request, HySessionRefV1 *out)
+{
+    HySessionRequestV1 q{};
+    if (!i || !epoch || !sessionInput(request, q) || !sessionOutput(out) ||
+        !q.channel_id || !q.target_id || !q.scope_id || q.flags || q.reserved ||
+        !(q.requested_rights & HY_SESSION_RIGHT_VIEW) ||
+        (q.requested_rights & ~(HY_SESSION_RIGHT_VIEW | HY_SESSION_RIGHT_CONTROL)))
+        return HY_RESULT_INVALID_ARGUMENT;
+    return withSessionRoute(i, [&](const HyControlRoute &r) -> HyResult {
+        if (epoch != r.epoch || r.sessionFenced || r.detached || r.sealed)
+            return HY_RESULT_STALE_EPOCH;
+        if (!r.sessionBound || q.target_id != r.targetId || q.scope_id != r.scopeId)
+            return HY_RESULT_POLICY_DENIED;
+        // Not prepared: no verifier or protection/lease data plane. A
+        // guessed correct epoch is still not permission to create a Ref.
+        return HY_RESULT_CAPABILITY_UNAVAILABLE;
+    });
+}
+HyResult validateUnissuedRef(const HySessionRefV1 *ref) noexcept
+{
+    HySessionRefV1 q{};
+    if (!sessionInput(ref, q) || q.reserved || !q.instance || !q.epoch ||
+        !q.session_id || !q.target_id || !q.scope_id)
+        return HY_RESULT_INVALID_ARGUMENT;
+    return withSessionRoute(q.instance, [&](const HyControlRoute &r) -> HyResult {
+        if (q.epoch != r.epoch || r.sessionFenced || r.detached || r.sealed)
+            return HY_RESULT_STALE_EPOCH;
+        if (!r.sessionBound || q.target_id != r.targetId || q.scope_id != r.scopeId)
+            return HY_RESULT_POLICY_DENIED;
+        // A bound Target/Scope is not a SessionRef. P03a has no issued
+        // session IDs, so nothing can be activated/revoked/closed by the
+        // provider, nor can it forge the Host's authenticated decision.
+        return HY_RESULT_STALE_EPOCH;
+    });
+}
+HyResult HY_CALL sessionAdmission(const HySessionRefV1 *ref)
+{
+    return validateUnissuedRef(ref);
+}
+HyResult HY_CALL sessionDecision(const HySessionRefV1 *ref, HySessionDecisionV1 *out)
+{
+    if (!sessionOutput(out))
+        return HY_RESULT_INVALID_ARGUMENT;
+    return validateUnissuedRef(ref);
+}
+HyResult HY_CALL sessionActivate(const HySessionRefV1 *ref, uint64_t grant, uint64_t epoch)
+{
+    if (!grant || !epoch)
+        return HY_RESULT_INVALID_ARGUMENT;
+    return validateUnissuedRef(ref);
+}
+HyResult HY_CALL sessionRequestControl(const HySessionRefV1 *ref, uint64_t grant, uint64_t epoch)
+{
+    return sessionActivate(ref, grant, epoch);
+}
+HyResult HY_CALL sessionPeerClosed(const HySessionRefV1 *ref, int32_t reason)
+{
+    if (reason < HY_SESSION_REASON_NONE || reason > HY_SESSION_REASON_OUTPUT_PROTECTION_FAILED)
+        return HY_RESULT_INVALID_ARGUMENT;
+    return validateUnissuedRef(ref);
+}
+const HySessionHostV1 sessionHost {
+    {sizeof(HySessionHostV1), 1, 0, HY_SESSION_KIND_HOST, 0},
+    sessionBegin, sessionAdmission, sessionDecision, sessionActivate,
+    sessionRequestControl, sessionPeerClosed
+};
+
+HyResult sessionPreflight(HyInstance id, HyRun run,
+                          const HyProviderV1 *control, const HyCapsV1 *caps)
+{
+    auto r = find(id);
+    if (!r || !r->sessionTargetSelected || !control || !caps)
+        return HY_RESULT_POLICY_DENIED;
+    const HyHeader *table = nullptr;
+    auto result = control->query_table(run, HY_SESSION_KIND_PROVIDER, 1, 0, &table);
+    if (result != HY_RESULT_OK)
+        return table ? HY_RESULT_ABI_MISMATCH : hy_control_sync_result(result);
+    if (!table || reinterpret_cast<std::uintptr_t>(table) % alignof(HySessionProviderV1))
+        return HY_RESULT_ABI_MISMATCH;
+    // Borrowed static table: prove the header mapping before reading the
+    // reported extent, then prove the full bounded, read-only main-image
+    // range. The trusted provider still owns its actual object extent.
+    const auto address = reinterpret_cast<std::uintptr_t>(table);
+    if (!mainImageRange(address, sizeof(HyHeader), false))
+        return HY_RESULT_POLICY_DENIED;
+    HyHeader h{};
+    std::memcpy(&h, table, sizeof(h));
+    if (h.size < sizeof(HySessionProviderV1) || h.size > 4096)
+        return HY_RESULT_ABI_MISMATCH;
+    if (!mainImageRange(address, h.size, false))
+        return HY_RESULT_POLICY_DENIED;
+    result = hy_validate_session_provider_v1(table, h.size);
+    if (result != HY_RESULT_OK)
+        return result;
+    HySessionProviderV1 provider{};
+    std::memcpy(&provider, table, sizeof(provider));
+    if (!linkedFunction(provider.bind_host_session) || !linkedFunction(provider.request_revoke) ||
+        !linkedFunction(provider.poll_peer))
+        return HY_RESULT_POLICY_DENIED;
+    {
+        const std::lock_guard<std::mutex> lock(r->mutex);
+        if (r->sessionBound || r->sessionFenced || r->detached)
+            return HY_RESULT_BAD_STATE;
+        r->sessionBound = true;
+    }
+    // Real provider callback on the Runtime owner, outside the Host lock.
+    // Its return does not authenticate any channel or enable a data table.
+    result = hy_control_sync_result(provider.bind_host_session(run, &sessionHost, r->targetId, r->scopeId));
+    if (result != HY_RESULT_OK)
+        return result;
+    constexpr uint64_t required = HY_CAP_PROTECTED_CPU_FRAME | HY_CAP_LEASE_GUARD;
+    if ((caps->advertised_caps & required) != required)
+        return HY_RESULT_CAPABILITY_UNAVAILABLE;
+    // A coherent declaration is not a verified P04/P05 table nor a real
+    // Host-controlled channel. Do NOT query unimplemented tables, prepare,
+    // deliver an epoch, start, listen, issue a Ref, or fall back to RFB.
+    return HY_RESULT_POLICY_DENIED;
+}
+
 HyResult HY_CALL inspect(HyCapsV1 *c)
 {
     if (!c || c->size != sizeof(*c))
@@ -510,6 +691,7 @@ void beforeStop(HyInstance id)
     if (auto r = find(id)) {
         r->stopTime = Clock::now();
         const std::lock_guard<std::mutex> lock(r->mutex);
+        r->sessionFenced = true; // Host T0: no Session/Grant admissions after stop
         r->hostStopRequested.store(true, std::memory_order_release);
     }
 }
@@ -530,6 +712,12 @@ int driveStop(const std::shared_ptr<HyControlRoute> &r)
 {
     if (!r->control.run)
         return HY_RESULT_OK;
+    // An explicit Session preflight never delivered a prepare epoch.
+    // Observe its real stop snapshot once; no later observation can
+    // satisfy the inherited A02 epoch proof. Keep the slot quarantined
+    // without making unrelated CONTROL start re-poll the external code.
+    if (r->sessionTargetSelected && r->sessionStopObserved && !r->control.prepare_called)
+        return HY_RESULT_BAD_STATE;
     if (!r->control.stop_requested) {
         r->stopTime = Clock::now();
         (void)hy_control_request_stop(&r->control);
@@ -540,6 +728,8 @@ int driveStop(const std::shared_ptr<HyControlRoute> &r)
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         Clock::now() - r->stopTime).count();
     const auto result = hy_control_poll_stop(&r->control, static_cast<std::uint64_t>(elapsed), sealAndCount);
+    if (r->sessionTargetSelected && !r->control.prepare_called)
+        r->sessionStopObserved = true;
     if (!r->control.run)
         erase(r);
     return result;
@@ -591,7 +781,7 @@ int HyControlAssembly::registerLinked(HyQuery linked, std::size_t bytes,
     m_impl->linkedBytes = bytes;
     return HY_RESULT_OK;
 }
-int HyControlAssembly::start()
+int HyControlAssembly::start(bool sessionTargetSelected)
 {
     if (!m_impl->sameOwner() || active())
         return HY_RESULT_BAD_STATE;
@@ -599,11 +789,13 @@ int HyControlAssembly::start()
         return HY_RESULT_POLICY_DENIED;
     collectRetired();
     std::shared_ptr<HyControlRoute> r;
-    try { r = allocate(); } catch (const std::bad_alloc &) { return HY_RESULT_RESOURCE_LIMIT; }
+    try { r = allocate(sessionTargetSelected); } catch (const std::bad_alloc &) { return HY_RESULT_RESOURCE_LIMIT; }
     if (!r)
         return HY_RESULT_RESOURCE_LIMIT;
     m_impl->route = r;
     r->control.before_prepare = beforePrepare;
+    if (m_impl->linkedRequested && sessionTargetSelected)
+        r->control.session_preflight = sessionPreflight;
     r->control.linked_epoch_delivery = m_impl->linkedRequested;
     r->control.before_stop = beforeStop;
     r->control.after_call = afterCall;
@@ -743,7 +935,7 @@ HyControlAssembly::HyControlAssembly() = default;
 HyControlAssembly::~HyControlAssembly() = default;
 bool HyControlAssembly::supported() noexcept { return false; }
 bool HyControlAssembly::active() const noexcept { return false; }
-int HyControlAssembly::start() { return -3; }
+int HyControlAssembly::start(bool) { return -3; }
 int HyControlAssembly::stop() noexcept { return -3; }
 int HyControlAssembly::requestStop() noexcept { return -3; }
 int HyControlAssembly::pollStop() noexcept { return -3; }

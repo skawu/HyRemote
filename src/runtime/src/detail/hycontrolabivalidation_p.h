@@ -2,6 +2,7 @@
 #define HYREMOTE_CONTROL_ABI_VALIDATION_P_H
 
 #include "HyRemote/hycontrolabi_v1.h"
+#include "HyRemote/hysessionabi_v1.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -72,6 +73,54 @@ static inline HyResult hy_validate_control_caps_v1(const void *caps,
         known.max_queued_frames != 0 || known.max_leases != 0 ||
         known.available_tables != 0)
         return HY_RESULT_CAPABILITY_UNAVAILABLE;
+    return HY_RESULT_OK;
+}
+
+/* P03a only admits a coherent declaration for table interrogation, never
+ * data capability. Existing CONTROL-only validation remains unchanged. */
+static inline HyResult hy_validate_session_caps_v1(const HyCapsV1 *c)
+{
+    const uint64_t known = HY_CAP_CONTROL | HY_CAP_SESSION |
+        HY_CAP_PROTECTED_CPU_FRAME | HY_CAP_LEASE_GUARD | HY_CAP_INPUT;
+    uint64_t expected = 0;
+    if (!c || c->size != sizeof(*c) || c->reserved)
+        return HY_RESULT_ABI_MISMATCH;
+    if ((c->advertised_caps & (HY_CAP_CONTROL | HY_CAP_SESSION)) !=
+        (HY_CAP_CONTROL | HY_CAP_SESSION) || (c->advertised_caps & ~known))
+        return HY_RESULT_CAPABILITY_UNAVAILABLE;
+    if (c->advertised_caps & HY_CAP_SESSION) expected |= UINT64_C(1) << 3;
+    if (c->advertised_caps & HY_CAP_PROTECTED_CPU_FRAME) expected |= UINT64_C(1) << 4;
+    if (c->advertised_caps & HY_CAP_LEASE_GUARD) expected |= UINT64_C(1) << 5;
+    if (c->advertised_caps & HY_CAP_INPUT) expected |= UINT64_C(1) << 6;
+    if (c->available_tables != expected)
+        return HY_RESULT_CAPABILITY_UNAVAILABLE;
+    /* P03a cannot accept any frame/lease budget. A coherent SESSION-only
+     * declaration must be zero; declared data capabilities require bounded
+     * positive candidate budgets but remain unqualified by this cut. */
+    if (!(c->advertised_caps & (HY_CAP_PROTECTED_CPU_FRAME | HY_CAP_LEASE_GUARD))) {
+        if (c->max_queued_frames || c->max_leases)
+            return HY_RESULT_CAPABILITY_UNAVAILABLE;
+    } else if (!c->max_queued_frames || !c->max_leases ||
+               c->max_queued_frames > 2 || c->max_leases > 16) {
+        return HY_RESULT_RESOURCE_LIMIT;
+    }
+    return HY_RESULT_OK;
+}
+
+static inline HyResult hy_validate_session_provider_v1(const void *table,
+                                                        size_t available)
+{
+    HyHeader h;
+    HySessionProviderV1 known;
+    if (!table || available < sizeof(h))
+        return HY_RESULT_ABI_MISMATCH;
+    memcpy(&h, table, sizeof(h));
+    if (h.major != 1 || h.minor != 0 || h.kind != HY_SESSION_KIND_PROVIDER ||
+        h.reserved || h.size < sizeof(known) || h.size > available)
+        return HY_RESULT_ABI_MISMATCH;
+    memcpy(&known, table, sizeof(known));
+    if (!known.bind_host_session || !known.request_revoke || !known.poll_peer)
+        return HY_RESULT_ABI_MISMATCH;
     return HY_RESULT_OK;
 }
 

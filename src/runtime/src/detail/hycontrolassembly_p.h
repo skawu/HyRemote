@@ -39,7 +39,7 @@ public:
 #if defined(HYREMOTE_LINKED_CONTROL_ABI)
     int registerLinked(HyQuery query, std::size_t bytes, std::uint64_t compilerAbi) noexcept;
 #endif
-    int start();
+    int start(bool sessionTargetSelected = false);
     int requestStop() noexcept;
     int pollStop() noexcept;
     int stop() noexcept;

@@ -89,13 +89,14 @@ public:
     int registerLinkedControl(HyQuery query, std::size_t bytes, std::uint64_t abi,
                               bool exactConsumerKit);
     int beginLinkedControl();
+    int preflightLinkedSession();
     int requestLinkedStop() noexcept;
     int pollLinkedStop() noexcept;
     int clearLinkedControl() noexcept;
     void detachLinkedControlForDestruction() noexcept;
 #endif
     bool selectStaticControlCandidate(bool enabled);
-    int startStaticControl();
+    int startStaticControl(bool sessionPreflight = false);
     int stopStaticControl() noexcept;
     static void collectRetiredStaticControls() noexcept;
     detail::HyControlAssemblySnapshot staticControlSnapshot() const noexcept;
