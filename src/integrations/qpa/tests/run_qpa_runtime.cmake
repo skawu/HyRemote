@@ -80,6 +80,27 @@ if(GROUP STREQUAL "a0")
     run_case(remote-config "${REMOTE_CONFIG_EXE}")
 endif()
 
+if(GROUP STREQUAL "a1")
+    # A1 uses the existing real native and QWidget cases, but every actual
+    # test listener is bound explicitly to loopback. No GPU qualification.
+    run_case(proxy-smoke "${PROXY_EXE}"
+        "QT_QPA_PLATFORM=hyremote:hyremote-address=127.0.0.1:hyremote-port=59421"
+        "QT_PLUGIN_PATH=${QT_PLUGIN_PATH}")
+    run_case(native-semantics "${NATIVE_EXE}"
+        "QT_QPA_PLATFORM=hyremote:hyremote-address=127.0.0.1:hyremote-port=59422"
+        "QT_PLUGIN_PATH=${QT_PLUGIN_PATH}")
+    run_case(remote-config "${REMOTE_CONFIG_EXE}")
+    run_case(multi-surface-connection "${MULTI_EXE}"
+        "QT_QPA_PLATFORM=hyremote:hyremote-address=127.0.0.1:hyremote-port=5997"
+        "QT_PLUGIN_PATH=${QT_PLUGIN_PATH}")
+    run_case(widget-popup-connection "${POPUP_EXE}"
+        "QT_QPA_PLATFORM=hyremote:hyremote-address=127.0.0.1:hyremote-port=5996"
+        "QT_PLUGIN_PATH=${QT_PLUGIN_PATH}")
+    run_case(remote-failure-native-survival "${FAILURE_EXE}"
+        "HYREMOTE_QPA_TEST_LOOPBACK=1"
+        "QT_PLUGIN_PATH=${QT_PLUGIN_PATH}")
+endif()
+
 if(GROUP STREQUAL "basic" OR GROUP STREQUAL "all")
     run_case(proxy-smoke "${PROXY_EXE}"
         "QT_QPA_PLATFORM=hyremote"
@@ -121,7 +142,7 @@ if(GROUP STREQUAL "recovery" OR GROUP STREQUAL "all")
     )
 endif()
 
-if(NOT GROUP MATCHES "^(basic|surfaces|recovery|all|a0)$")
+if(NOT GROUP MATCHES "^(basic|surfaces|recovery|all|a0|a1)$")
     message(FATAL_ERROR "unknown QPA runtime group: ${GROUP}")
 endif()
 

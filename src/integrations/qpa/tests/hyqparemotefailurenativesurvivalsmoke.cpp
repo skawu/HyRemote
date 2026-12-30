@@ -63,7 +63,7 @@ public:
 #endif
     }
 
-    bool reserve()
+    bool reserve(bool loopback)
     {
 #if defined(_WIN32)
         WSADATA data{};
@@ -94,7 +94,7 @@ public:
         // #174: the listener defaults to the wildcard, so the blocker must occupy the same address it will ask for.
         // A loopback blocker would only collide with a loopback listener, and relying on how a wildcard and a
         // loopback bind happen to overlap is exactly the platform detail this smoke must not depend on.
-        address.sin_addr.s_addr = htonl(INADDR_ANY);
+        address.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
         address.sin_port = htons(0);
 
 #if defined(_WIN32)
@@ -158,14 +158,17 @@ private:
 
 int main(int argc, char **argv)
 {
+    const bool loopback = qEnvironmentVariableIntValue("HYREMOTE_QPA_TEST_LOOPBACK") == 1;
     PortReservation blocker;
-    if (!blocker.reserve()) {
+    if (!blocker.reserve(loopback)) {
         std::fprintf(stderr, "FAIL: could not reserve loopback port for QPA remote-failure test\n");
         return 1;
     }
 
     const quint16 blockedPort = blocker.port();
-    const QByteArray platform = QByteArrayLiteral("hyremote:hyremote-port=")
+    const QByteArray platform = (loopback
+                                    ? QByteArrayLiteral("hyremote:hyremote-address=127.0.0.1:hyremote-port=")
+                                    : QByteArrayLiteral("hyremote:hyremote-port="))
                                 + QByteArray::number(blockedPort);
     qputenv("QT_QPA_PLATFORM", platform);
 

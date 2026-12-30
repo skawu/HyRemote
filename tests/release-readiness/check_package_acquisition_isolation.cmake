@@ -100,6 +100,11 @@ function(make_hyremote_package prefix marker)
         "${package_dir}/HyRemoteQpaA0.cmake"
         COPYONLY
     )
+    configure_file(
+        "${HYREMOTE_SOURCE_DIR}/cmake/HyRemoteQpaA1.cmake"
+        "${package_dir}/HyRemoteQpaA1.cmake"
+        COPYONLY
+    )
 endfunction()
 
 make_hyremote_package("${first_prefix}" "first")
