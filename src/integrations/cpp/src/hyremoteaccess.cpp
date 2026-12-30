@@ -1,6 +1,9 @@
 #include <HyRemote/RemoteAccess.h>
 
 #include "hyaccessinstance_p.h"
+#if defined(HYREMOTE_ENABLE_LINKED_CONTROL_SDK_V1) && defined(HYREMOTE_LINKED_CONTROL_ABI)
+#include <HyRemote/RemoteAccessControlV1.h>
+#endif
 #include "detail/hyruntimediagnostics_p.h"
 
 #include <QAbstractEventDispatcher>
@@ -351,6 +354,50 @@ struct RemoteAccess::Impl
     std::shared_ptr<StatusObserverOwner> observerOwner;
 };
 
+#if defined(HYREMOTE_ENABLE_LINKED_CONTROL_SDK_V1) && defined(HYREMOTE_LINKED_CONTROL_ABI)
+HyResult RemoteAccessControlV1::registerLinkedProvider(RemoteAccess &access, HyQuery query,
+                                                       std::size_t bytes,
+                                                       std::uint64_t abi,
+                                                       std::uint32_t consumerQtVersion,
+                                                       std::uint64_t consumerCompilerAbi)
+{
+    if (!access.m_impl || access.m_impl->ownerThread != QThread::currentThread())
+        return HY_RESULT_BAD_STATE;
+    constexpr auto sdkCompilerAbi = RemoteAccessControlV1::compilerAbiTag();
+    return access.m_impl->access.registerLinkedControl(query, bytes, abi,
+                                                       consumerQtVersion == QT_VERSION && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0) &&
+                                                       consumerCompilerAbi == sdkCompilerAbi);
+}
+HyResult RemoteAccessControlV1::begin(RemoteAccess &access)
+{
+    if (!access.m_impl || access.m_impl->ownerThread != QThread::currentThread())
+        return HY_RESULT_BAD_STATE;
+    return access.m_impl->access.beginLinkedControl();
+}
+HyResult RemoteAccessControlV1::requestStop(RemoteAccess &access) noexcept
+{
+    if (!access.m_impl || access.m_impl->ownerThread != QThread::currentThread())
+        return HY_RESULT_BAD_STATE;
+    return access.m_impl->access.requestLinkedStop();
+}
+HyResult RemoteAccessControlV1::pollStop(RemoteAccess &access) noexcept
+{
+    if (!access.m_impl || access.m_impl->ownerThread != QThread::currentThread())
+        return HY_RESULT_BAD_STATE;
+    return access.m_impl->access.pollLinkedStop();
+}
+HyResult RemoteAccessControlV1::clear(RemoteAccess &access) noexcept
+{
+    if (!access.m_impl || access.m_impl->ownerThread != QThread::currentThread())
+        return HY_RESULT_BAD_STATE;
+    return access.m_impl->access.clearLinkedControl();
+}
+void RemoteAccessControlV1::collectRetired() noexcept
+{
+    Runtime::AccessInstance::collectRetiredStaticControls();
+}
+#endif
+
 RemoteAccess::RemoteAccess(QObject *target)
     : m_impl(std::make_unique<Impl>(target))
 {
@@ -358,8 +405,12 @@ RemoteAccess::RemoteAccess(QObject *target)
 
 RemoteAccess::~RemoteAccess()
 {
-    if (m_impl)
+    if (m_impl) {
         m_impl->invalidateObservers();
+#if defined(HYREMOTE_LINKED_CONTROL_ABI)
+        m_impl->access.detachLinkedControlForDestruction();
+#endif
+    }
     stop();
 }
 

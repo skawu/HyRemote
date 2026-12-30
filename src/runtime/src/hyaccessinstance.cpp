@@ -875,6 +875,13 @@ private:
     std::function<void()> m_onTick;
 };
 
+struct HyControlOwnerOperation
+{
+    explicit HyControlOwnerOperation(bool &active) noexcept : flag(active) { flag = true; }
+    ~HyControlOwnerOperation() { flag = false; }
+    bool &flag;
+};
+
 struct AccessInstance::Impl
 {
     struct SessionErrorRevision
@@ -934,7 +941,9 @@ struct AccessInstance::Impl
     QString listenInterface;
     std::unique_ptr<hyremote::Session> session;
     bool staticControlSelected = false;
+    bool linkedControlSelected = false;
     bool staticControlRejecting = false;
+    bool staticControlOperation = false;
     std::unique_ptr<detail::HyControlAssembly> staticControl;
     std::shared_ptr<hyremote::InputSink> inputSink;
     // Retires the run's cursor receiver on its own thread at stop() and at Qt
@@ -1021,7 +1030,8 @@ struct AccessInstance::Impl
         // #174: the Session is no longer the whole truth. After an interface loses its address the Session is gone,
         // yet the user has still not stopped and a watcher is waiting to bring the listener back - so accepting a
         // configuration change here would race the recovery that is about to happen. Only stop() ends the intent.
-        if (desiredActive || staticControlRejecting || (staticControl && staticControl->active()))
+        if (desiredActive || staticControlRejecting || staticControlOperation ||
+            (staticControl && staticControl->active()))
             return false;
         return !session || session->state() == hyremote::SessionState::Stopped;
     }
@@ -1256,6 +1266,9 @@ AccessInstance::AccessInstance(QObject *target)
 
 AccessInstance::~AccessInstance()
 {
+#if defined(HYREMOTE_LINKED_CONTROL_ABI)
+    detachLinkedControlForDestruction();
+#endif
     stop();
 }
 
@@ -1443,9 +1456,77 @@ bool AccessInstance::watermarkRenderingAvailable() noexcept
 #endif
 }
 
+#if defined(HYREMOTE_LINKED_CONTROL_ABI)
+int AccessInstance::registerLinkedControl(HyQuery query, std::size_t bytes,
+                                          std::uint64_t abi, bool exactConsumerKit)
+{
+    if (!m_impl || m_impl->transitionState || !m_impl->isConfigurable() ||
+        m_impl->session || m_impl->staticControlSelected)
+        return HY_RESULT_BAD_STATE;
+    // Retain even a rejected explicit selection: ordinary start must not
+    // interpret failed registration as permission to open default RFB.
+    HyControlOwnerOperation operation(m_impl->staticControlOperation);
+    m_impl->staticControlSelected = true;
+    m_impl->linkedControlSelected = true;
+    // A previously settled private candidate is not the new linked
+    // descriptor. In particular a rejected Kit cannot reuse it.
+    m_impl->staticControl.reset();
+    if (!exactConsumerKit)
+        return HY_RESULT_ABI_MISMATCH;
+    try {
+        m_impl->staticControl = std::make_unique<detail::HyControlAssembly>();
+    } catch (const std::bad_alloc &) {
+        return HY_RESULT_RESOURCE_LIMIT;
+    }
+    return m_impl->staticControl->registerLinked(query, bytes, abi);
+}
+int AccessInstance::beginLinkedControl()
+{
+    if (!m_impl || !m_impl->linkedControlSelected || !m_impl->staticControl)
+        return HY_RESULT_BAD_STATE;
+    return startStaticControl();
+}
+int AccessInstance::requestLinkedStop() noexcept
+{
+    if (!m_impl || m_impl->staticControlOperation || !m_impl->linkedControlSelected || !m_impl->staticControl)
+        return HY_RESULT_BAD_STATE;
+    HyControlOwnerOperation operation(m_impl->staticControlOperation);
+    return m_impl->staticControl->requestStop();
+}
+int AccessInstance::pollLinkedStop() noexcept
+{
+    if (!m_impl || m_impl->staticControlOperation || !m_impl->linkedControlSelected || !m_impl->staticControl)
+        return HY_RESULT_BAD_STATE;
+    HyControlOwnerOperation operation(m_impl->staticControlOperation);
+    return m_impl->staticControl->pollStop();
+}
+void AccessInstance::detachLinkedControlForDestruction() noexcept
+{
+    if (m_impl && m_impl->linkedControlSelected) {
+        // The registry already owns the route. The assembly destructor
+        // only marks it detached; no external provider call occurs here.
+        // Ordinary default-RFB stop remains a separate, unchanged path.
+        m_impl->staticControl.reset();
+        m_impl->linkedControlSelected = false;
+        m_impl->staticControlSelected = false;
+    }
+}
+int AccessInstance::clearLinkedControl() noexcept
+{
+    if (!m_impl || !m_impl->linkedControlSelected || m_impl->transitionState ||
+        !m_impl->isConfigurable() || m_impl->session)
+        return HY_RESULT_BAD_STATE;
+    HyControlOwnerOperation operation(m_impl->staticControlOperation);
+    m_impl->staticControl.reset();
+    m_impl->linkedControlSelected = false;
+    m_impl->staticControlSelected = false;
+    return HY_RESULT_OK;
+}
+#endif
+
 bool AccessInstance::selectStaticControlCandidate(bool enabled)
 {
-    if (!m_impl || m_impl->transitionState || !m_impl->isConfigurable() || m_impl->session)
+    if (!m_impl || m_impl->linkedControlSelected || m_impl->transitionState || !m_impl->isConfigurable() || m_impl->session)
         return false;
     m_impl->staticControlSelected = enabled;
     return !enabled || detail::HyControlAssembly::supported();
@@ -1456,8 +1537,11 @@ int AccessInstance::startStaticControl()
     if (!m_impl || !m_impl->staticControlSelected || m_impl->transitionState ||
         !m_impl->isConfigurable() || m_impl->session)
         return -5; // HY_RESULT_BAD_STATE; supported on the private ABI platforms only
+    HyControlOwnerOperation operation(m_impl->staticControlOperation);
     if (!detail::HyControlAssembly::supported())
         return -3; // HY_RESULT_CAPABILITY_UNAVAILABLE
+    if (m_impl->linkedControlSelected && !m_impl->staticControl)
+        return -5;
     if (!m_impl->staticControl) {
         try { m_impl->staticControl = std::make_unique<detail::HyControlAssembly>(); }
         catch (const std::bad_alloc &) { return -7; } // HY_RESULT_RESOURCE_LIMIT
@@ -1467,7 +1551,12 @@ int AccessInstance::startStaticControl()
 
 int AccessInstance::stopStaticControl() noexcept
 {
-    return m_impl && m_impl->staticControl ? m_impl->staticControl->stop() : 0;
+    if (!m_impl)
+        return 0;
+    if (m_impl->staticControlOperation)
+        return -5;
+    HyControlOwnerOperation operation(m_impl->staticControlOperation);
+    return m_impl->staticControl ? m_impl->staticControl->stop() : 0;
 }
 
 void AccessInstance::collectRetiredStaticControls() noexcept
@@ -1509,7 +1598,7 @@ int AccessInstance::staticLateEventForTest(std::uint64_t instance, std::uint64_t
 
 bool AccessInstance::start()
 {
-    if (!m_impl)
+    if (!m_impl || m_impl->staticControlOperation)
         return false;
     if (m_impl->staticControlSelected) {
         // A selected CONTROL-only candidate cannot satisfy the product
@@ -1769,7 +1858,7 @@ void AccessInstance::reconcileInterfaceBinding()
 
 void AccessInstance::stop() noexcept
 {
-    if (!m_impl)
+    if (!m_impl || m_impl->staticControlOperation)
         return;
 
     // #174: stop() is the absolute cancellation boundary. The desired-active intent and the watcher are cleared
@@ -1777,7 +1866,7 @@ void AccessInstance::stop() noexcept
     // that no longer wants to be reachable and cannot restart anything. After this returns, only a new start() can
     // compose a Session again.
     if (m_impl->staticControl)
-        (void)m_impl->staticControl->stop();
+        (void)stopStaticControl();
     m_impl->desiredActive = false;
     m_impl->stopInterfaceWatcher();
     m_impl->activeTransportSecurity.reset();

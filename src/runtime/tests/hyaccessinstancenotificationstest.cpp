@@ -1528,6 +1528,14 @@ void testTrustedStaticControlAssembly()
     for (auto &owner : owners)
         CHECK(waitFor([&] { return owner->stopStaticControl() == 0; }));
     CHECK(QDir(stateDir.path()).entryList(QDir::Files | QDir::Hidden) == before);
+#if defined(HYREMOTE_LINKED_CONTROL_ABI)
+    // A prior settled internal candidate cannot become an implicit
+    // replacement for a failed application-linked registration.
+    CHECK(control.selectStaticControlCandidate(false));
+    CHECK(control.registerLinkedControl(nullptr, 0, 0, false) == HY_RESULT_ABI_MISMATCH);
+    CHECK(control.beginLinkedControl() == HY_RESULT_BAD_STATE);
+    CHECK(!control.start() && control.clearLinkedControl() == HY_RESULT_OK);
+#endif
     ordinary.stop();
     HyRemote::detail::resetFactories();
     std::cout << "Trusted static CONTROL-only Runtime worker/host/retirement evidence completed\n";

@@ -36,8 +36,21 @@ target_include_directories(hyremote-remoteaccess
 install(
     DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    FILES_MATCHING PATTERN "*.h"
+    FILES_MATCHING PATTERN "*.h" PATTERN "RemoteAccessControlV1.h" EXCLUDE
 )
+
+# Optional linked-control SDK entry: only the explicitly approved Qt6
+# x64 compiler/platform cells. Do not install a callable extension header
+# or export its symbols from the legacy Qt5/qmake or other SDK builds.
+if(HYREMOTE_QT_MAJOR STREQUAL "6" AND HYREMOTE_QT_VERSION VERSION_GREATER_EQUAL "6.8"
+   AND CMAKE_SIZEOF_VOID_P EQUAL 8
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|x64)$"
+   AND ((WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC") OR
+        (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")))
+    target_compile_definitions(hyremote-remoteaccess PRIVATE HYREMOTE_ENABLE_LINKED_CONTROL_SDK_V1=1)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/include/HyRemote/RemoteAccessControlV1.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/HyRemote")
+endif()
 
 if(HYREMOTE_BUILD_TESTS)
     add_subdirectory(tests)
