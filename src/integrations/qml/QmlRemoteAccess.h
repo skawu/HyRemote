@@ -230,6 +230,7 @@ private:
     std::shared_ptr<ClientSessionMailbox> m_clientSessionMailbox;
     QStringList m_clientSessionIds;
     quint64 m_clientSessionRevision = 0;
+    quint64 m_clientSessionGeneration = 0;
     bool m_clientSessionsResync = true;
     ErrorCode m_errorCode = NoError;
     QString m_errorString;

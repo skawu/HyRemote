@@ -195,8 +195,14 @@ struct RemoteAccessStatusSubscription::Impl
         if (sessionOnly) {
             // A concurrent Runtime sample may have an older membership revision
             // even if its status publication won the race. Never replay it.
-            if (m_lastQueued && status.sessionRevision <= m_lastQueued->sessionRevision)
-                return;
+            if (m_lastQueued) {
+                if (status.sessionGeneration < m_lastQueued->sessionGeneration
+                    || (status.sessionGeneration == m_lastQueued->sessionGeneration
+                        && status.sessionRevision <= m_lastQueued->sessionRevision))
+                    return;
+                if (status.sessionGeneration != m_lastQueued->sessionGeneration)
+                    m_pending.clear();
+            }
             // A connection membership observation must not be coalesced by unrelated status.
             status.state = Runtime::AccessState::Stopped;
             status.effectiveListenAddress.reset();
@@ -207,6 +213,7 @@ struct RemoteAccessStatusSubscription::Impl
             // Preserve the historical callback semantics and binary value layout.
             status.anonymousSessionIds.clear();
             status.sessionRevision = 0;
+            status.sessionGeneration = 0;
         }
         if (m_lastQueued && *m_lastQueued == status)
             return;
@@ -243,6 +250,13 @@ struct RemoteAccessStatusSubscription::Impl
             const std::lock_guard<std::recursive_mutex> lock(m_deliveryMutex);
             if (!isActive())
                 break;
+            if (sessionOnly) {
+                const std::lock_guard<std::mutex> queueLock(m_queueMutex);
+                // A callback can stop/restart the Runtime while this batch is
+                // outside the queue lock. Never present the retired run again.
+                if (m_lastQueued && status.sessionGeneration != m_lastQueued->sessionGeneration)
+                    continue;
+            }
             if (m_lastDelivered && *m_lastDelivered == status)
                 continue;
             m_lastDelivered = status;
@@ -540,9 +554,12 @@ RemoteAccessStatusSubscription RemoteAccess::subscribeClientSessionsChanged(
         return {};
     auto observer = std::make_shared<RemoteAccessStatusSubscription::Impl>(
         m_impl->observerOwner,
-        [callback = std::move(callback), last = std::optional<std::uint64_t>{}](const auto &snapshot) mutable {
-            const bool resync = !last || snapshot.sessionRevision != *last + 1;
+        [callback = std::move(callback), last = std::optional<std::uint64_t>{},
+         generation = std::optional<std::uint64_t>{}](const auto &snapshot) mutable {
+            const bool resync = !last || !generation || *generation != snapshot.sessionGeneration
+                || snapshot.sessionRevision != *last + 1;
             last = snapshot.sessionRevision;
+            generation = snapshot.sessionGeneration;
             callback(ClientSessions{snapshot.anonymousSessionIds, snapshot.sessionRevision, resync});
         });
     observer->sessionOnly = true;

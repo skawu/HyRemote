@@ -104,7 +104,7 @@ if (!sessions.isValid())
 sessions.reset();
 ```
 
-This is current membership observation, not identity, authorization or a reliable audit trail. The queue retains at most 64 snapshots; a revision gap explicitly marks resync. Stop/rebind clears the old set. The identifier cannot authorize management or disconnect actions and must not be linked to a real user. Existing status queries and subscription ABI stay unchanged.
+This is current membership observation, not identity, authorization or a reliable audit trail. The queue retains at most 64 snapshots; a revision gap explicitly marks resync. Stop/rebind/restart revokes queued membership samples from the retired run and the next current sample marks resync. The identifier cannot authorize management or disconnect actions and must not be linked to a real user. Existing status queries and subscription ABI stay unchanged.
 
 **QML (develop SDK)**: Add the following object within an existing window; `configPath` is the actual path supplied by your application. After configuration, set `access.enabled = true` using your application's enable action; set it to false to stop.
 

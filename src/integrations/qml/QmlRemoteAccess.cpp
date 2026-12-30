@@ -89,8 +89,10 @@ QmlRemoteAccess::ErrorCode mapErrorCode(::HyRemote::Runtime::ErrorCode code)
 struct QmlRemoteAccess::ClientSessionMailbox
 {
     std::mutex mutex;
-    std::deque<std::pair<quint64, QStringList>> queued;
+    struct Sample { quint64 generation; quint64 revision; QStringList ids; };
+    std::deque<Sample> queued;
     quint64 lastQueued = 0;
+    quint64 generation = 0;
     bool scheduled = false;
     bool active = true;
 };
@@ -534,11 +536,17 @@ void QmlRemoteAccess::subscribeToRuntimeNotifications()
         {
             const std::lock_guard<std::mutex> lock(mailbox->mutex);
             const auto revision = notification.snapshot.sessionRevision;
-            if (mailbox->active && revision > mailbox->lastQueued) {
+            const auto generation = notification.snapshot.sessionGeneration;
+            if (mailbox->active && (generation > mailbox->generation
+                || (generation == mailbox->generation && revision > mailbox->lastQueued))) {
+                if (generation != mailbox->generation) {
+                    mailbox->queued.clear();
+                    mailbox->generation = generation;
+                }
                 mailbox->lastQueued = revision;
                 if (mailbox->queued.size() == 64)
                     mailbox->queued.pop_front();
-                mailbox->queued.emplace_back(revision, notification.snapshot.anonymousSessionIds);
+                mailbox->queued.push_back({generation, revision, notification.snapshot.anonymousSessionIds});
                 if (!mailbox->scheduled) {
                     mailbox->scheduled = QMetaObject::invokeMethod(guard.data(), [guard, mailbox] {
                         if (guard)
@@ -630,7 +638,7 @@ void QmlRemoteAccess::refreshRuntimeEndpoint()
 
 void QmlRemoteAccess::drainClientSessions(const std::shared_ptr<ClientSessionMailbox> &mailbox)
 {
-    std::deque<std::pair<quint64, QStringList>> batch;
+    std::deque<ClientSessionMailbox::Sample> batch;
     {
         const std::lock_guard<std::mutex> lock(mailbox->mutex);
         if (!mailbox->active)
@@ -643,11 +651,19 @@ void QmlRemoteAccess::drainClientSessions(const std::shared_ptr<ClientSessionMai
     for (const auto &sample : batch) {
         if (!guard)
             return;
-        if (sample.first <= m_clientSessionRevision)
+        {
+            const std::lock_guard<std::mutex> lock(mailbox->mutex);
+            if (!mailbox->active || sample.generation != mailbox->generation)
+                continue;
+        }
+        if (sample.generation < m_clientSessionGeneration
+            || (sample.generation == m_clientSessionGeneration && sample.revision <= m_clientSessionRevision))
             continue;
-        m_clientSessionsResync = sample.first != m_clientSessionRevision + 1;
-        m_clientSessionRevision = sample.first;
-        m_clientSessionIds = sample.second;
+        m_clientSessionsResync = sample.generation != m_clientSessionGeneration
+            || sample.revision != m_clientSessionRevision + 1;
+        m_clientSessionGeneration = sample.generation;
+        m_clientSessionRevision = sample.revision;
+        m_clientSessionIds = sample.ids;
         emit clientSessionsChanged();
     }
     if (!guard)

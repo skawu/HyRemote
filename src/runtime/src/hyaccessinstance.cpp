@@ -951,9 +951,13 @@ struct AccessInstance::Impl
     mutable std::mutex clientSessionsMutex;
     QStringList clientSessions;
     std::uint64_t clientSessionRevision = 0;
+    std::uint64_t clientSessionGeneration = 0;
     void clearClientSessions()
     {
         const std::lock_guard<std::mutex> lock(clientSessionsMutex);
+        // A teardown/recomposition retires the previous run even when its last
+        // membership happened to be empty. Its queued observations are obsolete.
+        ++clientSessionGeneration;
         if (!clientSessions.isEmpty()) {
             clientSessionRevision += static_cast<std::uint64_t>(clientSessions.size());
             clientSessions.clear();
@@ -1204,6 +1208,7 @@ struct AccessInstance::Impl
             const std::lock_guard<std::mutex> lock(clientSessionsMutex);
             result.anonymousSessionIds = clientSessions;
             result.sessionRevision = clientSessionRevision;
+            result.sessionGeneration = clientSessionGeneration;
         }
         result.lastError = effectiveError();
         if (result.state == AccessState::Running) {

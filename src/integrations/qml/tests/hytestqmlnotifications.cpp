@@ -255,6 +255,7 @@ public:
     std::atomic<int> stateChanged{0};
     std::atomic<int> connectedClientCountChanged{0};
     std::vector<std::pair<quint64,bool>> membershipRevisions;
+    std::vector<QStringList> membershipSets;
     std::atomic<int> errorChanged{0};
     std::atomic<int> endpointChanged{0};
     std::atomic<int> incoherentEndpointTuple{0};
@@ -300,9 +301,11 @@ public slots:
     void onClientSessionsChanged()
     {
         noteThread();
-        if (m_emitter)
+        if (m_emitter) {
             membershipRevisions.emplace_back(m_emitter->property("clientSessionRevision").toULongLong(),
                 m_emitter->property("clientSessionsResync").toBool());
+            membershipSets.push_back(m_emitter->property("clientSessionIds").toStringList());
+        }
     }
 
     void onErrorChanged()
@@ -853,6 +856,25 @@ void testBoundedClientSessionObservation(QQmlEngine &engine)
         const auto delivered=events.size();
         token.reset(); settle(); CHECK(events.size()==delivered);
         access.stop();
+        std::vector<HyRemote::RemoteAccess::ClientSessions> restarted;
+        auto lifetime=access.subscribeClientSessionsChanged([&](const auto &value){ restarted.push_back(value); });
+        CHECK(lifetime.isValid() && access.start());
+        settle(); restarted.clear();
+        state->sessionObserver("retired-run",true);
+        state->transportEventHandler({hyremote::TransportEventCode::ClientConnected,{}});
+        access.stop();
+        CHECK(access.start());
+        state->sessionObserver("current-run",true);
+        state->transportEventHandler({hyremote::TransportEventCode::ClientConnected,{}});
+        CHECK(restarted.empty());
+        settle();
+        CHECK(!restarted.empty());
+        if (!restarted.empty()) {
+            CHECK(restarted.front().resync && restarted.back().ids==QStringList{"current-run"});
+            for (const auto &value: restarted) CHECK(!value.ids.contains("retired-run"));
+        }
+        lifetime.reset();
+        access.stop();
     }
     {
         auto access=createAccess(engine,"bounded_sessions.qml");
@@ -882,6 +904,18 @@ void testBoundedClientSessionObservation(QQmlEngine &engine)
             }
             CHECK(access->property("clientSessionIds").toStringList().isEmpty());
             CHECK(access->property("clientSessionRevision").toULongLong()==80);
+            observer.membershipRevisions.clear();
+            observer.membershipSets.clear();
+            state->sessionObserver("retired-qml",true);
+            state->transportEventHandler({hyremote::TransportEventCode::ClientConnected,{}});
+            access->setProperty("enabled",false);
+            access->setProperty("enabled",true);
+            state->sessionObserver("current-qml",true);
+            state->transportEventHandler({hyremote::TransportEventCode::ClientConnected,{}});
+            CHECK(seen.empty()); settle();
+            CHECK(!seen.empty() && seen.front().second);
+            CHECK(access->property("clientSessionIds").toStringList()==QStringList{"current-qml"});
+            for (const auto &ids:observer.membershipSets) CHECK(!ids.contains("retired-qml"));
             const auto delivered=seen.size();
             state->sessionObserver("queued-destroy",true);
             state->transportEventHandler({hyremote::TransportEventCode::ClientConnected,{}});

@@ -225,8 +225,8 @@ public:
 
     // Anonymous, ephemeral RFB admissions. No identity, socket, credentials or authorization.
     // revision counts membership transitions, not transport frames. resync is true for the
-    // initial sample or whenever bounded delivery skipped one or more transitions. In that case
-    // replace your local set; never infer a complete event history.
+    // initial sample, new run or whenever bounded delivery skipped one or more transitions. In that case
+    // replace your local set; never infer a complete event history. Stop/rebind retires queued old-run samples.
     struct ClientSessions {
         QStringList ids;
         std::uint64_t revision = 0;
