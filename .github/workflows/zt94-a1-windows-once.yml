@@ -1,0 +1,184 @@
+name: HyRemote A1 exact Windows Qt6.12.1 qualification (once)
+on:
+  push:
+    branches: [diagnostic/zt94-a1-windows-once]
+    paths: [.github/workflows/zt94-a1-windows-once.yml]
+permissions:
+  contents: read
+concurrency:
+  group: zt94-a1-windows-once
+  cancel-in-progress: false
+jobs:
+  qualify:
+    runs-on: windows-2022
+    timeout-minutes: 28
+    env:
+      SOURCE_SHA: 'f34a6a28791cb5b77d7b2e18a15d3fc12f99b468'
+      SOURCE_TREE: 5df56c42d978cfa2c8d59c7ff21e5253f43d4b52
+      QT_ARCHIVE_ROOT: https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64
+      QTBASE_SHA256: 7e96dac9569f350c4e328be9f4a53ed18175ebfeec3e997cdd16832582ceb71e
+      QTDECLARATIVE_SHA256: 00e0c3b59893fdb19379a50d695a795ba0264c5038c99b6f291f5b42752ebbe1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - name: Exact source + real native prerequisites (fail before download)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE -or (git status --porcelain)) { throw 'source identity mismatch' }
+          $env:ZT94Evidence = Join-Path $env:RUNNER_TEMP 'zt94-evidence'
+          New-Item -ItemType Directory -Path $env:ZT94Evidence -ErrorAction Stop | Out-Null
+          "ZT94_EVIDENCE=$env:ZT94Evidence" >> $env:GITHUB_ENV
+          $kit = Join-Path $env:RUNNER_TEMP 'zt94-qt6121'
+          "ZT94_KIT=$kit" >> $env:GITHUB_ENV
+          $build = Join-Path $env:RUNNER_TEMP 'zt94-build'
+          "ZT94_BUILD=$build" >> $env:GITHUB_ENV
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (!(Test-Path $vswhere)) { throw 'vswhere missing' }
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC C++ x64 not available' }
+          $devcmd = Join-Path $vs 'Common7\Tools\VsDevCmd.bat'
+          $toolset = @(Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Directory | Where-Object Name -like '14.44.*')
+          if (!(Test-Path $devcmd) -or $toolset.Count -eq 0) { throw 'MSVC v143/14.44 not installed' }
+          "ZT94_VSDEVCMD=$devcmd" >> $env:GITHUB_ENV
+          $seven = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+          foreach ($x in @('cmake.exe','ninja.exe','python.exe','git.exe')) { if (!(Get-Command $x -ErrorAction SilentlyContinue)) { throw "Missing tool $x" }; Write-Host "Found $x" }
+          if (!(Test-Path $seven)) { throw '7z.exe missing' }
+          "ZT94_7Z=$seven" >> $env:GITHUB_ENV
+          if (!(Test-Path (Join-Path $env:SystemRoot 'System32\icuuc.dll'))) { throw 'Windows OS ICU runtime missing' }
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class A1Desktop {
+            [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+            [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+          }
+          '@
+          if (![Environment]::UserInteractive) { throw 'No real interactive Windows desktop' }
+          $desktop = [A1Desktop]::OpenInputDesktop(0,$false,1)
+          if ($desktop -eq [IntPtr]::Zero) { throw 'Cannot open actual input desktop' }
+          [void][A1Desktop]::CloseDesktop($desktop)
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
+          try { $listener.Start(); $port=([System.Net.IPEndPoint]$listener.LocalEndpoint).Port; if ($port -le 0) { throw 'loopback unavailable' } }
+          finally { $listener.Stop() }
+          "source=$env:SOURCE_SHA tree=$env:SOURCE_TREE; native Windows desktop + loopback present" | Tee-Object -FilePath (Join-Path $env:ZT94Evidence 'preflight.txt')
+      - name: MSVC exact ABI line preflight
+        shell: cmd
+        run: |
+          call "%ZT94_VSDEVCMD%" -arch=x64 -host_arch=x64 -vcvars_ver=14.44
+          if errorlevel 1 exit /b 1
+          where cl.exe || exit /b 1
+          echo int main(){return 0;} > "%RUNNER_TEMP%\zt94-cl-probe.c"
+          cl.exe /nologo /Bv /TC "%RUNNER_TEMP%\zt94-cl-probe.c" /Fe:"%RUNNER_TEMP%\zt94-cl-probe.exe" /Fo:"%RUNNER_TEMP%\zt94-cl-probe.obj" > "%ZT94_EVIDENCE%\compiler.txt" 2>&1
+          if errorlevel 1 exit /b 1
+          type "%ZT94_EVIDENCE%\compiler.txt"
+          findstr /i /c:"19.44." "%ZT94_EVIDENCE%\compiler.txt" >nul || exit /b 1
+          "%RUNNER_TEMP%\zt94-cl-probe.exe" || exit /b 1
+      - name: Download exactly two verified official Qt archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory $env:ZT94_KIT | Out-Null
+          foreach ($item in @(@('qtbase',$env:QTBASE_SHA256),@('qtdeclarative',$env:QTDECLARATIVE_SHA256))) {
+            $archive = "6.12.1-0-202611180427$($item[0])-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z"
+            $target = Join-Path $env:RUNNER_TEMP $archive
+            Invoke-WebRequest -Uri "$env:QT_ARCHIVE_ROOT/$archive" -OutFile $target
+            $hash=(Get-FileHash -Algorithm SHA256 $target).Hash.ToLowerInvariant()
+            if ($hash -ne $item[1]) { throw "Qt archive identity mismatch: $archive" }
+            "$hash  $archive" | Out-File -Append (Join-Path $env:ZT94_EVIDENCE 'qt-archives.sha256')
+            & $env:ZT94_7Z x -y "-o$env:ZT94_KIT" $target
+            if ($LASTEXITCODE -ne 0) { throw "archive extraction failed $archive" }
+          }
+          foreach ($rel in @('bin\Qt6Core.dll','bin\Qt6Gui.dll','lib\Qt6Gui.lib','plugins\platforms\qwindows.dll','include\QtGui\6.12.1\QtGui\qpa\qplatformintegration.h','include\QtQuick\6.12.1\QtQuick\private\qquickwindow_p.h')) {
+            if (!(Test-Path (Join-Path $env:ZT94_KIT $rel))) { throw "Missing actual Qt payload: $rel" }
+          }
+          "[Paths]`nPrefix=.." | Set-Content -Encoding ascii (Join-Path $env:ZT94_KIT 'bin\qt.conf')
+          (Join-Path $env:ZT94_KIT 'bin') >> $env:GITHUB_PATH
+      - name: Prepare two real imported-target negative probes (no product rebuild)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $neg = Join-Path $env:RUNNER_TEMP 'zt94-negative'
+          New-Item -ItemType Directory $neg | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.21)
+          project(A1ActualImportNegative LANGUAGES CXX)
+          find_package(Qt6 6.12.1 EXACT REQUIRED COMPONENTS Core Gui)
+          include("${HYREMOTE_SOURCE}/cmake/HyRemoteQpaA0.cmake")
+          include("${HYREMOTE_SOURCE}/cmake/HyRemoteQpaA1.cmake")
+          if(NEGATIVE STREQUAL "debug")
+            get_target_property(_wrong Qt6::Gui IMPORTED_LOCATION_DEBUG)
+            if(NOT EXISTS "${_wrong}")
+              message(FATAL_ERROR "actual official Debug Qt DLL missing")
+            endif()
+            set_property(TARGET Qt6::Gui PROPERTY IMPORTED_LOCATION_RELWITHDEBINFO "${_wrong}")
+          elseif(NEGATIVE STREQUAL "foreign")
+            get_target_property(_original Qt6::Gui IMPORTED_LOCATION_RELWITHDEBINFO)
+            file(COPY_FILE "${_original}" "${CMAKE_CURRENT_BINARY_DIR}/Qt6Gui.dll")
+            set_property(TARGET Qt6::Gui PROPERTY IMPORTED_LOCATION_RELWITHDEBINFO "${CMAKE_CURRENT_BINARY_DIR}/Qt6Gui.dll")
+          else()
+            message(FATAL_ERROR "unknown actual negative")
+          endif()
+          _hyremote_a1_verify(_fingerprint)
+          message(FATAL_ERROR "A1 unexpectedly admitted a negative payload")
+          '@ | Set-Content -Encoding ascii (Join-Path $neg 'CMakeLists.txt')
+          "ZT94_NEGATIVE=$neg" >> $env:GITHUB_ENV
+      - name: Build and execute only actual A1 native + source/install consumer
+        shell: cmd
+        run: |
+          call "%ZT94_VSDEVCMD%" -arch=x64 -host_arch=x64 -vcvars_ver=14.44
+          if errorlevel 1 exit /b 1
+          set "QT_QPA_PLATFORM="
+          set "QT_PLUGIN_PATH="
+          set "QT_QPA_PLATFORM_PLUGIN_PATH="
+          set "QT_QUICK_BACKEND=software"
+          cmake -S "%GITHUB_WORKSPACE%" -B "%ZT94_BUILD%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%ZT94_KIT%" -DHYREMOTE_QPA_QUALIFY_6121_WINDOWS:BOOL=ON -DHYREMOTE_BUILD_TESTS=ON -DHYREMOTE_BUILD_EXAMPLES=OFF -DHYREMOTE_WITH_QPA_PROXY=ON -DHYREMOTE_BUILD_CPP_API=ON -DHYREMOTE_EXPERIMENTAL_QUICK_GL_PBO=OFF -DHYREMOTE_EXPERIMENTAL_QUICK_D3D11_STAGING=OFF -DHYREMOTE_EXPERIMENTAL_QUICK_ACTIVITY_WAKE=OFF > "%ZT94_EVIDENCE%\configure.log" 2>&1
+          if errorlevel 1 (type "%ZT94_EVIDENCE%\configure.log" & exit /b 1)
+          cmake -S "%ZT94_NEGATIVE%" -B "%ZT94_NEGATIVE%\debug-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%ZT94_KIT%" -DHYREMOTE_QPA_QUALIFY_6121_WINDOWS:BOOL=ON -DHYREMOTE_SOURCE="%GITHUB_WORKSPACE%" -DNEGATIVE=debug > "%ZT94_EVIDENCE%\negative-debug.log" 2>&1
+          if not errorlevel 1 exit /b 1
+          findstr /c:"A1 rejects foreign or changed Qt Kit payload" "%ZT94_EVIDENCE%\negative-debug.log" >nul || exit /b 1
+          cmake -S "%ZT94_NEGATIVE%" -B "%ZT94_NEGATIVE%\foreign-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%ZT94_KIT%" -DHYREMOTE_QPA_QUALIFY_6121_WINDOWS:BOOL=ON -DHYREMOTE_SOURCE="%GITHUB_WORKSPACE%" -DNEGATIVE=foreign > "%ZT94_EVIDENCE%\negative-foreign.log" 2>&1
+          if not errorlevel 1 exit /b 1
+          findstr /c:"A1 rejects foreign or changed Qt Kit payload" "%ZT94_EVIDENCE%\negative-foreign.log" >nul || exit /b 1
+          cmake --build "%ZT94_BUILD%" --parallel 4 --target hyremote-qpa-platform hyremote-qpa-proxy-smoke hyremote-qpa-native-semantics hyremote-qpa-remote-config-test hyremote-qpa-multi-surface-connection-smoke hyremote-qpa-widget-popup-connection-smoke hyremote-qpa-remote-failure-native-survival-smoke > "%ZT94_EVIDENCE%\build.log" 2>&1
+          if errorlevel 1 (type "%ZT94_EVIDENCE%\build.log" & exit /b 1)
+          if not exist "%ZT94_BUILD%\runtime\HyRemoteRemoteAccess.dll" exit /b 1
+          set "PATH=%ZT94_BUILD%\runtime;%ZT94_KIT%\bin;%PATH%"
+          ctest --test-dir "%ZT94_BUILD%" -R "^hyremote-qpa-runtime$" --output-on-failure -V --no-tests=error > "%ZT94_EVIDENCE%\native.log" 2>&1
+          if errorlevel 1 (type "%ZT94_EVIDENCE%\native.log" & exit /b 1)
+          type "%ZT94_EVIDENCE%\native.log"
+          findstr /c:"QPA runtime group PASS: a1 (6 cases, 0 skipped)" "%ZT94_EVIDENCE%\native.log" >nul || exit /b 1
+          cmake -DHYREMOTE_SOURCE_DIR="%GITHUB_WORKSPACE%" -DHYREMOTE_BUILD_DIR="%ZT94_BUILD%" -DEVIDENCE_DIR="%ZT94_EVIDENCE%\E4" "-DEVIDENCE_CELLS=clean-install;installed-qpa-product-fit;source-qpa-product-fit" -P "%GITHUB_WORKSPACE%\tests\release-readiness\run_release_evidence.cmake" > "%ZT94_EVIDENCE%\E4.log" 2>&1
+          if errorlevel 1 (type "%ZT94_EVIDENCE%\E4.log" & exit /b 1)
+          type "%ZT94_EVIDENCE%\E4.log"
+      - name: Verify and retain only controlled A1 evidence
+        if: success()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $summaries=@(Get-ChildItem (Join-Path $env:ZT94_EVIDENCE 'E4') -Filter 'summary.txt' -Recurse)
+          if ($summaries.Count -ne 1) { throw 'Expected a single E4 run' }
+          $summary=Get-Content $summaries[0].FullName
+          foreach ($cell in @('clean-install','installed-qpa-product-fit','source-qpa-product-fit')) { if ($summary -notcontains "$cell=PASS") { throw "Actual qualified evidence missing: $cell" } }
+          if ((git rev-parse HEAD) -ne $env:SOURCE_SHA -or (git rev-parse 'HEAD^{tree}') -ne $env:SOURCE_TREE -or (git status --porcelain)) { throw 'source identity changed' }
+          "A1_WINDOWS_NATIVE_E4=PASS" | Tee-Object -FilePath (Join-Path $env:ZT94_EVIDENCE 'result.txt')
+      - name: Upload exact small diagnostic logs only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zt94-a1-windows-evidence
+          if-no-files-found: warn
+          retention-days: 5
+          path: |
+            ${{ runner.temp }}/zt94-evidence/*.txt
+            ${{ runner.temp }}/zt94-evidence/*.sha256
+            ${{ runner.temp }}/zt94-evidence/*.log
+            ${{ runner.temp }}/zt94-evidence/E4/**/evidence.txt
+            ${{ runner.temp }}/zt94-evidence/E4/**/run.txt
+            ${{ runner.temp }}/zt94-evidence/E4/**/summary.txt
+            ${{ runner.temp }}/zt94-evidence/E4/**/product_fit.log
+            ${{ runner.temp }}/zt94-evidence/E4/**/configure.log
+            ${{ runner.temp }}/zt94-evidence/E4/**/build.log
+            ${{ runner.temp }}/zt94-evidence/E4/**/install.log
