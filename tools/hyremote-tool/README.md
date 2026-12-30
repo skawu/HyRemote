@@ -28,7 +28,7 @@ Qt 6 工作台构建默认打开“开发环境”。Qt 5.15 兼容构建保留 
 | C++ | [C++ 接入](../../docs/getting-started/cpp.md)：Qt6/CMake；已验证的 Qt5.15.2 Windows x64 MSVC Widgets 路线使用 qmake，沿用应用 Kit。 |
 | QML | [QML 接入](../../docs/getting-started/qml.md)：使用已安装 HyRemote QML 模块。 |
 | Generic | [Generic 接入](../../docs/getting-started/generic.md)：原应用无需包含或链接 HyRemote，保留原生 Qt platform。 |
-| QPA | [QPA 代理接入](../../docs/getting-started/qpa-proxy.md)：必须核对精确 Qt 6.8.3 私有 ABI。 |
+| QPA | [QPA 代理接入](../../docs/getting-started/qpa-proxy.md)：普通 SDK 须核对精确 Qt 6.8.3 私有 ABI；Qt6.12.1 A0/A1 仅研发资格专用，使用对应配置开关与同 Kit 真实消费者指纹验收，不代表正式发行支持。 |
 
 静态结果只说明观察到的文件、声明及其匹配关系。即使显示静态核对通过，也必须通过真实消费者的构建、部署与运行确认兼容性；开发版本哨兵 `0.0.0` 不是正式发行版号。
 
@@ -82,7 +82,7 @@ The Qt6 workbench starts on Environment. The Qt5.15 compatibility build retains 
 | C++ | [C++ integration](../../docs/en/getting-started/cpp.md): Qt6/CMake; the validated Qt5.15.2 Windows x64 MSVC Widgets route uses qmake and the application's own Kit. |
 | QML | [QML integration](../../docs/en/getting-started/qml.md): installed HyRemote QML module. |
 | Generic | [Generic integration](../../docs/en/getting-started/generic.md): unchanged application without HyRemote includes or linkage; retain the native Qt platform. |
-| QPA | [QPA proxy integration](../../docs/en/getting-started/qpa-proxy.md): verify the exact Qt 6.8.3 private ABI. |
+| QPA | [QPA proxy integration](../../docs/en/getting-started/qpa-proxy.md): normal SDK: verify exact Qt 6.8.3 private ABI; Qt 6.12.1 A0/A1 are qualification-only, requiring the matching configuration flag and actual same-Kit consumer fingerprint, not release support. |
 
 Static observations are not ABI or runtime qualification. Verify a real built and deployed consumer even when the static checks pass. The development sentinel `0.0.0` is not a release version.
 

@@ -1449,6 +1449,9 @@ bool writeWorkbenchFixture(const QString &root)
         QString metadata = QStringLiteral("QT_VERSION = %1\n").arg(version);
         if (!arch.isEmpty())
             metadata += QStringLiteral("QT_ARCH = %1\n").arg(arch);
+        if (version.startsWith(QStringLiteral("6.12.")))
+            metadata += core == QStringLiteral("libQt6Core.so")
+                ? QStringLiteral("QT_GCC_MAJOR_VERSION = 11\n") : QStringLiteral("QT_MSVC_MAJOR_VERSION = 19\n");
         const bool cmake = version.startsWith(QStringLiteral("6.")) && !legacyQmakeOnly;
         return write(QStringLiteral("mkspecs/qconfig.pri"), metadata)
             && (cmake
@@ -1457,7 +1460,47 @@ bool writeWorkbenchFixture(const QString &root)
                 : write(QStringLiteral("bin/qmake.exe"), QStringLiteral("fixture\n")))
             && write(QStringLiteral("lib/%1").arg(core), QStringLiteral("fixture\n"));
     };
-    return writeSdk(root, false)
+    const auto writeQualification = [&writer](const QString &base, const QString &os,
+                                              bool marker = true) {
+        const auto write = writer(base);
+        const bool linuxSdk = os == QStringLiteral("Linux");
+        const QString native = linuxSdk ? QStringLiteral("QXcbIntegrationPlugin")
+                                        : QStringLiteral("QWindowsIntegrationPlugin");
+        const QString manifest = QStringLiteral("SOURCE_SHA=0123456789abcdef0123456789abcdef01234567\nOS=%1\nARCH=x86_64\nQT_VERSION=6.12.1\n"
+                                                "BUILD_TYPE=Release\nCPP=OFF\nQML=FALSE\nGENERIC=FALSE\nQPA=TRUE\n").arg(os)
+            + (marker ? QStringLiteral("QPA_QUALIFICATION_ONLY=ON\n") : QString());
+        return write(QStringLiteral("HYREMOTE-MANIFEST.txt"), manifest)
+            && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"),
+                     QStringLiteral("set(HyRemote_QPA_AVAILABLE TRUE)\nset(HyRemote_QPA_QUALIFICATION_ONLY ON)\n"
+                                    "set(HyRemote_QPA_QUALIFICATION_FINGERPRINT \"%1=%2\")\n"
+                                    "if(HyRemote_QPA_AVAILABLE)\n    set(HyRemote_QPA_QT_VERSION \"6.12.1\")\n"
+                                    "    set(HyRemote_QPA_PLUGIN_FILE \"fixture\")\nelse()\n"
+                                    "    set(HyRemote_QPA_QT_VERSION \"\")\n    set(HyRemote_QPA_PLUGIN_FILE \"\")\nendif()\n")
+                         .arg(native, QString(64, QLatin1Char('a'))))
+            && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteTargets.cmake"), QStringLiteral("# fixture\n"))
+            && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteDeploy.cmake"), QStringLiteral("# fixture\n"))
+            && write(QStringLiteral("lib/cmake/HyRemote/HyRemoteConfigVersion.cmake"), QStringLiteral("set(PACKAGE_VERSION \"0.0.0\")\n"))
+            && write(linuxSdk ? QStringLiteral("lib/HyRemote/plugins/platforms/libqhyremote.so")
+                              : QStringLiteral("lib/HyRemote/plugins/platforms/qhyremote.dll"), QStringLiteral("fixture\n"))
+            && write(linuxSdk ? QStringLiteral("lib/libHyRemoteRemoteAccess.so")
+                              : QStringLiteral("bin/HyRemoteRemoteAccess.dll"), QStringLiteral("fixture\n"));
+    };
+    const QString qualifyLinux = QDir(root).absoluteFilePath(QStringLiteral("qualify-linux"));
+    const QString qualifyWindows = QDir(root).absoluteFilePath(QStringLiteral("qualify-windows"));
+    const QString linuxKit = QDir(root).absoluteFilePath(QStringLiteral("kit-612-linux"));
+    const QString windowsKit = QDir(root).absoluteFilePath(QStringLiteral("kit-612-windows"));
+    const QString wrongPatch = QDir(root).absoluteFilePath(QStringLiteral("kit-612-wrong-patch"));
+    const bool qualificationFixtures = writeQualification(qualifyLinux, QStringLiteral("Linux"))
+        && writeQualification(qualifyWindows, QStringLiteral("Windows"))
+        && writeQualification(QDir(root).absoluteFilePath(QStringLiteral("qualify-missing-marker")), QStringLiteral("Linux"), false)
+        && writeKit(linuxKit, QStringLiteral("6.12.1"), QStringLiteral("libQt6Core.so"))
+        && writer(linuxKit)(QStringLiteral("plugins/platforms/libqxcb.so"), QStringLiteral("fixture\n"))
+        && writeKit(windowsKit, QStringLiteral("6.12.1"), QStringLiteral("Qt6Core.lib"))
+        && writer(windowsKit)(QStringLiteral("bin/Qt6Core.dll"), QStringLiteral("fixture\n"))
+        && writer(windowsKit)(QStringLiteral("plugins/platforms/qwindows.dll"), QStringLiteral("fixture\n"))
+        && writeKit(wrongPatch, QStringLiteral("6.12.2"), QStringLiteral("libQt6Core.so"))
+        && writer(wrongPatch)(QStringLiteral("plugins/platforms/libqxcb.so"), QStringLiteral("fixture\n"));
+    return qualificationFixtures && writeSdk(root, false)
         && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-prefix")), false, false)
         && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-missing-dll")), true, false)
         && writeQmake(QDir(root).absoluteFilePath(QStringLiteral("qmake-mixed")), false, true)

@@ -11,6 +11,7 @@
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QMessageBox>
 #include <QSaveFile>
 #include <QQuickItem>
@@ -229,7 +230,8 @@ QVariantMap HyToolWorkbench::inspectionSummary() const
         switch (check.result) {
         case HySdkInspector::Result::FailObserved:
             if (check.id == QStringLiteral("version-match")
-                || check.id == QStringLiteral("arch-match")) {
+                || check.id == QStringLiteral("arch-match")
+                || check.id == QStringLiteral("qpa-exact")) {
                 if (!mismatch)
                     mismatch = &check;
             } else if (!missing) {
@@ -266,6 +268,19 @@ QVariantMap HyToolWorkbench::inspectionSummary() const
         result.insert(QStringLiteral("status"), QStringLiteral("STATIC_PASS"));
         result.insert(QStringLiteral("label"), chinese ? QStringLiteral("静态通过") : QStringLiteral("Static pass"));
     }
+    if (m_report.qpaQualificationOnly) {
+        const QString qualifier = chinese ? QStringLiteral("仅研发资格") : QStringLiteral("Qualification only");
+        if (!mismatch && !missing && !unknown && pass) {
+            for (const auto &check : m_report.checks)
+                if (check.id == QStringLiteral("qpa-exact"))
+                    driver = &check;
+            result.insert(QStringLiteral("status"), QStringLiteral("QUALIFICATION_ONLY"));
+            result.insert(QStringLiteral("label"), qualifier);
+        } else {
+            result.insert(QStringLiteral("label"), qualifier + QStringLiteral(" · ")
+                          + result.value(QStringLiteral("label")).toString());
+        }
+    }
     if (driver) {
         result.insert(QStringLiteral("reason"), HySdkInspector::localizedText(driver->reason, chinese));
         result.insert(QStringLiteral("nextStep"), HySdkInspector::localizedText(driver->nextStep, chinese));
@@ -278,12 +293,18 @@ QString HyToolWorkbench::mismatchWarningText() const
     const bool mismatch = [this]() {
         for (const HySdkInspector::Check &check : m_report.checks) {
             if ((check.id == QStringLiteral("version-match")
-                 || check.id == QStringLiteral("arch-match"))
-                && check.result != HySdkInspector::Result::PassObserved)
+                 || check.id == QStringLiteral("arch-match")
+                 || check.id == QStringLiteral("qpa-exact"))
+                && check.result != HySdkInspector::Result::PassObserved
+                && check.result != HySdkInspector::Result::NotApplicable)
                 return true;
         }
         return false;
     }();
+    if (!mismatch && m_report.qpaQualificationOnly)
+        return m_language == ToolLanguage::Chinese
+            ? QStringLiteral("仅研发资格，非正式发行支持；同 Kit 指纹与实际消费仍须验证。\n\n")
+            : QStringLiteral("Qualification only, not release support; verify the actual same-Kit fingerprint and consumer.\n\n");
     if (!mismatch)
         return QString();
     return m_language == ToolLanguage::Chinese
@@ -468,15 +489,15 @@ const HyToolWorkbench::RouteInfo &HyToolWorkbench::routeInfo(const QString &rout
     static const RouteInfo qpa{
         "qpa",
         "QPA transparent proxy route",
-        "Exact Qt 6.8.3 private ABI; ordinary Qt app; native platform delegate remains authoritative.",
+        "Normal SDK: exact Qt 6.8.3. Qualification-only SDK: exact Qt 6.12.1, Linux x64 GCC A0 or Windows x64 MSVC A1; native delegate remains authoritative. No release-support claim.",
         "Run the installed example with -platform hyremote; hyremote-address=<ip>, hyremote-port=<1..65535> are explicit launch options.",
-        "find_package(HyRemote CONFIG REQUIRED)\n# QPA requires exact Qt 6.8.3; verify the selected Kit separately.\nhyremote_deploy(TARGET MyApp QPA)",
+        "find_package(HyRemote CONFIG REQUIRED)\n# Normal: exact 6.8.3. Qualification-only: configure exact 6.12.1 and matching flag.\n# Linux: -DHYREMOTE_QPA_QUALIFY_6121=ON; Windows: -DHYREMOTE_QPA_QUALIFY_6121_WINDOWS=ON\n# Verify actual same-Kit fingerprint; not release support.\nhyremote_deploy(TARGET MyApp QPA)",
         "Use the installed example launch form; default deployment is read-only unless explicitly enabled.",
         "Verify exact-version deployment and native/local coexistence with a real consumer.",
         "QPA 透明代理路线",
-        "精确 Qt 6.8.3 私有 ABI；普通 Qt 应用；原生 platform delegate 仍是权威。",
+        "普通 SDK：精确 Qt 6.8.3。资格专用 SDK：精确 Qt 6.12.1，Linux x64 GCC A0 或 Windows x64 MSVC A1；原生 delegate 仍是权威，不代表发行支持。",
         "用 -platform hyremote 启动已安装示例；hyremote-address=<ip>、hyremote-port=<1..65535> 为显式启动参数。",
-        "find_package(HyRemote CONFIG REQUIRED)\n# QPA 要求精确 Qt 6.8.3；所选 Kit 必须另行核对。\nhyremote_deploy(TARGET MyApp QPA)",
+        "find_package(HyRemote CONFIG REQUIRED)\n# 普通：精确 6.8.3；资格专用：精确 6.12.1 并配置对应开关。\n# Linux: -DHYREMOTE_QPA_QUALIFY_6121=ON；Windows: -DHYREMOTE_QPA_QUALIFY_6121_WINDOWS=ON\n# 必须验证真实同 Kit 指纹；不代表发行支持。\nhyremote_deploy(TARGET MyApp QPA)",
         "使用已安装示例的启动形式；默认部署只读，除非显式启用。",
         "用真实消费者验证精确版本部署与原生/本地共存。",
     };
@@ -506,9 +527,20 @@ QString HyToolWorkbench::guidance(const QString &route) const
 QString HyToolWorkbench::routeStatus(const QString &route) const
 {
     for (const HySdkInspector::Check &check : m_report.checks) {
-        if (check.id == route)
-            return HySdkInspector::localizedResult(check.result,
-                                                   m_language == ToolLanguage::Chinese);
+        if (check.id != route)
+            continue;
+        if (route == QStringLiteral("qpa") && check.result == HySdkInspector::Result::PassObserved) {
+            for (const auto &exact : m_report.checks) {
+                if (exact.id != QStringLiteral("qpa-exact"))
+                    continue;
+                if (exact.result != HySdkInspector::Result::PassObserved)
+                    return HySdkInspector::localizedResult(exact.result, m_language == ToolLanguage::Chinese);
+                if (m_report.qpaQualificationOnly)
+                    return m_language == ToolLanguage::Chinese
+                        ? QStringLiteral("资格专用 · 静态一致") : QStringLiteral("Qualification only · static match");
+            }
+        }
+        return HySdkInspector::localizedResult(check.result, m_language == ToolLanguage::Chinese);
     }
     return HySdkInspector::localizedResult(HySdkInspector::Result::UnknownSource,
                                            m_language == ToolLanguage::Chinese);
@@ -1083,6 +1115,96 @@ bool HyToolWorkbench::verifyWorkbench(QObject *root, const QString &sdkRoot,
     inspectSelectedPaths();
     ok = ok && inspectionSummary().value(QStringLiteral("status")).toString()
                    == QStringLiteral("STATIC_PASS");
+
+    // Synthetic fixtures validate static classification only; no program is
+    // executed from either prefix and no fixture is treated as ABI-qualified.
+    const auto qualifyCheck = [&](const QString &sdk, const QString &kit, bool expected) {
+        setSdkRoot(sdkRoot + sdk);
+        setKitRoot(sdkRoot + kit);
+        inspectSelectedPaths();
+        const bool exact = checkResult(m_report, QStringLiteral("qpa-exact"),
+                                      expected ? HySdkInspector::Result::PassObserved : HySdkInspector::Result::FailObserved);
+        const bool summary = inspectionSummary().value(QStringLiteral("status")).toString()
+            == (expected ? QStringLiteral("QUALIFICATION_ONLY") : QStringLiteral("MISMATCH"));
+        const auto exported = m_report.summaryObject();
+        const bool reportMatches = exported.value(QStringLiteral("qpaExactDeclaration")).toString()
+            == (expected ? QStringLiteral("PASS_OBSERVED") : QStringLiteral("FAIL_OBSERVED"));
+        return exact && summary && reportMatches && (!expected || routeStatus(QStringLiteral("qpa")).contains(QStringLiteral("Qualification only")));
+    };
+    const bool qualLinux = qualifyCheck(QStringLiteral("/qualify-linux"), QStringLiteral("/kit-612-linux"), true);
+    const bool qualWindows = qualifyCheck(QStringLiteral("/qualify-windows"), QStringLiteral("/kit-612-windows"), true);
+    const bool wrongPlatform = qualifyCheck(QStringLiteral("/qualify-windows"), QStringLiteral("/kit-612-linux"), false);
+    const bool wrongPatch = qualifyCheck(QStringLiteral("/qualify-linux"), QStringLiteral("/kit-612-wrong-patch"), false);
+    const bool noMarker = qualifyCheck(QStringLiteral("/qualify-missing-marker"), QStringLiteral("/kit-612-linux"), false);
+    setSdkRoot(sdkRoot + QStringLiteral("/qualify-linux"));
+    setKitRoot(sdkRoot + QStringLiteral("/kit-612-linux"));
+    inspectSelectedPaths();
+    const bool englishGuide = guidance(QStringLiteral("qpa")).contains(QStringLiteral("HYREMOTE_QPA_QUALIFY_6121_WINDOWS=ON"))
+        && guidance(QStringLiteral("qpa")).contains(QStringLiteral("not release support"));
+    setLanguagePreference(QStringLiteral("zh"));
+    const bool chineseGuide = inspectionSummary().value(QStringLiteral("label")).toString().contains(QStringLiteral("仅研发资格"))
+        && routeStatus(QStringLiteral("qpa")).contains(QStringLiteral("资格专用"))
+        && guidance(QStringLiteral("qpa")).contains(QStringLiteral("HYREMOTE_QPA_QUALIFY_6121=ON"))
+        && guidance(QStringLiteral("qpa")).contains(QStringLiteral("不代表发行支持"));
+    setLanguagePreference(QStringLiteral("en"));
+    std::fprintf(stdout, "TOOL_QPA_STATIC_DELTA linux=%d windows=%d wrongPlatform=%d wrongPatch=%d missingMarker=%d en=%d zh=%d\n",
+                 qualLinux, qualWindows, wrongPlatform, wrongPatch, noMarker, englishGuide, chineseGuide);
+    ok = ok && qualLinux && qualWindows && wrongPlatform && wrongPatch && noMarker && englishGuide && chineseGuide;
+
+    // The outer Integration page must reveal the actual final copy button
+    // when reached by keyboard. Test the two supported desktop viewport sizes
+    // and both languages; Space must copy the complete current guidance.
+    bool guideKeyboard = true;
+    if (auto *window = qobject_cast<QQuickWindow *>(root)) {
+        const QSize previousSize = window->size();
+        const auto previousPage = root->property("currentPage");
+        const auto previousRoute = root->property("currentRoute");
+        const auto key = [window](int value) {
+            QKeyEvent press(QEvent::KeyPress, value, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &press);
+            QKeyEvent release(QEvent::KeyRelease, value, Qt::NoModifier);
+            QCoreApplication::sendEvent(window, &release);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        };
+        for (bool compact : {false, true}) {
+            window->resize(compact ? QSize(800, 600) : QSize(1366, 768));
+            setLanguagePreference(compact ? QStringLiteral("zh") : QStringLiteral("en"));
+            root->setProperty("currentPage", 1);
+            root->setProperty("currentRoute", 3);
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            auto *page = findItem(root, QStringLiteral("hyIntegrationPage"));
+            auto *code = findItem(root, QStringLiteral("hyCopyCode_qpa"));
+            auto *guide = findItem(root, QStringLiteral("hyCopyGuide_qpa"));
+            if (!page || !code || !guide) {
+                guideKeyboard = false;
+                continue;
+            }
+            page->setProperty("contentY", 0);
+            code->forceActiveFocus(Qt::TabFocusReason);
+            for (int n = 0; !guide->hasActiveFocus() && n < 8; ++n)
+                key(Qt::Key_Tab);
+            polishAncestors(guide);
+            const qreal y = guide->mapToItem(page, QPointF(0, 0)).y();
+            const bool visible = y >= -1 && y + guide->height() <= page->height() + 1;
+            const bool focus = guide->hasActiveFocus() && guide->property("visualFocus").toBool();
+            if (auto *targetClipboard = QGuiApplication::clipboard()) {
+                targetClipboard->setText(QStringLiteral("guide-copy-test-sentinel"));
+                key(Qt::Key_Space);
+                guideKeyboard = guideKeyboard && focus && visible
+                    && targetClipboard->text() == guidance(QStringLiteral("qpa"));
+            } else {
+                guideKeyboard = false;
+            }
+        }
+        root->setProperty("currentPage", previousPage);
+        root->setProperty("currentRoute", previousRoute);
+        window->resize(previousSize);
+        setLanguagePreference(QStringLiteral("en"));
+    } else {
+        guideKeyboard = false;
+    }
+    std::fprintf(stdout, "TOOL_QPA_GUIDE_KEYBOARD_COPY=%d\n", guideKeyboard);
+    ok = ok && guideKeyboard;
 
     const QString staleRoot = sdkRoot + QStringLiteral("/missing-fixture");
     setSdkRoot(staleRoot);

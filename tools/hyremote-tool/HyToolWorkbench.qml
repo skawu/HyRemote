@@ -36,10 +36,10 @@ ApplicationWindow {
             "kit-binaries": zh ? "Qt 构建工具" : "Qt build tools",
             "version-match": zh ? "Qt 版本匹配" : "Qt version match",
             "arch-match": zh ? "目标架构匹配" : "Architecture match",
-            "qpa-exact": zh ? "QPA 版本要求" : "QPA version requirement",
+            "qpa-exact": zh ? "QPA 精确资格声明" : "QPA exact qualification declaration",
             "sdk-version": zh ? "SDK 版本" : "SDK version",
             "cmake-package": zh ? "CMake 软件包" : "CMake package",
-            "cpp": "C++", "qml": "QML", "generic": "Generic", "qpa": "QPA"
+            "cpp": "C++", "qml": "QML", "generic": "Generic", "qpa": zh ? "QPA 载荷文件" : "QPA payload files"
         }
         return names[id] || id
     }
@@ -189,6 +189,15 @@ ApplicationWindow {
         contentHeight: inner.implicitHeight + 2 * pageMargin
         clip: true
         default property alias pageContent: inner.data
+        function revealControl(control) {
+            const pos = control.mapToItem(flick.contentItem, 0, 0)
+            const top = pos.y - 8
+            const bottom = pos.y + control.height + 8
+            if (top < contentY)
+                contentY = Math.max(0, top)
+            else if (bottom > contentY + height)
+                contentY = Math.min(Math.max(0, contentHeight - height), bottom - height)
+        }
         ColumnLayout {
             id: inner
             x: flick.pageMargin
@@ -200,19 +209,35 @@ ApplicationWindow {
     }
 
     component RoutePanel: ScrollPage {
+        id: routePanel
         property int routeIndex: 0
         property var route: hyWorkbench.routes[routeIndex]
+        // The integration page is the sole vertical scroller. The selected
+        // route contributes its complete content height to the outer layout.
+        interactive: false
+        ScrollBar.vertical.policy: ScrollBar.AlwaysOff
         SectionTitle { Layout.fillWidth: true; text: route.title }
         SectionTitle { Layout.fillWidth: true; text: root.tr("prerequisites") }
         BodyText { Layout.fillWidth: true; text: route.prerequisites }
         SectionTitle { Layout.fillWidth: true; text: root.tr("minimalCall") }
         CodeBlock { blockName: "hyRouteCode_" + route.id; codeText: route.call }
-        ActionButton { objectName: "hyCopyCode_" + route.id; text: root.tr("copyCode"); onClicked: hyWorkbench.copyRouteCode(route.id) }
+        ActionButton {
+            objectName: "hyCopyCode_" + route.id
+            text: root.tr("copyCode")
+            onActiveFocusChanged: if (activeFocus) integrationPage.revealControl(this)
+            onClicked: hyWorkbench.copyRouteCode(route.id)
+        }
         SectionTitle { Layout.fillWidth: true; text: root.tr("cmakeDeploy") }
         CodeBlock { blockName: "hyRouteDeploy_" + route.id; codeText: route.deploy }
         SectionTitle { Layout.fillWidth: true; text: root.tr("launchVerify") }
         BodyText { Layout.fillWidth: true; text: route.launch + "\n" + route.verify }
-        ActionButton { objectName: "hyCopyGuide_" + route.id; text: root.tr("copy"); onClicked: hyWorkbench.copyGuidance(route.id) }
+        ActionButton {
+            objectName: "hyCopyGuide_" + route.id
+            text: root.tr("copy")
+            primary: true
+            onActiveFocusChanged: if (activeFocus) integrationPage.revealControl(this)
+            onClicked: hyWorkbench.copyGuidance(route.id)
+        }
     }
 
     component CodeBlock: Rectangle {
@@ -515,7 +540,7 @@ ApplicationWindow {
                     color: {
                         const status = hyWorkbench.inspectionSummary.status || ""
                         if (status === "MISMATCH" || status === "STATIC_MISSING") return "#fff2e8"
-                        if (status === "UNKNOWN_SOURCE") return "#f4f0e8"
+                        if (status === "UNKNOWN_SOURCE" || status === "QUALIFICATION_ONLY") return "#f4f0e8"
                         if (status === "STATIC_PASS") return "#e8f5ee"
                         return "#eef3f7"
                     }
@@ -535,13 +560,15 @@ ApplicationWindow {
                 StackLayout {
                     id: routeStack
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    Layout.preferredHeight: Math.max(320, Math.min(470, root.height - 250))
+                    Layout.preferredHeight: [cppRoute.contentHeight, qmlRoute.contentHeight,
+                                             genericRoute.contentHeight, qpaRoute.contentHeight][root.currentRoute]
+                    Layout.minimumHeight: Layout.preferredHeight
                     currentIndex: root.currentRoute
-                    RoutePanel { objectName: "hyRoutePanel_cpp"; routeIndex: 0; visible: root.currentRoute === 0 }
-                    RoutePanel { objectName: "hyRoutePanel_qml"; routeIndex: 1; visible: root.currentRoute === 1 }
-                    RoutePanel { objectName: "hyRoutePanel_generic"; routeIndex: 2; visible: root.currentRoute === 2 }
-                    RoutePanel { objectName: "hyRoutePanel_qpa"; routeIndex: 3; visible: root.currentRoute === 3 }
+                    onCurrentIndexChanged: integrationPage.contentY = 0
+                    RoutePanel { id: cppRoute; objectName: "hyRoutePanel_cpp"; routeIndex: 0; visible: root.currentRoute === 0 }
+                    RoutePanel { id: qmlRoute; objectName: "hyRoutePanel_qml"; routeIndex: 1; visible: root.currentRoute === 1 }
+                    RoutePanel { id: genericRoute; objectName: "hyRoutePanel_generic"; routeIndex: 2; visible: root.currentRoute === 2 }
+                    RoutePanel { id: qpaRoute; objectName: "hyRoutePanel_qpa"; routeIndex: 3; visible: root.currentRoute === 3 }
                 }
             }
 

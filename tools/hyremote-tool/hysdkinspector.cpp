@@ -84,8 +84,10 @@ QVariantMap manifestValues(const QString &text)
         const int separator = trimmed.indexOf(QLatin1Char('='));
         if (separator <= 0)
             continue;
-        values.insert(trimmed.left(separator).trimmed(),
-                      trimmed.mid(separator + 1).trimmed());
+        const QString key = trimmed.left(separator).trimmed();
+        if (values.contains(key))
+            return {}; // A duplicate declaration cannot qualify a static identity.
+        values.insert(key, trimmed.mid(separator + 1).trimmed());
     }
     return values;
 }
@@ -162,6 +164,38 @@ FlagState flagState(const QString &raw)
     return FlagState::Unknown;
 }
 
+QString declaredValue(const QString &config, const QString &key)
+{
+    const QRegularExpression re(QStringLiteral("(?m)^\\s*set\\(\\s*")
+        + QRegularExpression::escape(key)
+        + QStringLiteral("\\s+(?:\"([^\"]*)\"|([^\\s)]+))\\s*\\)\\s*$"));
+    auto matches = re.globalMatch(config);
+    if (!matches.hasNext())
+        return {};
+    const auto match = matches.next();
+    const QString first = match.captured(1).isNull() ? match.captured(2) : match.captured(1);
+    if (!matches.hasNext())
+        return first;
+    // Installed HyRemote config has a known conditional fallback for the
+    // QPA version: an enabled branch followed by an empty disabled branch.
+    // Other duplicates are ambiguous; never evaluate CMake code.
+    const auto second = matches.next();
+    if (matches.hasNext() || key != QStringLiteral("HyRemote_QPA_QT_VERSION")
+        || !second.captured(1).isEmpty() || !second.captured(2).isEmpty())
+        return {};
+    const QRegularExpression conditional(QStringLiteral(
+        R"rx(if\(HyRemote_QPA_AVAILABLE\)\s*set\(HyRemote_QPA_QT_VERSION\s+"([^"]+)"\)\s*set\(HyRemote_QPA_PLUGIN_FILE\s+"[^"]+"\)\s*else\(\)\s*set\(HyRemote_QPA_QT_VERSION\s+""\)\s*set\(HyRemote_QPA_PLUGIN_FILE\s+""\)\s*endif\(\))rx"));
+    const auto branch = conditional.match(config);
+    return branch.hasMatch() && branch.captured(1) == first ? first : QString();
+
+}
+
+bool x64(const QString &arch)
+{
+    return arch.compare(QStringLiteral("x86_64"), Qt::CaseInsensitive) == 0
+        || arch.compare(QStringLiteral("AMD64"), Qt::CaseInsensitive) == 0;
+}
+
 QString packageVersion(const QString &configText)
 {
     const QRegularExpression expression(
@@ -216,7 +250,7 @@ void addRouteChecks(HySdkInspector::Report &report, const QString &sdkRoot,
         { "qpa", "QPA",
           { QStringLiteral("lib/HyRemote/plugins/platforms/qhyremote.dll"),
             QStringLiteral("bin/HyRemoteRemoteAccess.dll") },
-          "qpa-plugin", "Open the QPA guide and verify exact Qt 6.8.3 private ABI with a real consumer." },
+          "qpa-plugin", "Open the QPA guide; verify the declared exact Qt private ABI with a real consumer." },
     };
     const bool recognizedLayout = fileExists(sdkRoot,
         QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"));
@@ -246,8 +280,13 @@ void addRouteChecks(HySdkInspector::Report &report, const QString &sdkRoot,
                 QStringLiteral("Select an SDK built with this route enabled.")));
             continue;
         }
+        QStringList required = route.required;
+        if (QString::fromLatin1(route.id) == QStringLiteral("qpa")
+            && values.value(QStringLiteral("OS")).toString() == QStringLiteral("Linux"))
+            required = {QStringLiteral("lib/HyRemote/plugins/platforms/libqhyremote.so"),
+                        QStringLiteral("lib/libHyRemoteRemoteAccess.so")};
         QStringList missing;
-        for (const QString &relative : route.required) {
+        for (const QString &relative : required) {
             if (!fileExists(sdkRoot, relative))
                 missing.push_back(relative.section(QLatin1Char('/'), -1));
         }
@@ -341,6 +380,16 @@ QString localizedCheckText(const QString &text, bool chinese)
         return QStringLiteral("至少一个版本来源不可用。");
     if (text == QStringLiteral("Select both an SDK manifest root and a Qt Kit root."))
         return QStringLiteral("请同时选择 SDK manifest 根与 Qt Kit 根。");
+    if (text == QStringLiteral("Qt 6.12.1 qualification-only manifest, package and Kit layout agree statically. ABI and runtime remain unverified."))
+        return QStringLiteral("Qt 6.12.1 资格专用 manifest、包和 Kit 布局静态一致；ABI 与运行仍未验证。");
+    if (text == QStringLiteral("Qualification-only QPA declarations or exact Qt 6.12.1 platform/Kit layout are missing or inconsistent."))
+        return QStringLiteral("资格专用 QPA 声明或精确 Qt 6.12.1 平台／Kit 布局缺失或不一致。");
+    if (text == QStringLiteral("Qualification only, not release support: use the matching Linux A0 or Windows A1 flag and verify the actual same-Kit fingerprint with a real consumer."))
+        return QStringLiteral("仅研发资格，不代表发行支持：使用对应 Linux A0 或 Windows A1 开关，并由真实消费者验证同 Kit 指纹。");
+    if (text == QStringLiteral("Unknown or invalid QPA qualification marker; do not treat it as a normal SDK."))
+        return QStringLiteral("QPA 资格标记未知或无效，不得当作普通 SDK。");
+    if (text == QStringLiteral("Select a canonical installed SDK with consistent qualification metadata."))
+        return QStringLiteral("选择资格元数据一致的规范安装 SDK。");
     if (text == QStringLiteral("QPA exact reference version is observed."))
         return QStringLiteral("QPA 要求的精确 Qt 6.8.3 版本已观察到。");
     if (text == QStringLiteral("QPA is disabled by the SDK manifest; exact-version check is not applicable."))
@@ -382,7 +431,7 @@ QString localizedCheckText(const QString &text, bool chinese)
     if (text.startsWith(QStringLiteral("Open the Generic")))
         return QStringLiteral("打开 Generic 入门指南，并用真实消费者验证零代码启动。");
     if (text.startsWith(QStringLiteral("Open the QPA")))
-        return QStringLiteral("打开 QPA 指南，并用真实消费者验证精确 Qt 6.8.3 私有 ABI。");
+        return QStringLiteral("打开 QPA 指南，用真实消费者验证声明的精确 Qt 私有 ABI。");
     if (text.startsWith(QStringLiteral("Open the C++")))
         return QStringLiteral("打开 C++ 入门指南，并用真实消费者验证启动与帧投递。");
     return text;
@@ -450,6 +499,8 @@ QJsonObject HySdkInspector::Report::summaryObject() const
         object.insert(QStringLiteral("sourceSha"), sdkSourceSha);
     QJsonArray routes;
     for (const Check &check : checks) {
+        if (check.id == QStringLiteral("qpa-exact"))
+            object.insert(QStringLiteral("qpaExactDeclaration"), resultToken(check.result));
         if (check.id == QStringLiteral("cpp") || check.id == QStringLiteral("qml")
             || check.id == QStringLiteral("generic") || check.id == QStringLiteral("qpa")) {
             QJsonObject route;
@@ -459,6 +510,8 @@ QJsonObject HySdkInspector::Report::summaryObject() const
             routes.append(route);
         }
     }
+    if (qpaQualificationOnly)
+        object.insert(QStringLiteral("qpaQualificationOnly"), true);
     object.insert(QStringLiteral("routes"), routes);
     return object;
 }
@@ -619,11 +672,56 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
     }
 
     const FlagState qpaFlag = flagState(values.value(QStringLiteral("QPA")).toString());
-    HySdkInspector::Result qpaExact = HySdkInspector::Result::UnknownSource;
+    const QString qualificationKey = QStringLiteral("QPA_QUALIFICATION_ONLY");
+    const bool qualificationField = values.contains(qualificationKey);
+    const QString qualification = values.value(qualificationKey).toString();
+    const QString qpaConfig = readBounded(sdkRoot, QStringLiteral("lib/cmake/HyRemote/HyRemoteConfig.cmake"));
+    const QString configQualification = declaredValue(qpaConfig, QStringLiteral("HyRemote_QPA_QUALIFICATION_ONLY"));
+    report.qpaQualificationOnly = qualification == QStringLiteral("ON");
+    Result qpaExact = Result::UnknownSource;
     QString qpaReason = QStringLiteral("QPA flag is unknown; exact-version check is not claimed.");
-    if (qpaFlag == FlagState::False) {
-        qpaExact = HySdkInspector::Result::NotApplicable;
+    QString qpaNext = QStringLiteral("Do not claim QPA eligibility without exact Qt 6.8.3.");
+    if (qpaFlag == FlagState::False && !qualificationField && configQualification != QStringLiteral("ON")) {
+        qpaExact = Result::NotApplicable;
         qpaReason = QStringLiteral("QPA is disabled by the SDK manifest; exact-version check is not applicable.");
+    } else if (report.qpaQualificationOnly) {
+        const QString os = values.value(QStringLiteral("OS")).toString();
+        const bool linuxSdk = os == QStringLiteral("Linux");
+        const bool windowsSdk = os == QStringLiteral("Windows");
+        const QRegularExpression compilerMajor(QStringLiteral("^[0-9]+$"));
+        const bool linuxKit = compilerMajor.match(kitValue(kitConfig, QStringLiteral("QT_GCC_MAJOR_VERSION"))).hasMatch()
+            && fileExists(kitRoot, QStringLiteral("lib/libQt6Core.so"))
+            && fileExists(kitRoot, QStringLiteral("plugins/platforms/libqxcb.so"));
+        const bool windowsKit = compilerMajor.match(kitValue(kitConfig, QStringLiteral("QT_MSVC_MAJOR_VERSION"))).hasMatch()
+            && fileExists(kitRoot, QStringLiteral("lib/Qt6Core.lib"))
+            && fileExists(kitRoot, QStringLiteral("bin/Qt6Core.dll"))
+            && fileExists(kitRoot, QStringLiteral("plugins/platforms/qwindows.dll"));
+        const QString &config = qpaConfig;
+        const QString fingerprint = declaredValue(config, QStringLiteral("HyRemote_QPA_QUALIFICATION_FINGERPRINT"));
+        const QString native = linuxSdk ? QStringLiteral("QXcbIntegrationPlugin") : QStringLiteral("QWindowsIntegrationPlugin");
+        const QRegularExpression nativeMarker(QStringLiteral("(?:^|,)") + native
+                                               + QStringLiteral("=[0-9a-f]{64}(?:,|$)"));
+        const bool declares = declaredValue(config, QStringLiteral("HyRemote_QPA_AVAILABLE")) == QStringLiteral("TRUE")
+            && declaredValue(config, QStringLiteral("HyRemote_QPA_QUALIFICATION_ONLY")) == QStringLiteral("ON")
+            && declaredValue(config, QStringLiteral("HyRemote_QPA_QT_VERSION")) == QStringLiteral("6.12.1")
+            && nativeMarker.match(fingerprint).hasMatch();
+        const bool known = !report.sdkQtVersion.isEmpty() && !report.kitVersion.isEmpty()
+            && !report.sdkArch.isEmpty() && !report.kitArch.isEmpty() && !os.isEmpty() && !config.isEmpty();
+        const bool matches = qpaFlag == FlagState::True && known && declares
+            && report.sdkQtVersion == QStringLiteral("6.12.1") && report.kitVersion == QStringLiteral("6.12.1")
+            && x64(report.sdkArch) && x64(report.kitArch)
+            && QRegularExpression(QStringLiteral("^[0-9a-f]{40}$")).match(report.sdkSourceSha).hasMatch()
+            && ((linuxSdk && linuxKit && !windowsKit) || (windowsSdk && windowsKit && !linuxKit));
+        qpaExact = !known ? Result::UnknownSource
+            : matches ? Result::PassObserved : Result::FailObserved;
+        qpaReason = matches
+            ? QStringLiteral("Qt 6.12.1 qualification-only manifest, package and Kit layout agree statically. ABI and runtime remain unverified.")
+            : QStringLiteral("Qualification-only QPA declarations or exact Qt 6.12.1 platform/Kit layout are missing or inconsistent.");
+        qpaNext = QStringLiteral("Qualification only, not release support: use the matching Linux A0 or Windows A1 flag and verify the actual same-Kit fingerprint with a real consumer.");
+    } else if (qualificationField || configQualification == QStringLiteral("ON")) {
+        qpaExact = Result::FailObserved;
+        qpaReason = QStringLiteral("Unknown or invalid QPA qualification marker; do not treat it as a normal SDK.");
+        qpaNext = QStringLiteral("Select a canonical installed SDK with consistent qualification metadata.");
     } else if (qpaFlag == FlagState::True && !report.sdkQtVersion.isEmpty() && !report.kitVersion.isEmpty()) {
         const bool exact = report.sdkQtVersion == QStringLiteral("6.8.3")
             && report.kitVersion == QStringLiteral("6.8.3");
@@ -632,8 +730,7 @@ HySdkInspector::Report HySdkInspector::inspect(const QString &sdkRoot, const QSt
                           : QStringLiteral("QPA requires exact Qt 6.8.3; observed values do not match.");
     }
     report.checks.push_back(makeCheck(QStringLiteral("qpa-exact"), QStringLiteral("manifest+kit-metadata"),
-        QStringLiteral("QPA exact reference version check"), qpaExact, qpaReason,
-        QStringLiteral("Do not claim QPA eligibility without exact Qt 6.8.3.")));
+        QStringLiteral("QPA exact reference version check"), qpaExact, qpaReason, qpaNext));
 
     if (!report.sdkArch.isEmpty() && !report.kitArch.isEmpty()) {
         const bool compatible = archCompatible(report.sdkArch, report.kitArch);
