@@ -47,8 +47,16 @@ public:
                                            std::uint64_t providerCompilerAbi,
                                            std::uint32_t consumerQtVersion = QT_VERSION,
                                            std::uint64_t consumerCompilerAbi = compilerAbiTag());
-    // CONTROL-only; no RemoteAccess Running/listener, frames, input or leases.
+    // CONTROL-only; never allocates a SESSION probe.
     static HyResult begin(RemoteAccess &);
+    // P03a explicit development qualification ONLY, not a service request.
+    // Interrogates the actual linked Session table for an existing local
+    // target but always refuses before prepare/start. No Ref, Grant, frame,
+    // input or listener. A nonzero Run without a delivered epoch cannot
+    // safely destroy: it remains quarantined, with four independent probe
+    // slots per process (no CONTROL capacity consumed). Do not retry in a
+    // production app; use a dedicated process for this qualification.
+    static HyResult preflightSession(RemoteAccess &);
     static HyResult requestStop(RemoteAccess &) noexcept;
     static HyResult pollStop(RemoteAccess &) noexcept;
     // Clear succeeds only after actual settlement, or if no Run was created.

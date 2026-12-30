@@ -531,5 +531,6 @@ install(
 install(
     FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/HyRemote/RemoteAccessExport.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/include/HyRemote/hycontrolabi_v1.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/include/HyRemote/hysessionabi_v1.h"
     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/HyRemote"
 )

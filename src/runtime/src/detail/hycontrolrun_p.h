@@ -29,6 +29,7 @@ typedef struct {
     HyEventV1 fatal_failure;
     HyEventV1 stop_ack;
     void (*before_prepare)(HyInstance);
+    HyResult (*session_preflight)(HyInstance, HyRun, const HyProviderV1 *, const HyCapsV1 *);
     int linked_epoch_delivery;
     int prepare_called;
     void (*before_stop)(HyInstance);
@@ -125,6 +126,7 @@ static inline HyResult hy_control_start_checked(HyControlRun *c, HyQuery query,
     HyCapsV1 caps = {0};
     HyPrepareV1 prepare = {0};
     HyResult r;
+    int session_declaration = 0;
     if (!c || c->state != HY_CONTROL_RUN_EMPTY || c->run || !query ||
         !instance || !epoch || budget_ms < 100 || budget_ms > 30000)
         return HY_RESULT_INVALID_ARGUMENT;
@@ -145,7 +147,14 @@ static inline HyResult hy_control_start_checked(HyControlRun *c, HyQuery query,
     r = hy_control_sync_result(p->inspect(&caps));
     if (r != HY_RESULT_OK)
         return r;
-    r = hy_validate_control_caps_v1(&caps, sizeof(caps));
+    if (c->session_preflight && validate_linked) {
+        r = hy_validate_session_caps_v1(&caps);
+        session_declaration = r == HY_RESULT_OK;
+    } else {
+        // Ordinary CONTROL begin retains the original early refusal of
+        // data capabilities, before creating any externally owned Run.
+        r = hy_validate_control_caps_v1(&caps, sizeof(caps));
+    }
     if (r != HY_RESULT_OK)
         return r;
     c->provider = p;
@@ -167,6 +176,16 @@ static inline HyResult hy_control_start_checked(HyControlRun *c, HyQuery query,
     if (c->after_call) c->after_call(instance);
     if (r != HY_RESULT_CAPABILITY_UNAVAILABLE || extension || c->control_failed) {
         r = HY_RESULT_CAPABILITY_UNAVAILABLE;
+        goto fail;
+    }
+    if (session_declaration) {
+        /* This finite cut can interrogate/bind the real session table but
+         * must not deliver an epoch through prepare or call start. Even an
+         * erroneous successful callback cannot open a data candidate. */
+        r = hy_control_sync_result(c->session_preflight(instance, c->run, p, &caps));
+        if (c->after_call) c->after_call(instance);
+        if (r == HY_RESULT_OK)
+            r = HY_RESULT_CAPABILITY_UNAVAILABLE;
         goto fail;
     }
     prepare.size = sizeof(prepare);

@@ -1486,6 +1486,15 @@ int AccessInstance::beginLinkedControl()
         return HY_RESULT_BAD_STATE;
     return startStaticControl();
 }
+int AccessInstance::preflightLinkedSession()
+{
+    if (!m_impl || !m_impl->linkedControlSelected || !m_impl->staticControl)
+        return HY_RESULT_BAD_STATE;
+    const auto *target = m_impl->target.data();
+    if (!target || !(target->inherits("QWidget") || target->inherits("QQuickWindow")))
+        return HY_RESULT_POLICY_DENIED; // no external create when Host target absent
+    return startStaticControl(true);
+}
 int AccessInstance::requestLinkedStop() noexcept
 {
     if (!m_impl || m_impl->staticControlOperation || !m_impl->linkedControlSelected || !m_impl->staticControl)
@@ -1532,7 +1541,7 @@ bool AccessInstance::selectStaticControlCandidate(bool enabled)
     return !enabled || detail::HyControlAssembly::supported();
 }
 
-int AccessInstance::startStaticControl()
+int AccessInstance::startStaticControl(bool sessionPreflight)
 {
     if (!m_impl || !m_impl->staticControlSelected || m_impl->transitionState ||
         !m_impl->isConfigurable() || m_impl->session)
@@ -1546,7 +1555,9 @@ int AccessInstance::startStaticControl()
         try { m_impl->staticControl = std::make_unique<detail::HyControlAssembly>(); }
         catch (const std::bad_alloc &) { return -7; } // HY_RESULT_RESOURCE_LIMIT
     }
-    return m_impl->staticControl->start();
+    // Only the explicit developer preflight may interrogate SESSION.
+    // Ordinary begin remains CONTROL-only and allocates no Session probe.
+    return m_impl->staticControl->start(sessionPreflight);
 }
 
 int AccessInstance::stopStaticControl() noexcept

@@ -374,6 +374,12 @@ HyResult RemoteAccessControlV1::begin(RemoteAccess &access)
         return HY_RESULT_BAD_STATE;
     return access.m_impl->access.beginLinkedControl();
 }
+HyResult RemoteAccessControlV1::preflightSession(RemoteAccess &access)
+{
+    if (!access.m_impl || access.m_impl->ownerThread != QThread::currentThread())
+        return HY_RESULT_BAD_STATE;
+    return access.m_impl->access.preflightLinkedSession();
+}
 HyResult RemoteAccessControlV1::requestStop(RemoteAccess &access) noexcept
 {
     if (!access.m_impl || access.m_impl->ownerThread != QThread::currentThread())
