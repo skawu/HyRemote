@@ -1244,6 +1244,18 @@ function(hyb_guard_cleanup target)
     endif()
 endfunction()
 
+include("${CMAKE_CURRENT_LIST_DIR}/HyRemoteInstallTransaction.cmake")
+# All mutating commands use the same stable sibling lock before reading or
+# writing identities, cleanup, configuration or promotion.
+hyb_build_lock("${HYB_BUILD_DIR}" build_lock)
+hyb_install_guard_pending("${HYB_BUILD_DIR}")
+if(HYB_INSTALL AND (IS_SYMLINK "${HYB_BUILD_DIR}" OR IS_SYMLINK "${HYB_BUILD_DIR}/.hyremote-build-identity"
+       OR IS_SYMLINK "${HYB_BUILD_DIR}/install"))
+    message(FATAL_ERROR "UNSAFE_INSTALL_ROOT: build directory, identity, installation or lock is a symbolic link")
+endif()
+if(HYB_CLEAN AND HYB_INSTALL AND EXISTS "${HYB_BUILD_DIR}")
+    message(FATAL_ERROR "INSTALL_IDENTITY_MISMATCH: install with clean would remove an existing build directory; use a separate --build-dir")
+endif()
 if(HYB_CLEAN AND EXISTS "${HYB_BUILD_DIR}")
     hyb_guard_cleanup("${HYB_BUILD_DIR}")
     file(REMOVE_RECURSE "${HYB_BUILD_DIR}")
@@ -1297,12 +1309,23 @@ else()
 endif()
 
 if(hyb_recreate_build_tree)
+    if(HYB_INSTALL)
+        message(FATAL_ERROR "INSTALL_IDENTITY_MISMATCH: refusing to recreate a build directory during install; use a separate --build-dir")
+    endif()
     hyb_guard_cleanup("${HYB_BUILD_DIR}")
     message(STATUS "HyRemote: build configuration changed; recreating ${HYB_BUILD_DIR}")
     file(REMOVE_RECURSE "${HYB_BUILD_DIR}")
     file(MAKE_DIRECTORY "${HYB_BUILD_DIR}")
 endif()
 file(WRITE "${identity_file}" "${identity}")
+if(HYB_INSTALL)
+    if(IS_SYMLINK "${HYB_BUILD_DIR}" OR IS_SYMLINK "${identity_file}")
+        message(FATAL_ERROR "UNSAFE_INSTALL_ROOT: build directory, identity or lock is a symbolic link")
+    endif()
+    string(SHA256 install_identity "${identity}")
+    hyb_install_require_owned("${HYB_BUILD_DIR}/install" "${install_identity}")
+endif()
+
 
 # Every phase of a run goes through this one runner: it states which phase is starting, lets the phase's own output
 # reach the console as it is produced, and keeps the same log file the callers that read it always read. The
@@ -1459,30 +1482,55 @@ if(NOT HYB_PHASE_STATUS EQUAL 0)
 endif()
 
 if(HYB_INSTALL)
+    hyb_install_validate_destinations("${HYB_BUILD_DIR}")
     set(HYB_INSTALL_ROOT "${HYB_BUILD_DIR}/install")
-    # Stale safety: the tree is materialized from this configuration alone, so a previous run cannot leave a
-    # frontend, example or security payload behind that this configuration no longer produces. The install root
-    # lives inside the build tree, which is also why clean removes it.
-    if(EXISTS "${HYB_INSTALL_ROOT}")
-        file(REMOVE_RECURSE "${HYB_INSTALL_ROOT}")
+    # A fresh same-volume staging tree supplies stale safety without deleting
+    # the installed SDK before the real install and content checks succeed.
+    string(RANDOM LENGTH 24 ALPHABET 0123456789abcdef transaction_id)
+    set(transaction "${HYB_BUILD_DIR}/.hyremote-install-transaction-${transaction_id}")
+    if(EXISTS "${transaction}" OR IS_SYMLINK "${transaction}")
+        message(FATAL_ERROR "INSTALL_RECOVERY_REQUIRED: transaction location is occupied: ${transaction}")
     endif()
-    file(MAKE_DIRECTORY "${HYB_INSTALL_ROOT}")
-
-    set(install_cmd "${CMAKE_COMMAND}" --install "${HYB_BUILD_DIR}" --prefix "${HYB_INSTALL_ROOT}")
+    set(stage "${transaction}/new")
+    set(backup "${transaction}/old")
+    file(MAKE_DIRECTORY "${stage}")
+    set(install_cmd "${CMAKE_COMMAND}" --install "${HYB_BUILD_DIR}" --prefix "${stage}")
     set(install_log "${HYB_BUILD_DIR}/install.log")
     hyb_run_phase(install "${install_log}" ${install_cmd})
     if(NOT HYB_PHASE_STATUS EQUAL 0)
-        message(STATUS "INSTALL_EXIT_STATUS=${HYB_PHASE_STATUS}")
-        message(STATUS "INSTALL_LOG=${install_log}")
-        message(FATAL_ERROR
-            "Install failed (${HYB_PHASE_STATUS}). The phase output is above and in ${install_log}.")
+        message(FATAL_ERROR "Install failed (${HYB_PHASE_STATUS}); old installation untouched. Staged evidence at '${transaction}'. See ${install_log}.")
+    endif()
+    hyb_install_fingerprint("${stage}" "${install_identity}" new_record)
+    hyb_install_validate("${stage}" "${HYB_BUILD_DIR}")
+    file(WRITE "${stage}/.hyremote-install-owner" "${new_record}")
+
+    # Re-check old identity and bytes immediately before changing either name.
+    hyb_install_require_owned("${HYB_INSTALL_ROOT}" "${install_identity}")
+    hyb_install_promote("${HYB_INSTALL_ROOT}" "${stage}" "${backup}" promotion)
+    if(NOT promotion STREQUAL "0")
+        message(FATAL_ERROR "INSTALL_RECOVERY_REQUIRED: ${promotion}. Installed name='${HYB_INSTALL_ROOT}', retained transaction='${transaction}' (old/new). Stop and inspect; no remaining tree was deleted.")
+    endif()
+    hyb_install_require_owned("${HYB_INSTALL_ROOT}" "${install_identity}")
+    # CMake's build-tree inventory originally contains the staged prefix.
+    # Restore its ordinary installed-path meaning only after promotion.
+    file(COPY_FILE "${transaction}/install_manifest.final.txt" "${HYB_BUILD_DIR}/install_manifest.txt" RESULT inventory_result)
+    if(NOT inventory_result STREQUAL "0")
+        message(FATAL_ERROR "INSTALL_RECOVERY_REQUIRED: installed files promoted but CMake inventory not finalized; retained '${transaction}': ${inventory_result}")
+    endif()
+
+    if(EXISTS "${backup}" OR IS_SYMLINK "${backup}")
+        hyb_install_require_owned("${backup}" "${install_identity}")
+        file(REMOVE_RECURSE "${backup}")
+        if(EXISTS "${backup}" OR IS_SYMLINK "${backup}")
+            message(FATAL_ERROR "INSTALL_RECOVERY_REQUIRED: new SDK installed; old owned backup cleanup incomplete at '${backup}'")
+        endif()
+    endif()
+    file(REMOVE "${transaction}/install_manifest.final.txt")
+    file(REMOVE_RECURSE "${transaction}")
+    if(EXISTS "${transaction}" OR IS_SYMLINK "${transaction}")
+        message(FATAL_ERROR "INSTALL_RECOVERY_REQUIRED: successful promotion but retained transaction '${transaction}'")
     endif()
     message(STATUS "HYREMOTE_INSTALL_ROOT=${HYB_INSTALL_ROOT}")
-    # HyRemoteInstall.cmake owns the canonical manifest as part of every CMake install. build.cmd
-    # only reports the same installed artifact; it must not maintain a second manifest writer.
-    if(NOT EXISTS "${HYB_INSTALL_ROOT}/HYREMOTE-MANIFEST.txt")
-        message(FATAL_ERROR "Install completed without the canonical HYREMOTE-MANIFEST.txt")
-    endif()
     message(STATUS "HYREMOTE_INSTALL_MANIFEST=${HYB_INSTALL_ROOT}/HYREMOTE-MANIFEST.txt")
 endif()
 

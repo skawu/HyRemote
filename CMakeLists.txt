@@ -276,7 +276,7 @@ if(HYREMOTE_BUILD_TESTS AND PROJECT_IS_TOP_LEVEL)
         set_tests_properties(hyremote-build-authority-selftest PROPERTIES TIMEOUT 30)
     endif()
 
-    # TS-1 / MERGE_CASES: 15 scripts preserve their independent failure oracles, but
+    # TS-1 / MERGE_CASES: grouped scripts preserve their independent failure oracles, but
     # share two script-mode CMake processes. Deploy-helper and QPA fixtures stay separate.
     set(_hyremote_readiness_group_args
         "-DHYREMOTE_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"

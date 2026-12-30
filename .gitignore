@@ -60,3 +60,6 @@ aqtinstall.log
 # the repository root, that resolves to the root; the directory is generated
 # evidence, not product source.
 hyremote-release-notes-fixtures/
+
+# Stable cooperative build-directory locks (must not be unlinked while a command is active).
+.hyremote-build-lock-*

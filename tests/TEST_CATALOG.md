@@ -147,7 +147,7 @@ The configure-time catalog-drift assertion in `tests/semantic_ctest_labels.cmake
 | `hyremote-cpp-installed-consumers` | Consumer/C++ — real installed Widgets+C++ and Quick+C++ lifecycle through a clean SDK. |
 | `hyremote-generic-installed-consumers` | Consumer/Generic — real installed Generic Widgets/Quick with native platform identity. |
 | `hyremote-qml-installed-consumer` | Consumer/QML — clean installed QML-only module is deployed, loaded and executes its shared diagnostic contract. |
-| `hyremote-release-readiness-product-claims` | Grouped, fail-closed set of five cases: security/runtime deploy, build/install contract, deployment relocation, consumer simplicity, package-acquisition isolation. Each original script executes in its own function scope. |
+| `hyremote-release-readiness-product-claims` | Grouped, fail-closed set of six cases: security/runtime deploy, build/install contract, actual install transaction and failure/recovery/lock, deployment relocation, consumer simplicity, package-acquisition isolation. Each original script executes in its own function scope. |
 | `hyremote-qpa-installed-product-fit` | Consumer/QPA — clean installed QPA payload/delegate chain reaches a live RFB listener and emits correlated shared diagnostics. |
 | `hyremote-qml-deploy-helper-non-qml` | Consumer/QML — ordinary deploy dispatch remains non-QML. |
 | `hyremote-qml-deploy-helper-qml` | Consumer/QML — QML-aware deploy dispatch/import-root preservation. |
