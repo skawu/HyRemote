@@ -16,8 +16,11 @@
 #include "hyremote/core/storage.hpp"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QTemporaryDir>
 #include <QObject>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1408,6 +1411,129 @@ void testNoCallbackAfterOwnerDestruction()
     HyRemote::detail::resetFactories();
 }
 
+void testTrustedStaticControlAssembly()
+{
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+    using namespace std::chrono;
+    auto waitFor = [](auto predicate) {
+        const auto end = steady_clock::now() + seconds(2);
+        while (!predicate() && steady_clock::now() < end)
+            std::this_thread::sleep_for(milliseconds(1));
+        return predicate();
+    };
+    const auto state = std::make_shared<RuntimeState>();
+    installRuntime(state);
+    QObject target, ordinaryTarget;
+    AccessInstance control(&target), ordinary(&ordinaryTarget);
+    Recorder recorder;
+    CHECK(control.subscribeNotifications(recorder.handlers()).isValid());
+    QTemporaryDir stateDir;
+    CHECK(stateDir.isValid());
+    CHECK(control.setInstanceScope(QStringLiteral("zt-p02-control"), stateDir.path()));
+    const auto before = QDir(stateDir.path()).entryList(QDir::Files | QDir::Hidden);
+    const bool supported = control.selectStaticControlCandidate(true);
+    // Even a rejected static selection must not subsequently fall back to RFB.
+    CHECK(!control.start());
+    CHECK(control.state() == AccessState::Stopped);
+    CHECK(std::find(recorder.states.begin(), recorder.states.end(), AccessState::Starting) == recorder.states.end());
+    CHECK(!recorder.errors.empty() && recorder.errors.back().has_value());
+    CHECK(control.lastError() && control.lastError()->code == ErrorCode::TransportUnavailable);
+    CHECK(state->captureStarts.load() == 0 && !state->transportEventHandler);
+    CHECK(QDir(stateDir.path()).entryList(QDir::Files | QDir::Hidden) == before);
+    bool rejectedReentry = false;
+    RuntimeNotificationHandlers ordinaryHandlers;
+    ordinaryHandlers.stateChanged = [&](AccessState published) {
+        if (published == AccessState::Starting)
+            rejectedReentry = !ordinary.selectStaticControlCandidate(true) &&
+                              ordinary.startStaticControl() == -5;
+    };
+    CHECK(ordinary.subscribeNotifications(std::move(ordinaryHandlers)).isValid());
+    CHECK(ordinary.start());
+    CHECK(rejectedReentry);
+    CHECK(ordinary.state() == AccessState::Running && state->captureStarts.load() == 1);
+    if (!supported) {
+        CHECK(control.startStaticControl() == -3);
+        ordinary.stop();
+        HyRemote::detail::resetFactories();
+        return;
+    }
+    CHECK(control.startStaticControl() == 0);
+    const auto first = control.staticControlSnapshot();
+    CHECK(first.instance != 0 && first.workerStarted && !first.workerJoined);
+    CHECK(control.state() == AccessState::Stopped && control.connectedClientCount() == 0);
+    CHECK(!control.selectStaticControlCandidate(false));
+    CHECK(control.startStaticControl() == -5);
+    CHECK(state->captureStarts.load() == 1 && ordinary.state() == AccessState::Running);
+    for (int i = 0; i < 16; ++i)
+        CHECK(control.staticPressureForTest() == 0);
+    CHECK(control.staticControlSnapshot().queued == 16);
+    CHECK(control.staticPressureForTest() == 2);
+    control.holdStaticStopCallbackForTest();
+    CHECK(control.stopStaticControl() == 1);
+    CHECK(waitFor([&] { return control.staticControlSnapshot().callbacks == 1; }));
+    CHECK(control.staticLateEventForTest(first.instance, 2) == -6);
+    // A true admitted callback stays in flight until released; the provider
+    // worker cannot finish and no owner destruction may occur at the budget.
+    CHECK(waitFor([&] { return control.stopStaticControl() == -10; }));
+    const auto quarantined = control.staticControlSnapshot();
+    CHECK(quarantined.state == 4 && quarantined.callbacks == 1 && !quarantined.workerJoined);
+    CHECK(AccessInstance::staticControlRetainedForTest(first.instance));
+    control.releaseStaticStopCallbackForTest();
+    CHECK(waitFor([&] { return control.stopStaticControl() == 0; }));
+    const auto settled = control.staticControlSnapshot();
+    CHECK(settled.state == 5 && settled.workerJoined && !settled.callbacks && !settled.queued);
+    CHECK(!AccessInstance::staticControlRetainedForTest(first.instance));
+    CHECK(control.staticLateEventForTest(first.instance, 1) == -6);
+    CHECK(control.startStaticControl() == 0);
+    const auto second = control.staticControlSnapshot();
+    CHECK(second.instance != first.instance && second.workerStarted);
+    CHECK(waitFor([&] { return control.stopStaticControl() == 0; }));
+    // Destruction of the owning AccessInstance while an admitted callback is
+    // blocked retains the Route independently; no dead owner is touched.
+    std::uint64_t detached = 0;
+    {
+        AccessInstance retiring(&target);
+        CHECK(retiring.selectStaticControlCandidate(true));
+        CHECK(retiring.startStaticControl() == 0);
+        detached = retiring.staticControlSnapshot().instance;
+        retiring.holdStaticStopCallbackForTest();
+        CHECK(retiring.stopStaticControl() == 1);
+        CHECK(waitFor([&] { return retiring.staticControlSnapshot().callbacks == 1; }));
+        CHECK(waitFor([&] { return retiring.stopStaticControl() == -10; }));
+    }
+    CHECK(AccessInstance::staticControlRetainedForTest(detached));
+    CHECK(waitFor([&] {
+        AccessInstance::collectRetiredStaticControls();
+        return !AccessInstance::staticControlRetainedForTest(detached);
+    }));
+    CHECK(control.staticLateEventForTest(detached, 1) == -6);
+    CHECK(ordinary.state() == AccessState::Running && state->captureStarts.load() == 1);
+    // Capacity is truly bounded, not an unbounded accumulation of detached
+    // owners. Fill actual non-listening providers and release one real slot.
+    std::vector<std::unique_ptr<AccessInstance>> owners;
+    for (int i = 0; i < 16; ++i) {
+        auto owner = std::make_unique<AccessInstance>(&target);
+        CHECK(owner->selectStaticControlCandidate(true));
+        CHECK(owner->startStaticControl() == 0);
+        owners.push_back(std::move(owner));
+    }
+    AccessInstance excess(&target);
+    CHECK(excess.selectStaticControlCandidate(true));
+    CHECK(excess.startStaticControl() == -7);
+    const auto retiredId = owners.front()->staticControlSnapshot().instance;
+    CHECK(waitFor([&] { return owners.front()->stopStaticControl() == 0; }));
+    CHECK(excess.startStaticControl() == 0);
+    CHECK(excess.staticControlSnapshot().instance > retiredId);
+    CHECK(waitFor([&] { return excess.stopStaticControl() == 0; }));
+    for (auto &owner : owners)
+        CHECK(waitFor([&] { return owner->stopStaticControl() == 0; }));
+    CHECK(QDir(stateDir.path()).entryList(QDir::Files | QDir::Hidden) == before);
+    ordinary.stop();
+    HyRemote::detail::resetFactories();
+    std::cout << "Trusted static CONTROL-only Runtime worker/host/retirement evidence completed\n";
+#endif
+}
+
 }  // namespace
 
 int main(int argc, char **argv)
@@ -1438,6 +1564,7 @@ int main(int argc, char **argv)
     testStaleRunCallbackCannotPolluteTheNextRun();
     testStatusSubscriptionInitialPublicationBoundary();
     testNoCallbackAfterOwnerDestruction();
+    testTrustedStaticControlAssembly();
 
     if (failures == 0) {
         std::cout << "Runtime notification tests passed\n";

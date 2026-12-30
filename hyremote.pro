@@ -83,6 +83,7 @@ DEFINES += HYREMOTE_DIAGNOSTIC_ARCH=\\\"$$HYREMOTE_DIAGNOSTIC_ARCH\\\"
 INCLUDEPATH += $$PWD/src/core/include \
                $$PWD/src/core/src \
                $$PWD/src/runtime/src \
+               $$PWD/src/runtime/include \
                $$PWD/src/integrations/cpp/include \
                $$PWD/qmake/include
 

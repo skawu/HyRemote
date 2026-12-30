@@ -933,6 +933,9 @@ struct AccessInstance::Impl
     // #174 interface identity. Empty means the address decides the mode.
     QString listenInterface;
     std::unique_ptr<hyremote::Session> session;
+    bool staticControlSelected = false;
+    bool staticControlRejecting = false;
+    std::unique_ptr<detail::HyControlAssembly> staticControl;
     std::shared_ptr<hyremote::InputSink> inputSink;
     // Retires the run's cursor receiver on its own thread at stop() and at Qt
     // quit; the cursor provider only keeps a weak guard to it.
@@ -1018,7 +1021,7 @@ struct AccessInstance::Impl
         // #174: the Session is no longer the whole truth. After an interface loses its address the Session is gone,
         // yet the user has still not stopped and a watcher is waiting to bring the listener back - so accepting a
         // configuration change here would race the recovery that is about to happen. Only stop() ends the intent.
-        if (desiredActive)
+        if (desiredActive || staticControlRejecting || (staticControl && staticControl->active()))
             return false;
         return !session || session->state() == hyremote::SessionState::Stopped;
     }
@@ -1440,10 +1443,91 @@ bool AccessInstance::watermarkRenderingAvailable() noexcept
 #endif
 }
 
+bool AccessInstance::selectStaticControlCandidate(bool enabled)
+{
+    if (!m_impl || m_impl->transitionState || !m_impl->isConfigurable() || m_impl->session)
+        return false;
+    m_impl->staticControlSelected = enabled;
+    return !enabled || detail::HyControlAssembly::supported();
+}
+
+int AccessInstance::startStaticControl()
+{
+    if (!m_impl || !m_impl->staticControlSelected || m_impl->transitionState ||
+        !m_impl->isConfigurable() || m_impl->session)
+        return -5; // HY_RESULT_BAD_STATE; supported on the private ABI platforms only
+    if (!detail::HyControlAssembly::supported())
+        return -3; // HY_RESULT_CAPABILITY_UNAVAILABLE
+    if (!m_impl->staticControl) {
+        try { m_impl->staticControl = std::make_unique<detail::HyControlAssembly>(); }
+        catch (const std::bad_alloc &) { return -7; } // HY_RESULT_RESOURCE_LIMIT
+    }
+    return m_impl->staticControl->start();
+}
+
+int AccessInstance::stopStaticControl() noexcept
+{
+    return m_impl && m_impl->staticControl ? m_impl->staticControl->stop() : 0;
+}
+
+void AccessInstance::collectRetiredStaticControls() noexcept
+{
+    detail::HyControlAssembly::collectRetired();
+}
+
+detail::HyControlAssemblySnapshot AccessInstance::staticControlSnapshot() const noexcept
+{
+    return m_impl && m_impl->staticControl ? m_impl->staticControl->snapshot()
+                                          : detail::HyControlAssemblySnapshot{};
+}
+
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+bool AccessInstance::staticControlRetainedForTest(std::uint64_t instance) noexcept
+{
+    return detail::HyControlAssembly::retainedForTest(instance);
+}
+void AccessInstance::holdStaticStopCallbackForTest() noexcept
+{
+    if (m_impl && m_impl->staticControl)
+        m_impl->staticControl->holdStopCallbackForTest();
+}
+void AccessInstance::releaseStaticStopCallbackForTest() noexcept
+{
+    if (m_impl && m_impl->staticControl)
+        m_impl->staticControl->releaseStopCallbackForTest();
+}
+int AccessInstance::staticPressureForTest() noexcept
+{
+    return m_impl && m_impl->staticControl ? m_impl->staticControl->pressureForTest() : -5;
+}
+int AccessInstance::staticLateEventForTest(std::uint64_t instance, std::uint64_t epoch) const noexcept
+{
+    return m_impl && m_impl->staticControl
+        ? m_impl->staticControl->lateEventForTest(instance, epoch) : -5;
+}
+#endif
+
 bool AccessInstance::start()
 {
     if (!m_impl)
         return false;
+    if (m_impl->staticControlSelected) {
+        // A selected CONTROL-only candidate cannot satisfy the product
+        // remote-access contract. Reject before persistence/target/factory
+        // or session work, not via an implicit RFB fallback.
+        if (m_impl->staticControlRejecting)
+            return false;
+        m_impl->staticControlRejecting = true;
+        struct HyControlRejectionGuard {
+            bool &rejecting;
+            ~HyControlRejectionGuard() { rejecting = false; }
+        } rejection{m_impl->staticControlRejecting};
+        m_impl->setError(ErrorCode::TransportUnavailable,
+                         QStringLiteral("CONTROL-only selection cannot start remote access"));
+        m_impl->publishSnapshotNoexcept();
+        return false;
+    }
+
 
     // Restore the selected state's policy before validation and before the Qt5/Qt6 target gates.
     // This shares the getter's store-path identity check: an earlier read cannot pin a stale
@@ -1692,6 +1776,8 @@ void AccessInstance::stop() noexcept
     // first, so a tick that is already queued - or a reconciliation a timer ran moments earlier - finds an instance
     // that no longer wants to be reachable and cannot restart anything. After this returns, only a new start() can
     // compose a Session again.
+    if (m_impl->staticControl)
+        (void)m_impl->staticControl->stop();
     m_impl->desiredActive = false;
     m_impl->stopInterfaceWatcher();
     m_impl->activeTransportSecurity.reset();
