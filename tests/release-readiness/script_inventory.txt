@@ -24,6 +24,7 @@ src/integrations/cpp/tests/rfb_product_fit.py
 tests/consumer-installed-qpa/product_fit.py
 tests/consumer-qmake/hyqmakeconsumerprobe.py
 tests/physical_input_agent.py
+tests/preflight/check_a2a_linux_qualification.py
 tests/preflight/qt-lts/hyqt612sdkprobe.py
 tests/preflight/run_vencrypt_interop_probe.py
 tests/preflight/vencrypt_interop_spike.py
