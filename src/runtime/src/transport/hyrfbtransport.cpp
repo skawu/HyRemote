@@ -648,6 +648,37 @@ public:
         m_largeDamageSettleMs = largeDamageSettleMsFromEnv();
     }
 
+    ~RfbWorker() override
+    {
+        // QThread::quit() can overtake a queued shutdown (including the
+        // worker-side stop path). Deferred deletion still runs on the worker
+        // before thread join completes. Retire only actual admissions left
+        // in this worker; normal disconnect/shutdown removed their entries.
+        // Do not re-enter Core, input or transport callbacks during deletion.
+        for (const auto &entry : m_clients) {
+            if (entry.second->connectedEventSent)
+                publishClientSession(entry.second->anonymousSessionId, false);
+        }
+    }
+
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+    // Seed deterministic membership to isolate actual Qt retirement from the
+    // separate real authenticated wire test. No production caller/export.
+    void seedRetirementFixture()
+    {
+        for (int i = 0; i < 4; ++i) {
+            auto *socket = new QTcpSocket(this);
+            auto client = std::make_unique<ClientState>();
+            client->socket = socket;
+            // Independently exclude an unannounced entry with a nonempty ID
+            // and an announced entry without a valid ID.
+            client->connectedEventSent = i != 2;
+            client->anonymousSessionId = i != 3 ? QStringLiteral("retirement-%1").arg(i) : QString{};
+            m_clients.emplace(socket, std::move(client));
+        }
+    }
+#endif
+
     bool startServer()
     {
         if (m_server)
@@ -2836,6 +2867,43 @@ bool runRfbSettleBoundaryRegression()
     return syntheticHeld && explicitImmediate && expiredImmediate
         && smallDoesNotStart && largeStartsAndSmallDoesNotExtend;
 }
+
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+bool runRfbWorkerRetirementRegression()
+{
+    // Real QThread and deferred deletion. Deliberately omit shutdown in the
+    // first run to exercise the exact lost queued-shutdown boundary; contrast
+    // with explicit shutdown, where destruction must not publish twice.
+    const auto run = [](bool explicitShutdown) {
+        QThread thread;
+        std::vector<QString> retired;
+        bool onlyRetireOnWorker = true;
+        RfbSecurityConfig security;
+        security.clientSessionObserver = [&](const QString &id, bool connected) {
+            onlyRetireOnWorker = onlyRetireOnWorker && !connected
+                && QThread::currentThread() == &thread;
+            retired.push_back(id);
+        };
+        auto *worker = new RfbWorker(QHostAddress::LocalHost, 0, std::move(security),
+                                     std::make_shared<SharedFrameState>(), {}, {});
+        QPointer<RfbWorker> lifetime(worker);
+        worker->moveToThread(&thread);
+        QObject::connect(&thread, &QThread::finished, worker, &QObject::deleteLater);
+        thread.start();
+        const bool seeded = QMetaObject::invokeMethod(worker, [worker, explicitShutdown] {
+            worker->seedRetirementFixture();
+            if (explicitShutdown)
+                worker->shutdown();
+        }, Qt::BlockingQueuedConnection);
+        thread.quit();
+        thread.wait();
+        std::sort(retired.begin(), retired.end());
+        return seeded && lifetime.isNull() && onlyRetireOnWorker
+            && retired == std::vector<QString>{QStringLiteral("retirement-0"), QStringLiteral("retirement-1")};
+    };
+    return run(false) && run(true);
+}
+#endif
 
 std::unique_ptr<hyremote::Transport> createRfbTransport(const QHostAddress &listenAddress,
                                                         quint16 port,

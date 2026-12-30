@@ -366,6 +366,9 @@ int main(int argc, char *argv[])
 
     testCorrectCredentialSucceeds();
     testAnonymousSessionAdmissions();
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+    CHECK(HyRemote::detail::runRfbWorkerRetirementRegression());
+#endif
     testWrongCredentialIsRejected();
     testSelectingNoneIsRefused();
     testStalledClientIsClosedByTheHandshakeBound();

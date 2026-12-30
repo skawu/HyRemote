@@ -113,6 +113,9 @@ struct RfbSecurityConfig
 // release the single-flight token; not installed as product API.
 HYREMOTE_REMOTEACCESS_EXPORT bool runRfbNotificationPostFailureRegression();
 HYREMOTE_REMOTEACCESS_EXPORT bool runRfbSettleBoundaryRegression();
+#if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
+HYREMOTE_REMOTEACCESS_EXPORT bool runRfbWorkerRetirementRegression();
+#endif
 
 HYREMOTE_REMOTEACCESS_EXPORT std::unique_ptr<hyremote::Transport> createRfbTransport(
     const QHostAddress &listenAddress,
