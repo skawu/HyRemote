@@ -57,6 +57,8 @@ bool inInstanceDirectory(const QString &path, const QString &directory, QString 
     return false;
 }
 
+}  // namespace
+
 // The password text contract applies after removing one optional line terminator.
 // Keep this validation separate from file I/O so a later stopped-state credential
 // transaction can apply the same rules before committing any secret material.
@@ -86,6 +88,8 @@ bool validatePasswordBytes(const QByteArray &bytes, QString &error)
     }
     return true;
 }
+
+namespace {
 
 bool loadPassword(const QString &path, QByteArray &password, QString &error)
 {

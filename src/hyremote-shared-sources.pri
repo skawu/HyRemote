@@ -15,6 +15,7 @@ HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hycomponentfactories.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hyruntimenotifications.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hyruntimediagnostics.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hysecuritydescriptor.cpp
+HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hymanagedcredentialstore.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hyhostpaths.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hywatermarkpolicy.cpp
 HYREMOTE_RUNTIME_SOURCES += src/runtime/src/detail/hywatermarkstore.cpp
