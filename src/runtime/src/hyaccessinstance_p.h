@@ -85,6 +85,15 @@ public:
     // An unsupported explicit selection is retained (false return) so a
     // subsequent ordinary start cannot silently fall back; explicit clear
     // while settled is the only route back to the default.
+#if defined(HYREMOTE_LINKED_CONTROL_ABI)
+    int registerLinkedControl(HyQuery query, std::size_t bytes, std::uint64_t abi,
+                              bool exactConsumerKit);
+    int beginLinkedControl();
+    int requestLinkedStop() noexcept;
+    int pollLinkedStop() noexcept;
+    int clearLinkedControl() noexcept;
+    void detachLinkedControlForDestruction() noexcept;
+#endif
     bool selectStaticControlCandidate(bool enabled);
     int startStaticControl();
     int stopStaticControl() noexcept;

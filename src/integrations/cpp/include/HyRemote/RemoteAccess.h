@@ -250,6 +250,7 @@ public:
     void clearError();
 
 private:
+    friend class RemoteAccessControlV1;
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

@@ -28,6 +28,12 @@ typedef struct {
     HyEventV1 start_failure;
     HyEventV1 fatal_failure;
     HyEventV1 stop_ack;
+    void (*before_prepare)(HyInstance);
+    int linked_epoch_delivery;
+    int prepare_called;
+    void (*before_stop)(HyInstance);
+    void (*after_call)(HyInstance);
+    uint64_t (*measure_elapsed)(HyInstance);
 } HyControlRun;
 
 static inline int hy_control_result_known(HyResult r)
@@ -98,18 +104,21 @@ static inline HyResult hy_control_request_stop(HyControlRun *c)
         return c->stop_result; /* same result; not a claim of settlement */
     c->stop_requested = 1;
     c->state = HY_CONTROL_RUN_STOPPING;
+    if (c->before_stop) c->before_stop(c->instance);
     r = c->provider->request_stop(c->run);
+    if (c->after_call) c->after_call(c->instance);
     c->stop_result = r == HY_RESULT_PENDING ? r : hy_control_sync_result(r);
     if (c->stop_result != HY_RESULT_OK && c->stop_result != HY_RESULT_PENDING)
         c->state = HY_CONTROL_RUN_QUARANTINED;
     return c->stop_result;
 }
 
-static inline HyResult hy_control_start(HyControlRun *c, HyQuery query,
+static inline HyResult hy_control_start_checked(HyControlRun *c, HyQuery query,
                                         size_t provider_available,
                                         const HyHostV1 *host, size_t host_available,
                                         HyInstance instance, uint64_t epoch,
-                                        uint32_t budget_ms)
+                                        uint32_t budget_ms,
+                                        HyResult (*validate_linked)(const HyProviderV1 *, size_t))
 {
     const HyProviderV1 *p = NULL;
     const HyHeader *extension = NULL;
@@ -125,6 +134,10 @@ static inline HyResult hy_control_start(HyControlRun *c, HyQuery query,
     r = hy_control_sync_result(query(HY_CONTROL_ABI_MAJOR, HY_CONTROL_ABI_MINOR, &p));
     if (r != HY_RESULT_OK)
         return r;
+    if (validate_linked) {
+        r = validate_linked(p, provider_available);
+        if (r != HY_RESULT_OK) return r;
+    }
     r = hy_validate_control_table_v1(p, provider_available, HY_CONTROL_KIND_PROVIDER);
     if (r != HY_RESULT_OK)
         return r;
@@ -141,6 +154,7 @@ static inline HyResult hy_control_start(HyControlRun *c, HyQuery query,
     c->stop_budget_ms = budget_ms;
     c->state = HY_CONTROL_RUN_STARTING;
     r = hy_control_sync_result(p->create(instance, host, &c->run));
+    if (c->after_call) c->after_call(instance);
     if (r != HY_RESULT_OK || !c->run || c->control_failed) {
         if (r == HY_RESULT_OK)
             r = HY_RESULT_BAD_STATE;
@@ -150,6 +164,7 @@ static inline HyResult hy_control_start(HyControlRun *c, HyQuery query,
      * pointer. This probe does not request or acquire any data capability. */
     r = p->query_table(c->run, UINT32_MAX, HY_CONTROL_ABI_MAJOR,
                        HY_CONTROL_ABI_MINOR, &extension);
+    if (c->after_call) c->after_call(instance);
     if (r != HY_RESULT_CAPABILITY_UNAVAILABLE || extension || c->control_failed) {
         r = HY_RESULT_CAPABILITY_UNAVAILABLE;
         goto fail;
@@ -159,13 +174,17 @@ static inline HyResult hy_control_start(HyControlRun *c, HyQuery query,
     prepare.epoch = epoch;
     prepare.required_caps = HY_CAP_CONTROL;
     prepare.stop_budget_ms = budget_ms;
+    c->prepare_called = 1;
+    if (c->before_prepare) c->before_prepare(instance);
     r = hy_control_sync_result(p->prepare(c->run, &prepare));
+    if (c->after_call) c->after_call(instance);
     if (r != HY_RESULT_OK || c->control_failed) {
         if (r == HY_RESULT_OK)
             r = HY_RESULT_START_FAILED;
         goto fail;
     }
     r = hy_control_sync_result(p->start(c->run));
+    if (c->after_call) c->after_call(instance);
     if (r != HY_RESULT_OK || c->control_failed) {
         if (r == HY_RESULT_OK)
             r = HY_RESULT_START_FAILED;
@@ -179,6 +198,16 @@ fail:
     else
         c->state = HY_CONTROL_RUN_RETIRED;
     return r;
+}
+
+static inline HyResult hy_control_start(HyControlRun *c, HyQuery query,
+                                        size_t provider_available,
+                                        const HyHostV1 *host, size_t host_available,
+                                        HyInstance instance, uint64_t epoch,
+                                        uint32_t budget_ms)
+{
+    return hy_control_start_checked(c, query, provider_available, host, host_available,
+                                    instance, epoch, budget_ms, NULL);
 }
 
 /* All calls serialized by the owner. elapsed_ms is measured by that owner
@@ -195,6 +224,17 @@ static inline HyResult hy_control_poll_stop(HyControlRun *c,
         return HY_RESULT_BAD_STATE;
     info.size = sizeof(info);
     r = c->provider->poll_stop(c->run, &info);
+    if (c->after_call) c->after_call(c->instance);
+    if (c->measure_elapsed) elapsed_ms = c->measure_elapsed(c->instance);
+    // For an externally linked Run which failed before prepare, no epoch
+    // was delivered. A01/A02 do not define a zero-epoch settlement proof.
+    // Observe stop, but never interpret any such snapshot as authorization
+    // to destroy. The provider must itself clean create failures with out=0,
+    // or this bounded exceptional Run remains quarantined.
+    if (c->linked_epoch_delivery && !c->prepare_called) {
+        c->state = HY_CONTROL_RUN_QUARANTINED;
+        return HY_RESULT_BAD_STATE;
+    }
     if ((r == HY_RESULT_OK && (info.size != sizeof(info) || info.epoch != c->epoch ||
                               info.state > HY_CONTROL_QUARANTINED ||
                               info.state == HY_CONTROL_QUARANTINED)) ||
@@ -213,7 +253,16 @@ static inline HyResult hy_control_poll_stop(HyControlRun *c,
     if (r == HY_RESULT_OK && info.size == sizeof(info) &&
         info.epoch == c->epoch && info.state == HY_CONTROL_QUIESCENT &&
         !info.callbacks_inflight && !info.threads_inflight &&
-        !info.leases_held && !info.listeners_open && !host_inflight(c->instance)) {
+        !info.leases_held && !info.listeners_open) {
+        const uint32_t pending = host_inflight(c->instance);
+        if (c->measure_elapsed) elapsed_ms = c->measure_elapsed(c->instance);
+        if (elapsed_ms >= c->stop_budget_ms &&
+            c->state != HY_CONTROL_RUN_QUARANTINED) {
+            c->state = HY_CONTROL_RUN_QUARANTINED;
+            return HY_RESULT_STOP_TIMEOUT;
+        }
+        if (pending)
+            return elapsed_ms >= c->stop_budget_ms ? HY_RESULT_STOP_TIMEOUT : HY_RESULT_PENDING;
         c->destroy_attempted = 1;
         r = hy_control_sync_result(c->provider->destroy(c->run));
         if (r == HY_RESULT_OK) {
