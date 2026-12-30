@@ -161,6 +161,10 @@ public:
     ErrorCode errorCode() const noexcept;
     bool recoverableError() const noexcept;
 
+    // Select one named Runtime scope atomically before the first start and watermark request.
+    // The same accepted scope may be selected again while stopped; it is never replaced in place.
+    Q_INVOKABLE bool setInstanceScope(const QString &instanceId, const QString &stateDirectory);
+
     // #335: same bounded Shared Runtime support report as the C++ facade.
     Q_INVOKABLE QString diagnosticReport() const;
     Q_INVOKABLE void clearError();
@@ -220,6 +224,10 @@ private:
     // last resolved policy and a later start() cannot quietly succeed with a different watermark.
     HyRemote::detail::WatermarkPolicyRequest m_watermarkRequest;
     bool m_watermarkRequestSelected = false;  // distinguishes an explicit empty OFF from no selection
+    bool m_scopeSelected = false;
+    bool m_runtimeStartAttempted = false;
+    bool m_scopeRequiresNewObject = false;
+    QString m_scopeError; // persistent admission error: ordinary property edits cannot erase it
     QVariantMap m_resolvedWatermark;
     QVariantMap m_notifiedResolvedWatermark;
     bool m_resolvedWatermarkNotificationQueued = false;

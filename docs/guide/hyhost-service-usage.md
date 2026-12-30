@@ -171,7 +171,31 @@ QPA 使用同样环境，改用：
 
 停止后明确关闭：C++ `clearWatermark()`；QML `watermarkText = ""`；Generic 将原水印参数替换为 `watermark-state=off`；QPA 替换为 `hyremote-watermark-state=off`。再启动以执行持久化清除，检查远端画面不再显示水印。
 
-显式策略在启动时持久化到 `<状态目录>/watermark.policy`，不是调用 setter 时。下次启动未显式指定时恢复；显式配置或关闭优先。不同进程分别设置独立的 `HYREMOTE_STATE_DIR`。同一进程中的 QML 对象使用不同描述文件目录派生各自的状态目录（不要设置会覆盖这些目录的进程级 `HYREMOTE_STATE_DIR`）；C++ 命名实例也可使用 `setInstanceScope()` 显式选择独立目录。若要验证重启恢复，下一次运行去掉显式水印配置，而非每次重新覆盖。文件损坏或策略无效会拒绝远端输出，本地应用仍可运行；停止并提供有效完整策略或明确关闭后再启动，不应删除或忽略错误以掩盖问题。未实现图片、动态变量和模板水印。
+显式策略在启动时持久化到 `<状态目录>/watermark.policy`，不是调用 setter 时。下次启动未显式指定时恢复；显式配置或关闭优先。不同进程分别设置独立的 `HYREMOTE_STATE_DIR`。同一进程中的旧 QML 对象可继续使用不同描述文件目录派生状态目录（不要设置会覆盖这些目录的进程级 `HYREMOTE_STATE_DIR`）；develop SDK 的 C++ 和 QML 命名实例均可使用 `setInstanceScope(id, stateDirectory)` 显式选择独立目录。若要验证重启恢复，下一次运行去掉显式水印配置，而非每次重新覆盖。文件损坏或策略无效会拒绝远端输出，本地应用仍可运行；停止并提供有效完整策略或明确关闭后再启动，不应删除或忽略错误以掩盖问题。未实现图片、动态变量和模板水印。
+
+**QML 命名实例（develop SDK）**：应用先为每个实例准备专用、绝对、已存在且可写的状态目录；ID 为 1–64 位小写 ASCII 字母/数字，首位为字母或数字，其余允许下划线和连字符。若使用安全描述文件，文件必须属于该实例的同一目录。不要在对象初始属性中先写入水印，先选择作用域：
+
+```qml
+RemoteAccess {
+    id: namedAccess
+    target: mainWindow
+    enabled: false
+    listenAddress: "127.0.0.1"
+    remoteInputEnabled: false
+    function configureNamed(id, stateDir, configPath) {
+        if (!setInstanceScope(id, stateDir)) {
+            console.warn(errorCode, errorString)
+            return false
+        }
+        securityConfigFile = configPath
+        securityProfile = RemoteAccess.Authenticated
+        watermarkText = "内部资料"
+        return true
+    }
+}
+```
+
+调用 `configureNamed` 成功后再启动；若恢复持久策略，省略水印赋值。停止后以同一 ID 和解析到同一规范目录的路径再次选择是幂等的，不会清除配置。ID 或目录冲突、不同作用域、无效目录均拒绝启动，不能退回旧目录；修正后在停止态重新选择预期作用域。首次选择若已经尝试过启动或提交水印，则必须创建新对象按上述顺序初始化；错误不会被普通属性更新或 `clearError()` 消除。运行中错误调用不会更改实际运行的服务，停止后必须重新确认作用域才能再次启动。旧代码不调用此方法时行为不变。
 
 QML 提供只读 `resolvedWatermark` 映射及 `resolvedWatermarkChanged` 通知。原五个可写属性仍表示请求；没有显式请求时，可能从所选状态目录恢复不同的策略。映射包含 `valid` 与 `effectiveKnown`；仅策略有效时才有 `configuredEnabled`、`text`、`position`、`opacity`、`fontPointSize`、`color`。仅有效且 Running 时 `effectiveKnown` 才为 true，并给出 `effectiveEnabled`，表示当前运行服务已安装该策略，并非已观测每帧实际水印。`valid` 仅指水印策略有效，并不表示其他安全配置或监听均通过。无效不等于关闭，停止或不可用不等于已生效。该映射面向宿主进程内界面，包含水印文字，不应作为外发日志。通知由对象线程在配置及生命周期边界发出，不轮询外部文件；按正常停机、设置、启动流程操作，并以远端实际画面验收。
 

@@ -170,7 +170,31 @@ A watermark affects only the remote picture, not the local UI. Off by default; e
 
 To explicitly disable, stop and call C++ `clearWatermark()`; set QML `watermarkText = ""`; replace all watermark parameters on Generic with `watermark-state=off` or on QPA with `hyremote-watermark-state=off`. Start again to execute persistence removal and verify the remote image is unmarked.
 
-An explicit policy is persisted at service start (not at setter invocation) to `<state directory>/watermark.policy`; a later start without an explicit choice restores it. Explicit configuration or disable takes precedence. For separate processes, select a different `HYREMOTE_STATE_DIR` for each. For QML objects in the same process, use distinct descriptor directories to derive separate state directories (do not override those with a process-wide `HYREMOTE_STATE_DIR`); a named C++ instance can explicitly select an independent directory with `setInstanceScope()`. To verify restoration, remove the explicit selection on the next run, rather than overwriting it each time. A damaged file or invalid policy refuses remote output while the local application remains usable. Stop, supply a complete valid policy or explicitly disable, then restart; do not ignore the error. Images, dynamic variables and template watermarks are not implemented.
+An explicit policy is persisted at service start (not at setter invocation) to `<state directory>/watermark.policy`; a later start without an explicit choice restores it. Explicit configuration or disable takes precedence. For separate processes, select a different `HYREMOTE_STATE_DIR` for each. Legacy QML objects in the same process can continue using distinct descriptor directories to derive separate state directories (do not override those with a process-wide `HYREMOTE_STATE_DIR`); named C++ and QML instances in the develop SDK can explicitly select an independent directory with `setInstanceScope(id, stateDirectory)`. To verify restoration, remove the explicit selection on the next run, rather than overwriting it each time. A damaged file or invalid policy refuses remote output while the local application remains usable. Stop, supply a complete valid policy or explicitly disable, then restart; do not ignore the error. Images, dynamic variables and template watermarks are not implemented.
+
+**QML named instance (develop SDK)**: prepare an existing, writable, absolute, dedicated state directory for each instance. The ID is 1–64 lower-case ASCII letters/digits, starting with a letter or digit; hyphens and underscores may follow. If a security descriptor is used, it must belong to that same directory. Do not set watermark properties during initial object construction; choose the scope first:
+
+```qml
+RemoteAccess {
+    id: namedAccess
+    target: mainWindow
+    enabled: false
+    listenAddress: "127.0.0.1"
+    remoteInputEnabled: false
+    function configureNamed(id, stateDir, configPath) {
+        if (!setInstanceScope(id, stateDir)) {
+            console.warn(errorCode, errorString)
+            return false
+        }
+        securityConfigFile = configPath
+        securityProfile = RemoteAccess.Authenticated
+        watermarkText = "Internal material"
+        return true
+    }
+}
+```
+
+Start only after `configureNamed` succeeds. Omit the watermark assignment when restoring a persisted policy. While stopped, selecting the same ID and path resolving to the same canonical directory is idempotent and preserves settings. Conflicting IDs/directories, different scopes and invalid paths refuse startup with no legacy fallback. Correct the issue, then select the intended scope again while stopped. If the first selection follows a start attempt or a submitted watermark, create a new object and initialize it in the correct order. Ordinary property changes and `clearError()` cannot clear scope admission errors. Rejected selection during a live run does not change that run; stop and reselect the intended scope before another start. Existing code that does not call this API behaves as before.
 
 QML provides the read-only `resolvedWatermark` map and `resolvedWatermarkChanged` notification. The existing five writable properties describe the request; an omitted request may restore a different policy from the selected state directory. The map has `valid` and `effectiveKnown`. Only when valid are `configuredEnabled`, `text`, `position`, `opacity`, `fontPointSize` and `color` present. Only when valid and Running is `effectiveKnown` true and `effectiveEnabled` present; it means the running service installed that policy, not that every frame has been observed. `valid` describes the watermark policy only, not the remaining security configuration or listener. An invalid state is not OFF; a stopped or unavailable service is not effective. The map is for the in-process host UI and contains the watermark text, so do not include it in shared diagnostic logs. Changes are reported on the object thread at configuration and lifecycle boundaries, not by polling external files; use normal stop–configure–start and observe the remote image for delivery acceptance.
 
