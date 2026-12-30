@@ -24,6 +24,7 @@ elseif(HYREMOTE_READINESS_GROUP STREQUAL "product-claims")
     set(_readiness_cases
         check_security_runtime_deploy.cmake
         check_build_install_contract.cmake
+        check_install_transaction.cmake
         check_deployment_relocation.cmake
         check_consumer_simplicity.cmake
         check_package_acquisition_isolation.cmake

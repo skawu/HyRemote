@@ -74,6 +74,30 @@ POSIX:       sh ./build.cmd test --integrations=cpp,generic --examples
 
 命令行参数覆盖 `build.yml` 中的对应配置。四个 integration 是独立选择项；选择 Generic、QML 或 QPA 不会把 C++ frontend 当作父实现隐式打开。
 
+### 安全续装、失败恢复与卸载（develop SDK）
+
+`build.cmd install` 会在专属构建目录内先安装到新的同卷临时树，并核对生成的清单、实际安装文件和所选入口；通过才替换 `<build-dir>/install`。同一构建身份重复安装时，旧 SDK 必须由本入口创建且未被额外修改；旧版本没有所有权记录的安装、目录内含用户文件、身份不同或链接指向不明确时拒绝自动替换，保留旧目录，改用新的独立 `--build-dir`。例如，在新源码工作区使用同一应用 Kit（将示例变量值替换为本机实际 Qt Kit 路径）：
+
+**Windows PowerShell**
+
+```powershell
+$qtPrefix = 'C:/Qt/6.8.3/msvc2022_64'
+& .\build.cmd install --integrations=cpp,qml,generic "--qt-prefix=$qtPrefix" --build-dir=sdk-new --no-prompt
+```
+
+**POSIX (Linux)**
+
+```bash
+qtPrefix='/opt/Qt/6.8.3/gcc_64'
+sh ./build.cmd install --integrations=cpp,qml,generic --qt-prefix="$qtPrefix" --build-dir=sdk-new --no-prompt
+```
+
+升级前停止使用该 SDK 的进程，勿同时运行其他构建、清理或写入程序；项目配置切换至新 `sdk-new/install` 后重新配置独立应用构建目录，实际验证连接。保留上一个独立构建目录，可以在失败时恢复该 CMake 前缀并重新构建/部署应用，避免混用旧新库。不同 Kit/构建身份始终使用不同目录。 回退依赖预先保留的独立前缀，不是成功续装后的自动版本回滚。
+
+安装或校验失败时旧安装未被删除。若提示 `INSTALL_RECOVERY_REQUIRED` 或存在 `.hyremote-install-transaction-*`，停止所有写入，按诊断给出的 `install`、事务内 `old` 和 `new` 路径检查实际文件及清单；不得直接清理或再次执行安装。若 `install` 缺失、`old` 明确为完整旧 SDK，人工在同一卷恢复旧名；状态不明时保留全部文件并寻求维护支持，必要时使用独立新目录。只有确认有效安装及所保留数据后，才处置已确认不再需要的事务目录。该机制仅针对自有、合作式独占目录的普通安装失败，不保证断电恢复或阻止不遵守锁的外部写者。构建、安装、测试和清理会使用同一稳定的同级锁；锁文件在命令结束后保留，请勿手动删除正在使用的锁。
+
+卸载是用户主动选择的操作。先在应用中移除/切换 SDK 引用，退出相关进程；确认独立构建目录无须保留且无恢复事务后，主动执行 PowerShell 的 `.\build.cmd clean --build-dir=sdk-new` 或 POSIX 的 `sh ./build.cmd clean --build-dir=sdk-new`，删除该构建树及其中安装产物。宿主配置、密码与状态目录必须独立备份，不应放在可清理的开发构建树内。本操作不卸载已部署到独立应用目录的程序或系统 Qt，不删除它们。
+
 ### 多个 Qt 版本 / Kit 怎样选择
 
 **指定完整 Kit 路径就是一次性选择**，不需要再次确认。比如编辑 `build.yml`：

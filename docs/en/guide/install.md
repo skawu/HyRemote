@@ -74,6 +74,30 @@ POSIX:       sh ./build.cmd test --integrations=cpp,generic --examples
 
 Command-line options override the corresponding `build.yml` fields. The four integrations are independent selections; enabling Generic, QML, or QPA does not make the C++ frontend their implementation parent.
 
+### Safe reinstall, failure recovery and removal (develop SDK)
+
+`build.cmd install` first installs into a fresh staging tree on the same volume inside the dedicated build directory. It checks the generated manifest, installed files and selected routes before replacing `<build-dir>/install`. Reinstalling with the same build identity requires an SDK created by this entry point and not subsequently modified. Older prefixes without an ownership record, installations containing additional user files, different identities and unsafe links are not replaced: keep them and use another dedicated `--build-dir`. For example, use the application's own Kit from the new source checkout (replace the example variable value with the actual local Qt Kit path):
+
+**Windows PowerShell**
+
+```powershell
+$qtPrefix = 'C:/Qt/6.8.3/msvc2022_64'
+& .\build.cmd install --integrations=cpp,qml,generic "--qt-prefix=$qtPrefix" --build-dir=sdk-new --no-prompt
+```
+
+**POSIX (Linux)**
+
+```bash
+qtPrefix='/opt/Qt/6.8.3/gcc_64'
+sh ./build.cmd install --integrations=cpp,qml,generic --qt-prefix="$qtPrefix" --build-dir=sdk-new --no-prompt
+```
+
+Stop processes using the SDK before upgrading, and do not run concurrent build, clean or external writer processes. Point the application to the new `sdk-new/install`, reconfigure its separate build directory, and verify actual connection. Keep the previous independent prefix so rollback can select it and rebuild/redeploy the application without mixing libraries. Use separate directories for different Kits or build identities. Rollback depends on preserving the previous independent prefix in advance; it is not an automatic version rollback after a successful reinstall.
+
+An installation or validation failure does not delete the old installation. If `INSTALL_RECOVERY_REQUIRED` appears or a `.hyremote-install-transaction-*` directory remains, stop all writers and inspect the reported `install` and transaction `old` and `new` paths, including their manifests. Do not clean or rerun install yet. If `install` is absent and `old` is confirmed to be the complete previous SDK, restore its name on the same volume. If uncertain, preserve every tree and seek maintenance assistance; use a separate new directory if needed. Dispose of retained transaction files only once the valid installation and contents are confirmed. This mechanism covers ordinary install failure in a dedicated, cooperatively exclusive build directory, not power-loss durability or writers ignoring its lock. Build, install, test and clean share the same stable sibling lock file; it remains after the command exits. Never manually remove an active lock.
+
+Removal is an explicit user choice. Remove or change the application reference and stop related processes. Only after confirming that the dedicated build tree is no longer needed and no recovery transaction remains, explicitly run `.\build.cmd clean --build-dir=sdk-new` in PowerShell or `sh ./build.cmd clean --build-dir=sdk-new` on POSIX to remove that tree and its install payload. Keep host configuration, credentials and state separately backed up outside disposable build trees. This does not uninstall independently deployed applications or system Qt.
+
 ### Qt Kit selection (Windows and command-line builds)
 
 An explicit `qt.prefix` in `build.yml` is a full Qt **version + compiler/architecture Kit** selection, not a hint:

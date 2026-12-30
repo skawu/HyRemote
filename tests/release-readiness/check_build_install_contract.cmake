@@ -143,14 +143,17 @@ _require_text("${build_system}" "message(STATUS \"HYREMOTE_INSTALL_ROOT=\${HYB_I
 
 # Stale safety: the tree has to be materialized from this configuration alone. A leftover frontend, example or security
 # payload from a previous configuration would otherwise be indistinguishable from a freshly built one.
-string(FIND "${build_system}" "file(REMOVE_RECURSE \"\${HYB_INSTALL_ROOT}\")" remove_at)
-string(FIND "${build_system}" "--install \"\${HYB_BUILD_DIR}\" --prefix" install_at)
-if(remove_at EQUAL -1 OR install_at EQUAL -1)
-    message(FATAL_ERROR "build-install-contract: the install step must use the existing install family")
+_forbid_text("${build_system}" [=[file(REMOVE_RECURSE "${HYB_INSTALL_ROOT}")]=]
+             "install must not remove the old SDK before a new one is verified")
+_require_text("${build_system}" [=[--install "${HYB_BUILD_DIR}" --prefix "${stage}"]=]
+              "install must materialize a fresh staging prefix using the existing install family")
+string(FIND "${build_system}" "hyb_install_validate(" validate_at)
+string(FIND "${build_system}" "hyb_install_promote(" promote_at)
+if(validate_at EQUAL -1 OR promote_at EQUAL -1 OR NOT validate_at LESS promote_at)
+    message(FATAL_ERROR "build-install-contract: stage validation must precede promotion")
 endif()
-if(NOT remove_at LESS install_at)
-    message(FATAL_ERROR "build-install-contract: the install root must be cleared before it is materialized")
-endif()
+_read("${source_dir}/cmake/HyRemoteInstallTransaction.cmake" transaction)
+_require_text("${transaction}" "hyb_install_restore(" "failed promotion requires a protected recovery path")
 _require_text("${build_system}" "HYREMOTE-MANIFEST.txt" "the tree must carry its own manifest")
 
 # #350: the shipped facts are separate fields. SECURITY_STATE used to carry the build capability while reading like the
@@ -178,7 +181,7 @@ _require_text("${runtime_defaults}" "bool remoteInputEnabled = false"
               "the manifest states remote input off, so the runtime default must still be off")
 _row("MANIFEST_FACTS_SOURCE" "PASS(runtime defaults)")
 _row("INSTALL_ROOT" "PASS(${install_root})")
-_row("STALE_SAFETY" "PASS(cleared before materializing)")
+_row("STALE_SAFETY" "PASS(fresh staging, validate before replacing)")
 
 # ---------------------------------------------------------------- 4. one deploy family, no second packaging route
 file(GLOB build_modules "${source_dir}/cmake/*.cmake")
