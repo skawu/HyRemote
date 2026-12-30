@@ -9,6 +9,7 @@
 #include <QPointer>
 #include <QTcpServer>
 #include <QTcpSocket>
+#include <QUuid>
 #include <QThread>
 #include <QTimer>
 
@@ -606,6 +607,7 @@ struct ClientState
     std::uint16_t lastPointerY = 0;
     bool pointerPositionKnown = false;
     bool connectedEventSent = false;
+    QString anonymousSessionId;
     // #158 occupancy bookkeeping. Timestamps are only read by the synchronous sweep, never retained by a
     // queued callback, so a client that disconnects in between cannot be observed through a raw pointer.
     bool partialMessagePending = false;
@@ -684,6 +686,8 @@ public:
             m_server->close();
 
         for (auto &entry : m_clients) {
+            if (entry.second->connectedEventSent)
+                publishClientSession(entry.second->anonymousSessionId, false);
             QTcpSocket *socket = entry.first;
             QObject::disconnect(socket, nullptr, this, nullptr);
             socket->abort();
@@ -913,9 +917,11 @@ public:
             QObject::disconnect(socket, nullptr, this, nullptr);
             socket->abort();
             socket->deleteLater();
-            if (announced)
+            if (announced) {
+                publishClientSession(client.anonymousSessionId, false);
                 publishEvent(hyremote::TransportEventCode::ClientDisconnected,
                              "RFB client disconnected");
+            }
         }
         if (m_server)
             m_server->close();
@@ -927,6 +933,14 @@ public:
     }
 
 private:
+    void publishClientSession(const QString &id, bool connected) noexcept
+    {
+        if (id.isEmpty() || !m_security.clientSessionObserver)
+            return;
+        try { m_security.clientSessionObserver(id, connected); }
+        catch (...) { /* Diagnostics must not change transport admission. */ }
+    }
+
     void publishEvent(hyremote::TransportEventCode code, const std::string &message)
     {
         if (m_stopping || !m_onEvent)
@@ -1057,6 +1071,7 @@ private:
                     client.tracePendingDrain = false;
                 }
                 const bool announced = client.connectedEventSent;
+                const QString sessionId = client.anonymousSessionId;
                 if (announced)
                     releaseHeldInput(*it->second);
                 m_clients.erase(it);
@@ -1078,9 +1093,11 @@ private:
                     // whose observers may synchronously stop this Runtime.
                     releaseIdleFrameCaches();
                 }
-                if (announced)
+                if (announced) {
+                    publishClientSession(sessionId, false);
                     publishEvent(hyremote::TransportEventCode::ClientDisconnected,
                                  "RFB client disconnected");
+                }
             });
 
             QPointer<QTcpSocket> guardedSocket(socket);
@@ -1673,6 +1690,8 @@ private:
         client.normalEnteredAt = OccupancyClock::now();
         client.producedUsefulMessage = false;
         client.connectedEventSent = true;
+        client.anonymousSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        publishClientSession(client.anonymousSessionId, true);
         publishEvent(hyremote::TransportEventCode::ClientConnected, "RFB client connected");
         publishCaptureBackpressure();
 

@@ -8,6 +8,9 @@
 #include <QThread>
 
 #include <optional>
+#include <atomic>
+#include <mutex>
+#include <deque>
 #include <utility>
 
 namespace HyRemote::Qml {
@@ -82,6 +85,15 @@ QmlRemoteAccess::ErrorCode mapErrorCode(::HyRemote::Runtime::ErrorCode code)
 }
 
 }  // namespace
+
+struct QmlRemoteAccess::ClientSessionMailbox
+{
+    std::mutex mutex;
+    std::deque<std::pair<quint64, QStringList>> queued;
+    quint64 lastQueued = 0;
+    bool scheduled = false;
+    bool active = true;
+};
 
 QmlRemoteAccess::QmlRemoteAccess(QObject *parent)
     : QObject(parent)
@@ -511,13 +523,38 @@ void QmlRemoteAccess::subscribeToRuntimeNotifications()
     // Status notifications include actual bind/rebind facts even when the public state does not
     // change. Always marshal to the owner thread and re-read the latest Runtime truth; never
     // enter application QML from a Runtime callback or replay a queued older endpoint.
-    handlers.statusChanged = [guard](const ::HyRemote::Runtime::RuntimeStatusNotification &) {
+    const auto pending = std::make_shared<std::atomic<bool>>(false);
+    m_clientSessionMailbox = std::make_shared<ClientSessionMailbox>();
+    handlers.statusChanged = [guard, pending, mailbox = m_clientSessionMailbox](
+                                 const ::HyRemote::Runtime::RuntimeStatusNotification &notification) {
         if (!guard)
             return;
-        QMetaObject::invokeMethod(guard.data(), [guard] {
+        // Retain ordered membership samples within a fixed bound. Endpoint status
+        // still re-reads latest Runtime truth and does not expose historical events.
+        {
+            const std::lock_guard<std::mutex> lock(mailbox->mutex);
+            const auto revision = notification.snapshot.sessionRevision;
+            if (mailbox->active && revision > mailbox->lastQueued) {
+                mailbox->lastQueued = revision;
+                if (mailbox->queued.size() == 64)
+                    mailbox->queued.pop_front();
+                mailbox->queued.emplace_back(revision, notification.snapshot.anonymousSessionIds);
+                if (!mailbox->scheduled) {
+                    mailbox->scheduled = QMetaObject::invokeMethod(guard.data(), [guard, mailbox] {
+                        if (guard)
+                            guard->drainClientSessions(mailbox);
+                    }, Qt::QueuedConnection);
+                }
+            }
+        }
+        if (pending->exchange(true))
+            return;
+        if (!QMetaObject::invokeMethod(guard.data(), [guard, pending] {
+            pending->store(false);
             if (guard)
                 guard->refreshRuntimeEndpoint();
-        }, Qt::QueuedConnection);
+        }, Qt::QueuedConnection))
+            pending->store(false);
     };
     handlers.stateChanged = [marshal](::HyRemote::Runtime::AccessState) {
         marshal(&QmlRemoteAccess::applyRuntimeState);
@@ -549,6 +586,11 @@ void QmlRemoteAccess::unsubscribeFromRuntimeNotifications()
     if (!m_access || !m_notificationToken.isValid())
         return;
 
+    if (m_clientSessionMailbox) {
+        const std::lock_guard<std::mutex> lock(m_clientSessionMailbox->mutex);
+        m_clientSessionMailbox->active = false;
+        m_clientSessionMailbox->queued.clear();
+    }
     m_access->unsubscribeNotifications(m_notificationToken);
     m_notificationToken = ::HyRemote::Runtime::RuntimeNotificationToken{};
 }
@@ -584,6 +626,39 @@ void QmlRemoteAccess::refreshRuntimeEndpoint()
     // Let that path update the current endpoint and state together before queued user delivery.
     if (mapState(snapshot.state) == m_state)
         applyRuntimeEndpoint(snapshot);
+}
+
+void QmlRemoteAccess::drainClientSessions(const std::shared_ptr<ClientSessionMailbox> &mailbox)
+{
+    std::deque<std::pair<quint64, QStringList>> batch;
+    {
+        const std::lock_guard<std::mutex> lock(mailbox->mutex);
+        if (!mailbox->active)
+            return;
+        batch.swap(mailbox->queued);
+    }
+    const QPointer<QmlRemoteAccess> guard(this);
+    // Keep scheduled set until the whole batch is drained (nested event loops
+    // must not overtake earlier changes). Application callbacks run unlocked.
+    for (const auto &sample : batch) {
+        if (!guard)
+            return;
+        if (sample.first <= m_clientSessionRevision)
+            continue;
+        m_clientSessionsResync = sample.first != m_clientSessionRevision + 1;
+        m_clientSessionRevision = sample.first;
+        m_clientSessionIds = sample.second;
+        emit clientSessionsChanged();
+    }
+    if (!guard)
+        return;
+    const std::lock_guard<std::mutex> lock(mailbox->mutex);
+    mailbox->scheduled = false;
+    if (mailbox->active && !mailbox->queued.empty())
+        mailbox->scheduled = QMetaObject::invokeMethod(this, [guard, mailbox] {
+            if (guard)
+                guard->drainClientSessions(mailbox);
+        }, Qt::QueuedConnection);
 }
 
 void QmlRemoteAccess::applyRuntimeEndpoint(const ::HyRemote::Runtime::RuntimeStatusSnapshot &snapshot)

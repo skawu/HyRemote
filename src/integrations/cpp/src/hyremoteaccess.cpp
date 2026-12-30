@@ -155,7 +155,8 @@ struct StatusObserverOwner
 struct RemoteAccessStatusSubscription::Impl
     : std::enable_shared_from_this<RemoteAccessStatusSubscription::Impl>
 {
-    using Callback = std::function<void(const RemoteAccessStatus &)>;
+    using Callback = std::function<void(const Runtime::RuntimeStatusSnapshot &)>;
+    bool sessionOnly = false;
 
     Impl(const std::shared_ptr<StatusObserverOwner> &owner, Callback callback)
         : m_owner(owner), m_callback(std::make_shared<Callback>(std::move(callback))),
@@ -191,6 +192,22 @@ struct RemoteAccessStatusSubscription::Impl
         if (!isActive() || (m_lastRevision && revision <= *m_lastRevision))
             return;
         m_lastRevision = revision;
+        if (sessionOnly) {
+            // A concurrent Runtime sample may have an older membership revision
+            // even if its status publication won the race. Never replay it.
+            if (m_lastQueued && status.sessionRevision <= m_lastQueued->sessionRevision)
+                return;
+            // A connection membership observation must not be coalesced by unrelated status.
+            status.state = Runtime::AccessState::Stopped;
+            status.effectiveListenAddress.reset();
+            status.effectivePort.reset();
+            status.connectedClientCount = 0;
+            status.lastError.reset();
+        } else {
+            // Preserve the historical callback semantics and binary value layout.
+            status.anonymousSessionIds.clear();
+            status.sessionRevision = 0;
+        }
         if (m_lastQueued && *m_lastQueued == status)
             return;
         m_lastQueued = status;
@@ -234,7 +251,7 @@ struct RemoteAccessStatusSubscription::Impl
                 // Self-revocation may clear the stored owner; the in-flight invocation alone keeps it alive.
                 const auto callback = m_callback;
                 if (callback)
-                    (*callback)(mapStatus(status));
+                    (*callback)(status);
             } catch (...) {
                 // Application exceptions must not enter the Runtime or Qt event dispatcher.
             }
@@ -494,7 +511,41 @@ RemoteAccessStatusSubscription RemoteAccess::subscribeStatusChanged(
         return {};
 
     auto observer = std::make_shared<RemoteAccessStatusSubscription::Impl>(
-        m_impl->observerOwner, std::move(callback));
+        m_impl->observerOwner, [callback = std::move(callback)](const auto &snapshot) { callback(mapStatus(snapshot)); });
+    Runtime::RuntimeNotificationHandlers handlers;
+    handlers.statusChanged = [weak = std::weak_ptr<RemoteAccessStatusSubscription::Impl>(observer)](
+                                 const Runtime::RuntimeStatusNotification &notification) {
+        if (const auto state = weak.lock())
+            state->enqueue(notification.snapshot, notification.revision);
+    };
+    observer->token = m_impl->access.subscribeStatusNotifications(std::move(handlers));
+    if (!observer->token.isValid())
+        return {};
+    return RemoteAccessStatusSubscription(std::move(observer));
+}
+
+RemoteAccess::ClientSessions RemoteAccess::clientSessions() const
+{
+    if (!m_impl)
+        return {};
+    const auto snapshot = m_impl->access.statusSnapshot();
+    return {snapshot.anonymousSessionIds, snapshot.sessionRevision, true};
+}
+
+RemoteAccessStatusSubscription RemoteAccess::subscribeClientSessionsChanged(
+    std::function<void(const ClientSessions &)> callback)
+{
+    if (!m_impl || !callback || QThread::currentThread() != m_impl->ownerThread
+        || !QCoreApplication::instance() || !QAbstractEventDispatcher::instance())
+        return {};
+    auto observer = std::make_shared<RemoteAccessStatusSubscription::Impl>(
+        m_impl->observerOwner,
+        [callback = std::move(callback), last = std::optional<std::uint64_t>{}](const auto &snapshot) mutable {
+            const bool resync = !last || snapshot.sessionRevision != *last + 1;
+            last = snapshot.sessionRevision;
+            callback(ClientSessions{snapshot.anonymousSessionIds, snapshot.sessionRevision, resync});
+        });
+    observer->sessionOnly = true;
     Runtime::RuntimeNotificationHandlers handlers;
     handlers.statusChanged = [weak = std::weak_ptr<RemoteAccessStatusSubscription::Impl>(observer)](
                                  const Runtime::RuntimeStatusNotification &notification) {

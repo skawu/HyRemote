@@ -86,9 +86,27 @@ if (!subscription.isValid()) {
 subscription.reset();
 ```
 
-`status()` and notifications expose the same Runtime status, actual bound address and port, aggregate count and product error. The effective endpoint is present only for a running listener; `0.0.0.0` is a wildcard bind address, not a client destination or evidence of Internet reachability. The callback receives the initial status and distinct later snapshots on the application thread's Qt event loop. Moving the handle transfers ownership; destroying or resetting it revokes queued callbacks, and destroying `RemoteAccess` invalidates its handles. This is bounded current-status observation, not an individual-client event audit log: older snapshots may be discarded if the event loop falls behind. Running does not imply a client is connected, and the count is not identity or authorization. The old query methods are unchanged. Other integration routes in this guide remain unchanged; this development C++ addition does not qualify additional platforms.
+`status()` and notifications expose the same Runtime status, actual bound address and port, aggregate count and product error. The effective endpoint is present only for a running listener; `0.0.0.0` is a wildcard bind address, not a client destination or evidence of Internet reachability. The callback receives the initial status and distinct later snapshots on the application thread's Qt event loop. Moving the handle transfers ownership; destroying or resetting it revokes queued callbacks, and destroying `RemoteAccess` invalidates its handles. This is bounded current-status observation, not an individual-client event audit log: older snapshots may be discarded if the event loop falls behind. Running does not imply a client is connected, and the count is not identity or authorization. The old query methods are unchanged. This development addition does not qualify additional platforms.
 
-**QML**: Add the following object within an existing window; `configPath` is the actual path supplied by your application. After configuration, set `access.enabled = true` using your application's enable action; set it to false to stop.
+**V0.3.7.0 develop anonymous session observation (not formally released)**: observe actual RFB admission/disconnection on the same runtime. Each admission has a new ephemeral random identifier; a reconnect is a new session, and rejected authentication creates no identifier. Register before starting your existing `remote`:
+
+```cpp
+QStringList activeSessions;
+auto sessions = remote.subscribeClientSessionsChanged(
+    [&activeSessions](const HyRemote::RemoteAccess::ClientSessions &value) {
+        // resync=true: initial sample or missed membership transition; replace the set.
+        // resync=false: adjacent revision; compare the previous and new sets for admission/removal.
+        activeSessions = value.ids;
+    });
+if (!sessions.isValid())
+    activeSessions = remote.clientSessions().ids;
+// On exit or before releasing the UI, revoke the observer:
+sessions.reset();
+```
+
+This is current membership observation, not identity, authorization or a reliable audit trail. The queue retains at most 64 snapshots; a revision gap explicitly marks resync. Stop/rebind clears the old set. The identifier cannot authorize management or disconnect actions and must not be linked to a real user. Existing status queries and subscription ABI stay unchanged.
+
+**QML (develop SDK)**: Add the following object within an existing window; `configPath` is the actual path supplied by your application. After configuration, set `access.enabled = true` using your application's enable action; set it to false to stop.
 
 ```qml
 import HyRemote
@@ -105,11 +123,14 @@ RemoteAccess {
     watermarkText: "INTERNAL"
     onStateChanged: console.log("Remote state:", state)
     onConnectedClientCountChanged: console.log("Clients:", connectedClientCount)
+    // New develop SDK: replace the anonymous set; resync indicates a skipped revision.
+    property var anonymousCurrent: []
+    onClientSessionsChanged: anonymousCurrent = clientSessionIds
     onErrorChanged: console.log("Remote error code:", errorCode)
 }
 ```
 
-Bind state and client count directly to application labels and use `errorString` for the error display. Do not write the full report or local file contents to public logs.
+On V0.3.6.0 omit the anonymousCurrent property and onClientSessionsChanged handler. The develop QML route also retains up to 64 membership snapshots; a revision gap sets clientSessionsResync. Bind state and client count directly to application labels and use `errorString` for the error display. Do not write the full report or local file contents to public logs.
 
 **Generic / QPA**: Set the absolute descriptor path and a separate per-instance state directory (existing writable parent) in the host process's PowerShell environment. In the commands below replace the paths and `MyApp.exe` with the actual deployed application and configuration paths:
 
@@ -131,7 +152,7 @@ Prefer the environment path selector to avoid collision between a Windows drive-
 
 1. On the host inspect `STATE=Running`, `LISTENER_EFFECTIVE`, `SECURITY_PROFILE` and `SECURITY_ENABLED`; ensure remote input is disabled. Running means a service is listening, not that a client has connected.
 2. Use an independent Viewer supporting classic VNC password authentication. Enter the loopback host and port 5921 (address syntax varies by Viewer), connect with the correct password, and check the actual first frame and static watermark. Do not use the public HyRemoteTool as evidence of this authentication step.
-3. Query the C++ or QML aggregate `connectedClientCount` after connection, then expect zero after disconnect. This is not user identity, client IP or an authorization record. There is no public per-client list or disconnect API. For zero-code entry paths retain the actual host report and observe Viewer connection success/failure.
+3. Query the C++ or QML aggregate `connectedClientCount` after connection, then expect zero after disconnect. This is not user identity, client IP or an authorization record. V0.3.7.0 develop exposes only anonymous current membership, not real client identity or a disconnect API. For zero-code entry paths retain the actual host report and observe Viewer connection success/failure.
 4. Disconnect, retry with an incorrect password, and expect rejection without a displayed picture, then connect with the correct password. Do not switch to unauthenticated mode to mask a failed authentication.
 
 `Unavailable` means an active named interface lost its usable IPv4 address and the listener is temporarily unavailable; it may recover automatically when the interface returns. It is not `Stopped`. Stop before configuration changes. Initial start failure may return to Stopped with an error; a non-recoverable runtime failure may be Faulted and needs stop before repair.

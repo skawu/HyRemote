@@ -69,6 +69,14 @@ add_test(
         -P ${CMAKE_CURRENT_SOURCE_DIR}/run_qml_module_test.cmake
 )
 set_tests_properties(hyremote-qml-notifications-test PROPERTIES TIMEOUT 60)
+# The authenticated anonymous-membership qualification uses the real socket
+# transport and both public frontends in one existing targeted test.
+if(HYREMOTE_WITH_VNC AND HYREMOTE_TRANSPORT_SECURITY_AVAILABLE AND HYREMOTE_BUILD_CPP_API)
+    target_sources(hyremote-qml-notifications-test PRIVATE ../../../runtime/src/transport/hyvncauth.cpp)
+    target_link_libraries(hyremote-qml-notifications-test PRIVATE Qt6::Network OpenSSL::Crypto)
+    target_compile_definitions(hyremote-qml-notifications-test PRIVATE HYREMOTE_TEST_REAL_CLIENT_SESSIONS=1)
+endif()
+
 
 # The public SDK owns one deployment helper. These configure-only fixtures use deterministic Qt
 # command doubles to prove that ordinary applications select qt_generate_deploy_app_script() while
