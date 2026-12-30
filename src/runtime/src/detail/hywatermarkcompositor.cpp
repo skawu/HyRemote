@@ -126,19 +126,17 @@ void drawTiledWatermark(QPainter &painter, const QSizeF &size, const QString &te
 // Both the existing compositor and the protected-frame path share the same
 // actual painting and fit checks. The protected path already owns its bytes.
 static bool paintWatermark(const WatermarkPolicy &policy, const WatermarkFrameView &frame,
-                           QByteArray &destination, QString &error)
+                           uchar *destination, QString &error)
 {
-    QImage image(reinterpret_cast<uchar *>(destination.data()), frame.width, frame.height, frame.stride,
+    QImage image(destination, frame.width, frame.height, frame.stride,
                  frame.premultiplied ? QImage::Format_RGBA8888_Premultiplied : QImage::Format_RGBA8888);
     if (image.isNull()) {
-        destination.clear();
         error = QStringLiteral("the compositor could not wrap the frame buffer");
         return false;
     }
 
     QPainter painter(&image);
     if (!painter.isActive()) {
-        destination.clear();
         error = QStringLiteral("the compositor could not start painting");
         return false;
     }
@@ -157,7 +155,6 @@ static bool paintWatermark(const WatermarkPolicy &policy, const WatermarkFrameVi
         || (policy.position != WatermarkPosition::Tiled
             && !cornerWatermarkFits(metrics, size, policy.text, policy.position))) {
         painter.end();
-        destination.clear();
         error = QStringLiteral("the watermark text does not fit a %1x%2 frame at %3 points")
                     .arg(image.width())
                     .arg(image.height())
@@ -204,19 +201,23 @@ bool composeWatermark(const WatermarkPolicy &policy, const WatermarkFrameView &f
                     static_cast<std::size_t>(frame.stride));
     }
 
-    return paintWatermark(policy, frame, destination, error);
+    if (!paintWatermark(policy, frame, reinterpret_cast<uchar *>(destination.data()), error)) {
+        destination.clear();
+        return false;
+    }
+    return true;
 }
 
-bool paintOwnedOpaqueWatermark(const WatermarkPolicy &policy, QByteArray &pixels,
+bool paintOwnedOpaqueWatermark(const WatermarkPolicy &policy, uchar *pixels, std::size_t bytes,
                                int width, int height, double devicePixelRatio, QString &error)
 {
     // Private protected-frame caller owns tight RGBA. No source pixels or row
     // padding are held across this entry point, and no second copy is needed.
     const auto maxBytes = static_cast<qsizetype>(std::numeric_limits<qsizetype>::max());
-    if (!policy.enabled || width <= 0 || height <= 0
+    if (!policy.enabled || !pixels || width <= 0 || height <= 0
         || static_cast<qsizetype>(width) > maxBytes / 4
         || static_cast<qsizetype>(width) * 4 > maxBytes / height
-        || pixels.size() != static_cast<qsizetype>(width) * 4 * height
+        || bytes != static_cast<std::size_t>(static_cast<qsizetype>(width) * 4 * height)
         || !std::isfinite(devicePixelRatio) || devicePixelRatio <= 0.0) {
         error = QStringLiteral("the owned protected frame is not tight opaque RGBA");
         return false;

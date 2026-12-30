@@ -44,10 +44,21 @@ using RfbCursorProvider =
 // composited onto the outgoing picture; the transport calls it once per captured frame and reuses the result for
 // every viewer, so the capture buffer stays untouched and a second viewer never sees a different picture.
 //
-// Returning false means the decorated frame could not be produced. That is a fail-closed condition: the transport
-// must refuse to publish pixels rather than stream a frame missing the watermark.
+// Invalid means fail-closed decoration failure, as before. WouldBlock is
+// temporary actual protection allocation pressure: no old or raw picture
+// may be sent as a new frame, but the requesting peers remain connected.
+enum class RfbDecorationStatus { Completed, WouldBlock, Invalid };
+struct RfbDecorationResult {
+    RfbDecorationStatus status;
+    // Preserve the meaning of existing private bool decorators and tests.
+    RfbDecorationResult(bool ok) noexcept
+        : status(ok ? RfbDecorationStatus::Completed : RfbDecorationStatus::Invalid) {}
+    RfbDecorationResult(RfbDecorationStatus value) noexcept : status(value) {}
+    operator bool() const noexcept { return status == RfbDecorationStatus::Completed; }
+};
 using RfbFrameDecorator =
-    std::function<bool(const hyremote::RemoteFrame &source, hyremote::RemoteFrame &decorated, QString &error)>;
+    std::function<RfbDecorationResult(const hyremote::RemoteFrame &source,
+                                      hyremote::RemoteFrame &decorated, QString &error)>;
 
 // Private test observer for the actual server-side FBU write identity/time.
 // It is not a presentation timestamp and not installed as public API.
