@@ -131,6 +131,21 @@ set(QT_PREFIX_CACHE "${CMAKE_MATCH_1}")
 # Consumers must be built by the same toolchain as the product they consume, otherwise a mixed-compiler link
 # failure would masquerade as a deployment defect. The compiler identity is taken from the product's own cache.
 set(CONSUMER_TOOLCHAIN_ARGS "")
+# A1 has an explicit single-config ABI contract. The consumer must not
+# silently pick Windows' default Visual Studio multi-config generator.
+# Read the actual source cache identity and propagate the same generator
+# only for A1; ordinary and Linux A0 evidence retain their existing paths.
+if(_a1_cache_value STREQUAL "ON")
+    file(STRINGS "${HYREMOTE_BUILD_DIR}/CMakeCache.txt" _a1_generators REGEX "^CMAKE_GENERATOR:INTERNAL=")
+    list(LENGTH _a1_generators _a1_generator_count)
+    if(NOT _a1_generator_count EQUAL 1
+       OR NOT _a1_generators MATCHES "^CMAKE_GENERATOR:INTERNAL=(Ninja|NMake Makefiles|NMake Makefiles JOM)$")
+        message(FATAL_ERROR "A1 evidence requires a single actual native Windows single-config generator")
+    endif()
+    set(_a1_generator "${CMAKE_MATCH_1}")
+    list(APPEND CONSUMER_TOOLCHAIN_ARGS "-G" "${_a1_generator}")
+endif()
+
 if(TOOLCHAIN_C)
     list(APPEND CONSUMER_TOOLCHAIN_ARGS "-DCMAKE_C_COMPILER=${TOOLCHAIN_C}")
 endif()
