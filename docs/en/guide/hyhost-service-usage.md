@@ -148,6 +148,32 @@ For QPA use the same environment and instead launch:
 
 Prefer the environment path selector to avoid collision between a Windows drive-letter colon and QPA delimiters. Run only one route at a time to avoid port conflicts. Generic preserves the native platform; QPA requires its own deployed payload. Observe the actual host log for zero-code startup status; there is no separate management API.
 
+### 3.1 Runnable host status learning examples (develop SDK)
+
+The existing 01 Widgets/C++ and 04 QML learning examples use the same public Runtime status API. C++ reads the initial `status()` snapshot and retains the revocable `subscribeStatusChanged()` handle for the window's lifetime. QML binds `state`, `connectedClientCount`, `hasEffectiveEndpoint`, `effectiveListenAddress`, `effectivePort` and `errorCode` directly. Neither polls nor parses logs. The windows show the actual service state, effective bind endpoint, number of connected viewers (not identity or authorization), remote input request, and redacted error category. `0.0.0.0` is only a wildcard bind; a client connects to a real host address. With no effective endpoint the window shows Not listening. Error display does not reveal descriptor paths, secrets or sensitive local paths.
+
+Enable examples in the installed SDK with an applicable Qt6 Kit matching the application, then run the examples from the install tree's `bin`. Use the following distinct ports with LocalHost only, view-only defaults, and no authentication or encryption (not the preceding authentication acceptance). Run the actual install from the source root, replacing the example Kit paths with your own.
+
+**Windows PowerShell**
+
+```powershell
+$qtPrefix = 'C:/Qt/6.8.3/msvc2022_64'
+& .\build.cmd install --integrations=cpp,qml --examples "--qt-prefix=$qtPrefix" --build-dir=status-sdk --no-prompt
+& .\status-sdk\install\bin\hyremote-learning-01-widgets.exe --loopback --port 5921 --language en
+& .\status-sdk\install\bin\hyremote-qml-basic.exe --loopback --port 5922 --language en
+```
+
+**POSIX (Linux)**
+
+```bash
+qtPrefix='/opt/Qt/6.8.3/gcc_64'
+sh ./build.cmd install --integrations=cpp,qml --examples --qt-prefix="$qtPrefix" --build-dir=status-sdk --no-prompt
+./status-sdk/install/bin/hyremote-learning-01-widgets --loopback --port 5921 --language en
+./status-sdk/install/bin/hyremote-qml-basic --loopback --port 5922 --language en
+```
+
+Run one example at a time (close the preceding process before running the next). In a compatible local standard RFB viewer, enter the corresponding `127.0.0.1` address and port. The panel shows Running with zero viewers before connection, one during connection, and zero after disconnect. If the port is occupied, the example does not claim Running, retains a visible local error and shows Not listening. Use `--language zh-CN` for Chinese. The existing Qt5 C++ integration retains its qmake/applicable Kit contract; QML is not a Qt5 route. These are actual API learning examples, not a claim that all platform, installation and joint security qualifications have passed.
+
 ## 4. Check connection status and positive/negative authentication
 
 1. On the host inspect `STATE=Running`, `LISTENER_EFFECTIVE`, `SECURITY_PROFILE` and `SECURITY_ENABLED`; ensure remote input is disabled. Running means a service is listening, not that a client has connected.

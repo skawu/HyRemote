@@ -149,6 +149,32 @@ QPA 使用同样环境，改用：
 
 推荐使用环境变量传递描述文件路径，避免 Windows 盘符与 QPA 分隔符冲突。互斥运行四个入口，避免占用同一端口。Generic 保留原 Qt 平台，QPA 则需要专用部署载荷。零代码路线通过实际应用进程诊断获知启动状态，而不是调用不存在的管理 API。
 
+### 3.1 实际运行的状态学习示例（develop SDK）
+
+现有 01 Widgets/C++ 与 04 QML 学习示例使用同一公共 Runtime 状态 API。C++ 用 `status()` 读取初始快照，保留 `subscribeStatusChanged()` 的撤销句柄到窗口生命周期结束；QML 直接绑定 `state`、`connectedClientCount`、`hasEffectiveEndpoint`、`effectiveListenAddress`、`effectivePort` 和 `errorCode`。不轮询、不解析日志。窗口显示实际状态、有效绑定端点、当前已连接查看器数（不是身份或授权数）、远程输入请求及去敏错误类别。绑定 `0.0.0.0` 只表示监听所有适用 IPv4 地址，连接时须使用实际宿主地址；没有有效端点时显示“未监听”。错误提示不显示描述文件、秘密或本机敏感路径。
+
+在与当前应用一致、适用 Qt6 Kit 的已安装 SDK 中启用示例并从安装树 `bin` 运行。以下两条命令使用不同端口，仅本机回环、默认仅查看，不启用认证或加密（不是上面的认证验收）。在项目源码根目录执行实际安装（Kit 路径为示例，替换为本机值）。
+
+**Windows PowerShell**
+
+```powershell
+$qtPrefix = 'C:/Qt/6.8.3/msvc2022_64'
+& .\build.cmd install --integrations=cpp,qml --examples "--qt-prefix=$qtPrefix" --build-dir=status-sdk --no-prompt
+& .\status-sdk\install\bin\hyremote-learning-01-widgets.exe --loopback --port 5921 --language zh-CN
+& .\status-sdk\install\bin\hyremote-qml-basic.exe --loopback --port 5922 --language zh-CN
+```
+
+**POSIX (Linux)**
+
+```bash
+qtPrefix='/opt/Qt/6.8.3/gcc_64'
+sh ./build.cmd install --integrations=cpp,qml --examples --qt-prefix="$qtPrefix" --build-dir=status-sdk --no-prompt
+./status-sdk/install/bin/hyremote-learning-01-widgets --loopback --port 5921 --language zh-CN
+./status-sdk/install/bin/hyremote-qml-basic --loopback --port 5922 --language zh-CN
+```
+
+示例逐个运行（上一进程关闭后再执行下一条）。使用兼容标准 RFB 的本机 Viewer，输入对应 `127.0.0.1` 与端口。连接前为“运行中/已连接查看器 0”，连接后为 1，断开后为 0；若监听被占用，示例不宣称 Running，保留窗口可见错误，实际监听为“未监听”。使用 `--language en` 查看英文。Qt5 C++ 接入保持既有 qmake/适用 Kit 合同，QML 示例不属于 Qt5。本节为实际 API 学习示例，不代表所有平台、安装和安全联合验收均已通过。
+
 ## 4. 连接状态、正确与错误认证
 
 1. 从宿主确认 `STATE=Running`、`LISTENER_EFFECTIVE`、`SECURITY_PROFILE` 和 `SECURITY_ENABLED`，并核对远程输入未启用。仅运行状态并不意味着客户端已连接。

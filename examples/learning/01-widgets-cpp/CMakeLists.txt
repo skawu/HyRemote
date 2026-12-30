@@ -26,6 +26,9 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../logo/hyremote-app-icon.r
         "${CMAKE_CURRENT_LIST_DIR}/../../../logo/hyremote-app-icon.rc")
 endif()
 target_compile_features(hyremote-learning-01-widgets PRIVATE cxx_std_17)
+if(MSVC)
+    target_compile_options(hyremote-learning-01-widgets PRIVATE /utf-8)
+endif()
 target_link_libraries(hyremote-learning-01-widgets PRIVATE Qt6::Widgets HyRemote::RemoteAccess)
 
 install(TARGETS hyremote-learning-01-widgets RUNTIME DESTINATION bin)

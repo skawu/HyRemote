@@ -88,6 +88,10 @@ def main() -> int:
                    "qml-basic did not reach initial view-only Running state", timeout=8)
         wait_until(process, lines, lambda: line_count(lines, "CLIENT_COUNT 0") >= 1,
                    "qml-basic did not expose initial zero-client state")
+        wait_until(process, lines,
+                   lambda: any(f"HOST_STATUS Service state: Running | Actual listener: 0.0.0.0:{port} (bind only;" in line
+                               and "Connected viewers: 0 (count only," in line for line in lines),
+                   "actual QML status label did not show real wildcard bind and zero viewers")
 
         with tempfile.TemporaryDirectory(prefix="hyremote-qml-") as temp_dir:
             view_only_image = Path(temp_dir) / "qml-view-only.png"
@@ -95,6 +99,10 @@ def main() -> int:
                 client.captureScreen(str(view_only_image))
                 wait_until(process, lines, lambda: line_count(lines, "CLIENT_COUNT 1") >= 1,
                            "QML diagnostic did not mirror view-only viewer connection")
+                wait_until(process, lines,
+                           lambda: any("HOST_STATUS Service state: Running" in line
+                                       and "Connected viewers: 1 (count only," in line for line in lines),
+                           "actual QML label did not reflect the admitted viewer")
 
                 image = Image.open(view_only_image).convert("RGB")
                 require(image.width >= 200 and image.height >= 120,

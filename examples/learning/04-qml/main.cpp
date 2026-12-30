@@ -94,6 +94,17 @@ int main(int argc, char **argv)
         QStringLiteral("In CI/product-fit mode, transition to remote input after the first viewer disconnect; N ms is the watchdog fallback."),
         QStringLiteral("milliseconds"),
         QStringLiteral("0"));
+    QCommandLineOption loopbackOption(QStringLiteral("loopback"),
+                                      QStringLiteral("Restrict the listener to this machine (127.0.0.1)."));
+    QCommandLineOption languageOption(QStringLiteral("language"),
+                                      QStringLiteral("Display language: en or zh-CN."),
+                                      QStringLiteral("language"), QStringLiteral("en"));
+    QCommandLineOption imageOption(QStringLiteral("test-status-image"),
+                                   QStringLiteral("With a bounded test, save a local status-window PNG."),
+                                   QStringLiteral("path"));
+    parser.addOption(loopbackOption);
+    parser.addOption(languageOption);
+    parser.addOption(imageOption);
     parser.addOption(portOption);
     parser.addOption(inputOption);
     parser.addOption(secondsOption);
@@ -107,6 +118,16 @@ int main(int argc, char **argv)
     }
 
     const int testSeconds = readPositiveInt(parser, secondsOption, 0);
+    const QString language = parser.value(languageOption);
+    if (language != QStringLiteral("en") && language != QStringLiteral("zh-CN")) {
+        std::cerr << "invalid language: use en or zh-CN" << std::endl;
+        return 64;
+    }
+    const QString statusImage = parser.value(imageOption);
+    if (!statusImage.isEmpty() && testSeconds <= 0) {
+        std::cerr << "--test-status-image requires --test-seconds" << std::endl;
+        return 64;
+    }
     const int policyTransitionMs = readPositiveInt(parser, transitionOption, 0);
     if (testSeconds > 0 || policyTransitionMs > 0)
         qInstallMessageHandler(acceptanceMessageHandler);
@@ -114,6 +135,9 @@ int main(int argc, char **argv)
     QQmlApplicationEngine engine;
     addHyRemoteQmlImportPath(engine);
     engine.rootContext()->setContextProperty(QStringLiteral("acceptancePort"), port);
+    engine.rootContext()->setContextProperty(QStringLiteral("acceptanceLoopback"), parser.isSet(loopbackOption));
+    engine.rootContext()->setContextProperty(QStringLiteral("statusLanguage"), language);
+    engine.rootContext()->setContextProperty(QStringLiteral("acceptanceStatusImage"), statusImage);
     engine.rootContext()->setContextProperty(QStringLiteral("acceptanceRemoteInput"), parser.isSet(inputOption));
     engine.rootContext()->setContextProperty(QStringLiteral("acceptanceTimeoutMs"), testSeconds * 1000);
     engine.rootContext()->setContextProperty(QStringLiteral("acceptancePolicyTransitionMs"), policyTransitionMs);
