@@ -54,6 +54,8 @@ public:
     bool setPort(quint16 port);
 
     bool remoteInputEnabled() const noexcept;
+    bool exclusiveClientControlEnabled() const noexcept;
+    bool setExclusiveClientControlEnabled(bool enabled);
     bool setRemoteInputEnabled(bool enabled);
 
     SecurityProfile securityProfile() const noexcept;
@@ -115,6 +117,7 @@ public:
     std::size_t connectedClientCount() const noexcept;
     bool requestDisconnectClient(const QString &anonymousSessionId);
     bool requestRevokeClientControl(const QString &anonymousSessionId);
+    bool requestGrantClientControl(const QString &anonymousSessionId);
     QString clientControlState(const QString &anonymousSessionId) const;
     std::optional<Error> lastError() const;
     void clearError();

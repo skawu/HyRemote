@@ -1015,6 +1015,26 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
         a.abort(); CHECK(waitUntil([&]{return access.clientSessions().ids.isEmpty();}));
         settle(); CHECK(events.size()==seen && access.connectedClientCount()==0);
         access.stop();
+        CHECK(access.setExclusiveClientControlEnabled(true));
+        CHECK(access.exclusiveClientControlEnabled());
+        CHECK(access.setRemoteInputEnabled(false));
+        CHECK(access.start());
+        QTcpSocket readonly; CHECK(authenticatePeer(readonly,port,pass,true));
+        CHECK(waitUntil([&]{return access.clientSessions().ids.size()==1;}));
+        CHECK(!access.requestGrantClientControl(access.clientSessions().ids.value(0)));
+        CHECK(!access.requestGrantClientControl(toRemove));
+        CHECK(!access.setExclusiveClientControlEnabled(false));
+        access.stop();
+        CHECK(access.setRemoteInputEnabled(true));
+        CHECK(access.start());
+        QTcpSocket selected; CHECK(authenticatePeer(selected,port,pass,true));
+        CHECK(waitUntil([&]{return access.clientSessions().ids.size()==1;}));
+        const auto selectedId=access.clientSessions().ids.value(0);
+        CHECK(access.clientControlState(selectedId)==QStringLiteral("view-only"));
+        CHECK(access.requestGrantClientControl(selectedId));
+        CHECK(waitUntil([&]{return access.clientControlState(selectedId)==QStringLiteral("allowed");}));
+        CHECK(!access.requestGrantClientControl(toRemove));
+        access.stop();
     }
     {
         const quint16 port=freePort(); CHECK(port!=0);
@@ -1026,6 +1046,8 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
             access->setProperty("securityConfigFile",descriptor);
             access->setProperty("securityProfile",1);
             access->setProperty("remoteInputEnabled",true);
+            CHECK(access->setProperty("exclusiveClientControlEnabled",true));
+            CHECK(access->property("exclusiveClientControlEnabled").toBool());
             access->setProperty("enabled",true);
             settle();
             if (access->property("state").toInt()!=2) {
@@ -1057,12 +1079,24 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
                     Q_RETURN_ARG(bool,result), Q_ARG(QString,id)));
                 return result;
             };
-            CHECK(controlState(toRemove)==QStringLiteral("allowed"));
+            auto grant = [&](const QString &id) {
+                bool result=false;
+                CHECK(QMetaObject::invokeMethod(access.get(), "requestGrantClientControl",
+                    Q_RETURN_ARG(bool,result), Q_ARG(QString,id)));
+                return result;
+            };
+            CHECK(controlState(toRemove)==QStringLiteral("view-only"));
+            CHECK(controlState(first.value(0))==QStringLiteral("view-only"));
+            CHECK(!grant(QStringLiteral("not-a-session")));
+            CHECK(grant(toRemove)); CHECK(!grant(first.value(0)));
+            CHECK(waitUntil([&]{return controlState(toRemove)==QStringLiteral("allowed");}));
             CHECK(!revoke(QStringLiteral("not-a-session")));
             CHECK(revoke(toRemove)); CHECK(!revoke(toRemove));
             CHECK(waitUntil([&]{return controlState(toRemove)==QStringLiteral("revoked");}));
             CHECK(ids().size()==2 && access->property("connectedClientCount").toInt()==2);
-            CHECK(controlState(first.value(0))==QStringLiteral("allowed"));
+            CHECK(controlState(first.value(0))==QStringLiteral("view-only"));
+            CHECK(!grant(toRemove)); CHECK(grant(first.value(0)));
+            CHECK(waitUntil([&]{return controlState(first.value(0))==QStringLiteral("allowed");}));
             auto request = [&](const QString &id) {
                 bool result = false;
                 CHECK(QMetaObject::invokeMethod(access.get(), "requestDisconnectClient",

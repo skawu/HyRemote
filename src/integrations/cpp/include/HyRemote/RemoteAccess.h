@@ -167,6 +167,10 @@ public:
     bool setPort(quint16 port);
 
     bool remoteInputEnabled() const noexcept;
+    // Owner thread, stopped only. Opt-in: every admission starts view-only.
+    // The default remains the existing multiple-controller policy.
+    bool exclusiveClientControlEnabled() const noexcept;
+    bool setExclusiveClientControlEnabled(bool enabled);
     bool setRemoteInputEnabled(bool enabled);
 
     RemoteSecurityProfile securityProfile() const noexcept;
@@ -241,10 +245,16 @@ public:
     // Owner thread only: request a one-way input fence on the current RFB
     // admission, without disconnecting or stopping its framebuffer updates.
     // true means queued; check clientControlState() for actual worker state.
-    // States: unavailable, view-only, allowed, pending, revoked.
+    // RFB states: unavailable, view-only, grant-pending, allowed, pending, revoked.
     // revoked confirms the worker fence and release submission, not target
     // input application/ACK; previously submitted input cannot be withdrawn.
     bool requestRevokeClientControl(const QString &anonymousSessionId);
+    // Trusted local owner only; true means queued, not effective.
+    // Wait for allowed; grant-pending is not an input authorization.
+    // Completion waits for an empty worker receive boundary; packets still
+    // in flight do not carry an authorization timestamp.
+    // Revoked or retired admissions cannot be granted again.
+    bool requestGrantClientControl(const QString &anonymousSessionId);
     QString clientControlState(const QString &anonymousSessionId) const;
     RemoteAccessStatusSubscription subscribeClientSessionsChanged(
         std::function<void(const ClientSessions &)> callback);

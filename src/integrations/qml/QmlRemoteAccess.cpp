@@ -315,6 +315,24 @@ bool QmlRemoteAccess::remoteInputEnabled() const noexcept
     return m_access && m_access->remoteInputEnabled();
 }
 
+bool QmlRemoteAccess::exclusiveClientControlEnabled() const noexcept
+{
+    return m_access && QThread::currentThread() == thread()
+        && m_access->exclusiveClientControlEnabled();
+}
+
+void QmlRemoteAccess::setExclusiveClientControlEnabled(bool enabled)
+{
+    if (!m_access || QThread::currentThread() != thread() || enabled == exclusiveClientControlEnabled())
+        return;
+    if (!m_access->setExclusiveClientControlEnabled(enabled)) {
+        setLocalError(InvalidConfiguration, QStringLiteral("exclusiveClientControlEnabled can only be changed while remote access is stopped"));
+        return;
+    }
+    clearLocalError();
+    emit exclusiveClientControlEnabledChanged();
+}
+
 void QmlRemoteAccess::setRemoteInputEnabled(bool enabledValue)
 {
     if (!m_access || enabledValue == remoteInputEnabled())
@@ -597,6 +615,12 @@ bool QmlRemoteAccess::requestRevokeClientControl(const QString &anonymousSession
 {
     return m_access && QThread::currentThread() == thread()
         && m_access->requestRevokeClientControl(anonymousSessionId);
+}
+
+bool QmlRemoteAccess::requestGrantClientControl(const QString &anonymousSessionId)
+{
+    return m_access && QThread::currentThread() == thread()
+        && m_access->requestGrantClientControl(anonymousSessionId);
 }
 
 QString QmlRemoteAccess::clientControlState(const QString &anonymousSessionId) const

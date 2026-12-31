@@ -74,11 +74,12 @@ using RfbUpdateWrittenObserver = std::function<void(
 class RfbClientDisconnectRequests
 {
 public:
-    enum class ControlState { ViewOnly, Allowed, Pending, Revoked };
+    enum class ControlState { ViewOnly, GrantPending, Allowed, Pending, Revoked };
+    explicit RfbClientDisconnectRequests(bool exclusive = false) : m_exclusive(exclusive) {}
     bool admit(const QString &id, bool controlEnabled)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        return m_clients.emplace(id, Entry{false, controlEnabled ? ControlState::Allowed : ControlState::ViewOnly}).second;
+        return m_clients.emplace(id, Entry{false, controlEnabled && !m_exclusive ? ControlState::Allowed : ControlState::ViewOnly, controlEnabled}).second;
     }
     bool request(const QString &id)
     {
@@ -95,11 +96,44 @@ public:
         const auto it = m_clients.find(id);
         return it != m_clients.end() && it->second.disconnect;
     }
+    bool requestControlGrant(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        if (!m_exclusive || !m_owner.isEmpty() || it == m_clients.end()
+            || it->second.disconnect || !it->second.controlEnabled
+            || it->second.control != ControlState::ViewOnly)
+            return false;
+        m_owner = id;
+        it->second.control = ControlState::GrantPending;
+        return true;
+    }
+    // Only the actual worker may complete a queued grant.
+    void completeControlGrant(const QString &id)
+    {
+        if (!m_exclusive)
+            return;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        if (m_exclusive && m_owner == id && it != m_clients.end()
+            && !it->second.disconnect && it->second.control == ControlState::GrantPending)
+            it->second.control = ControlState::Allowed;
+    }
+    bool workerControlAllowed(const QString &id)
+    {
+        if (!m_exclusive)
+            return true;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        return m_owner == id && it != m_clients.end()
+            && !it->second.disconnect && it->second.control == ControlState::Allowed;
+    }
     bool requestControlRevocation(const QString &id)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto it = m_clients.find(id);
-        if (it == m_clients.end() || it->second.disconnect || it->second.control != ControlState::Allowed)
+        if (it == m_clients.end() || it->second.disconnect || (it->second.control != ControlState::Allowed
+                && it->second.control != ControlState::GrantPending))
             return false;
         it->second.control = ControlState::Pending;
         return true;
@@ -114,8 +148,11 @@ public:
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto it = m_clients.find(id);
-        if (it != m_clients.end() && it->second.control == ControlState::Pending)
+        if (it != m_clients.end() && it->second.control == ControlState::Pending) {
             it->second.control = ControlState::Revoked;
+            if (m_owner == id)
+                m_owner.clear();
+        }
     }
     QString controlState(const QString &id)
     {
@@ -125,6 +162,7 @@ public:
             return QStringLiteral("unavailable");
         switch (it->second.control) {
         case ControlState::ViewOnly: return QStringLiteral("view-only");
+        case ControlState::GrantPending: return QStringLiteral("grant-pending");
         case ControlState::Allowed: return QStringLiteral("allowed");
         case ControlState::Pending: return QStringLiteral("pending");
         case ControlState::Revoked: return QStringLiteral("revoked");
@@ -136,14 +174,26 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_clients.erase(id);
     }
+    // Admission retirement may precede actual socket disconnect and held
+    // release. Preserve the exclusive owner's tombstone until the worker
+    // completes that release, including any reentrant observers.
+    void completeControlRetirement(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_owner == id)
+            m_owner.clear();
+    }
     void clear()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_clients.clear();
+        m_owner.clear();
     }
 private:
     std::mutex m_mutex;
-    struct Entry { bool disconnect; ControlState control; };
+    struct Entry { bool disconnect; ControlState control; bool controlEnabled; };
+    const bool m_exclusive;
+    QString m_owner;
     std::map<QString, Entry> m_clients;
 };
 

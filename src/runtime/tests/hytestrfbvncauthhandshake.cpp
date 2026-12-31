@@ -305,13 +305,39 @@ void testAnonymousSessionAdmissions()
 // held input and keeps the second viewer alive. A protocol rejection then
 // synchronously queues a new frame before the deferred abort: the rejected
 // peer must already be fenced from the actual FBU writer.
-void testSingleSessionRetirement()
+void testSingleSessionRetirement(bool exclusive = false)
 {
+    if (exclusive) {
+        // Deterministically cover queued cancellation and disabled input,
+        // without depending on timing of the real worker sweep below.
+        HyRemote::detail::RfbClientDisconnectRequests gate(true);
+        CHECK(gate.admit(QStringLiteral("disabled"), false));
+        CHECK(!gate.requestControlGrant(QStringLiteral("disabled")));
+        CHECK(gate.admit(QStringLiteral("first"), true));
+        CHECK(gate.admit(QStringLiteral("next"), true));
+        CHECK(gate.requestControlGrant(QStringLiteral("first")));
+        CHECK(gate.controlState(QStringLiteral("first"))==QStringLiteral("grant-pending"));
+        CHECK(!gate.workerControlAllowed(QStringLiteral("first")));
+        CHECK(gate.requestControlRevocation(QStringLiteral("first")));
+        gate.completeControlGrant(QStringLiteral("first"));
+        CHECK(!gate.workerControlAllowed(QStringLiteral("first")));
+        CHECK(!gate.requestControlGrant(QStringLiteral("next")));
+        gate.controlRevoked(QStringLiteral("first"));
+        CHECK(!gate.requestControlGrant(QStringLiteral("first")));
+        CHECK(gate.requestControlGrant(QStringLiteral("next")));
+        gate.retire(QStringLiteral("next"));
+        CHECK(gate.admit(QStringLiteral("third"), true));
+        CHECK(!gate.requestControlGrant(QStringLiteral("third")));
+        gate.completeControlRetirement(QStringLiteral("next"));
+        CHECK(gate.requestControlGrant(QStringLiteral("third")));
+        gate.clear();
+        CHECK(!gate.requestControlGrant(QStringLiteral("third")));
+    }
     const auto port = probeFreePort();
     CHECK(port != 0);
     if (!port)
         return;
-    auto commands = std::make_shared<HyRemote::detail::RfbClientDisconnectRequests>();
+    auto commands = std::make_shared<HyRemote::detail::RfbClientDisconnectRequests>(exclusive);
     EventRecorder events;
     std::mutex observations;
     std::vector<hyremote::InputEvent> inputs;
@@ -360,7 +386,14 @@ void testSingleSessionRetirement()
     CHECK(transport != nullptr);
     if (!transport)
         return;
+    QString candidateDuringRelease;
+    std::atomic<bool> checkDuringRelease{false}, releaseObserved{false}, prematureGrant{false};
     CHECK(transport->start([&](const hyremote::InputEvent &input) {
+        if (input.kind==hyremote::InputEventKind::Key && !input.pressed
+            && checkDuringRelease.exchange(false)) {
+            prematureGrant.store(commands->requestControlGrant(candidateDuringRelease));
+            releaseObserved.store(true);
+        }
         std::lock_guard<std::mutex> lock(observations); inputs.push_back(input);
     },[&](const hyremote::TransportEvent &event) {
         events.record(event.code);
@@ -410,6 +443,78 @@ void testSingleSessionRetirement()
     if (initial.size()!=2) { transport->stop(); return; }
     CHECK(send(a,full)); CHECK(readFrame(a));
     CHECK(send(b,full)); CHECK(readFrame(b));
+    if (exclusive) {
+        const QString aId=initial[0].first, bId=initial[1].first;
+        CHECK(commands->controlState(aId)==QStringLiteral("view-only"));
+        CHECK(commands->controlState(bId)==QStringLiteral("view-only"));
+        CHECK(!commands->requestControlGrant(QStringLiteral("invalid")));
+        CHECK(send(a,down+full)); CHECK(readFrame(a));
+        CHECK(send(b,down+full)); CHECK(readFrame(b));
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,true)==0);
+        // The first half of a key is received under view-only. The
+        // preceding FBU provides an actual wire processing barrier; hold
+        // the fragment across two 250ms sweeps, below the 5s protocol limit.
+        const auto splitKey=QByteArray::fromHex("0401000000000061");
+        CHECK(send(a,full+splitKey.left(4))); CHECK(readFrame(a));
+        CHECK(commands->requestControlGrant(aId));
+        CHECK(!commands->requestControlGrant(bId)); CHECK(!commands->requestControlGrant(aId));
+        const auto pendingUntil=std::chrono::steady_clock::now()+std::chrono::milliseconds(650);
+        while (std::chrono::steady_clock::now()<pendingUntil) {
+            CHECK(commands->controlState(aId)==QStringLiteral("grant-pending"));
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        CHECK(send(a,splitKey.mid(4)+full)); CHECK(readFrame(a));
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,true)==0);
+        CHECK(wait([&]{return commands->controlState(aId)==QStringLiteral("allowed");}));
+        CHECK(send(a,down+full)); CHECK(readFrame(a));
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,true)==1);
+        CHECK(send(b,QByteArray::fromHex("0401000000000062")+full)); CHECK(readFrame(b));
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::B,true)==0);
+        candidateDuringRelease=bId; checkDuringRelease.store(true);
+        CHECK(commands->requestControlRevocation(aId));
+        CHECK(wait([&]{return commands->controlState(aId)==QStringLiteral("revoked");}));
+        CHECK(releaseObserved.load() && !prematureGrant.load());
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,false)==1);
+        CHECK(inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::A,false)==1);
+        CHECK(!commands->requestControlGrant(aId));
+        const auto splitPointer=QByteArray::fromHex("050100050005");
+        CHECK(send(b,full+splitPointer.left(3))); CHECK(readFrame(b));
+        CHECK(commands->requestControlGrant(bId));
+        const auto pointerPendingUntil=std::chrono::steady_clock::now()+std::chrono::milliseconds(650);
+        while (std::chrono::steady_clock::now()<pointerPendingUntil) {
+            CHECK(commands->controlState(bId)==QStringLiteral("grant-pending"));
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        const auto downBefore=inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::B,true);
+        CHECK(send(b,splitPointer.mid(3)+full)); CHECK(readFrame(b));
+        CHECK(inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::B,true)==downBefore);
+        CHECK(wait([&]{return commands->controlState(bId)==QStringLiteral("allowed");}));
+        CHECK(send(b,QByteArray::fromHex("0401000000000062050100050005")+full)); CHECK(readFrame(b));
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::B,true)==1);
+        CHECK(send(a,QByteArray::fromHex("0401000000000063")+full)); CHECK(readFrame(a));
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::C,true)==0);
+        // A new admission is still view-only. Actual disconnect must retain
+        // B's tombstone throughout the reentrant held-release callback.
+        QTcpSocket c; CHECK(join(c)); CHECK(wait([&]{return events.sessionEvents().size()==3;}));
+        const auto cId=events.sessionEvents().back().first;
+        CHECK(commands->controlState(cId)==QStringLiteral("view-only"));
+        CHECK(send(c,full)); CHECK(readFrame(c));
+        releaseObserved.store(false); prematureGrant.store(false);
+        candidateDuringRelease=cId; checkDuringRelease.store(true);
+        CHECK(commands->request(bId)); CHECK(disconnectedWithin(b,3000));
+        CHECK(wait([&]{return events.sessionEvents().size()==4;}));
+        CHECK(releaseObserved.load() && !prematureGrant.load());
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::B,false)==1);
+        CHECK(!commands->requestControlGrant(bId));
+        CHECK(commands->requestControlGrant(cId));
+        CHECK(wait([&]{return commands->controlState(cId)==QStringLiteral("allowed");}));
+        CHECK(send(c,QByteArray::fromHex("04010000000000640400000000000064")+full)); CHECK(readFrame(c));
+        CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::D,true)==1);
+        CHECK(send(a,full)); CHECK(readFrame(a));
+        transport->stop();
+        CHECK(!commands->requestControlGrant(cId));
+        return;
+    }
     CHECK(send(a,down));
     CHECK(wait([&]{return inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::A,true)==1
                            && inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::A,true)==1;}));
@@ -589,6 +694,7 @@ int main(int argc, char *argv[])
     testCorrectCredentialSucceeds();
     testAnonymousSessionAdmissions();
     testSingleSessionRetirement();
+    testSingleSessionRetirement(true);
 #if defined(HYREMOTE_ENABLE_PRIVATE_TEST_EXPORTS)
     CHECK(HyRemote::detail::runRfbWorkerRetirementRegression());
 #endif

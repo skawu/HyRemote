@@ -982,6 +982,8 @@ public:
                 m_security.clientDisconnectRequests->retire(client.anonymousSessionId);
             if (announced)
                 releaseHeldInput(client);
+            if (m_security.clientDisconnectRequests)
+                m_security.clientDisconnectRequests->completeControlRetirement(client.anonymousSessionId);
             QObject::disconnect(socket, nullptr, this, nullptr);
             socket->abort();
             socket->deleteLater();
@@ -1149,6 +1151,8 @@ private:
                     m_security.clientDisconnectRequests->retire(sessionId);
                 if (announced)
                     releaseHeldInput(*it->second);
+                if (m_security.clientDisconnectRequests)
+                    m_security.clientDisconnectRequests->completeControlRetirement(sessionId);
                 m_clients.erase(it);
                 socket->deleteLater();
                 // #967 review P2: the shared encoded framebuffer is useful only
@@ -1251,7 +1255,8 @@ private:
             if (!m_stopping)
                 m_security.clientDisconnectRequests->controlRevoked(client.anonymousSessionId);
         }
-        return client.controlRevoked;
+        return client.controlRevoked || (m_security.clientDisconnectRequests
+            && !m_security.clientDisconnectRequests->workerControlAllowed(client.anonymousSessionId));
     }
 
     void protocolFailure(ClientState &client, const char *message)
@@ -1303,7 +1308,16 @@ private:
                 && elapsedMs(client.normalEnteredAt) >= kPostInitUsefulnessDeadlineMs) {
                 client.expiryScheduled = true;
                 expired.emplace_back(&client, false);
+                continue;
             }
+            // Grant only at a clean worker receive boundary. Any already
+            // buffered or incomplete message is consumed under the prior
+            // view-only/pending policy; never discard arbitrary RFB bytes.
+            // This is not a claim about packets still in flight on the wire.
+            if (!m_stopping && client.phase == ClientPhase::Normal
+                && !client.partialMessagePending && client.input.isEmpty() && client.socket
+                && client.socket->bytesAvailable() == 0 && m_security.clientDisconnectRequests)
+                m_security.clientDisconnectRequests->completeControlGrant(client.anonymousSessionId);
         }
 
         for (const auto &[client, partial] : expired) {
@@ -2117,7 +2131,8 @@ private:
         if (m_stopping || client.phase == ClientPhase::Retiring
             || (m_security.clientDisconnectRequests
                 && (m_security.clientDisconnectRequests->requested(client.anonymousSessionId)
-                    || m_security.clientDisconnectRequests->controlRevocationRequested(client.anonymousSessionId)))) {
+                    || m_security.clientDisconnectRequests->controlRevocationRequested(client.anonymousSessionId)
+                    || !m_security.clientDisconnectRequests->workerControlAllowed(client.anonymousSessionId)))) {
             client.lastPointerViewport = previousViewport;
             client.lastPointerX = previousX;
             client.lastPointerY = previousY;
