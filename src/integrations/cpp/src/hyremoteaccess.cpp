@@ -468,6 +468,18 @@ bool RemoteAccess::remoteInputEnabled() const noexcept
     return m_impl && m_impl->access.remoteInputEnabled();
 }
 
+bool RemoteAccess::exclusiveClientControlEnabled() const noexcept
+{
+    return m_impl && QThread::currentThread() == m_impl->ownerThread
+        && m_impl->access.exclusiveClientControlEnabled();
+}
+
+bool RemoteAccess::setExclusiveClientControlEnabled(bool enabled)
+{
+    return m_impl && QThread::currentThread() == m_impl->ownerThread
+        && m_impl->access.setExclusiveClientControlEnabled(enabled);
+}
+
 bool RemoteAccess::setRemoteInputEnabled(bool enabled)
 {
     return m_impl && m_impl->access.setRemoteInputEnabled(enabled);
@@ -613,6 +625,12 @@ bool RemoteAccess::requestRevokeClientControl(const QString &anonymousSessionId)
 {
     return m_impl && QThread::currentThread() == m_impl->ownerThread
         && m_impl->access.requestRevokeClientControl(anonymousSessionId);
+}
+
+bool RemoteAccess::requestGrantClientControl(const QString &anonymousSessionId)
+{
+    return m_impl && QThread::currentThread() == m_impl->ownerThread
+        && m_impl->access.requestGrantClientControl(anonymousSessionId);
 }
 
 QString RemoteAccess::clientControlState(const QString &anonymousSessionId) const

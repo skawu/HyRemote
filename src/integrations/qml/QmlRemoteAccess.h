@@ -44,6 +44,7 @@ class QmlRemoteAccess : public QObject, public QQmlParserStatus
     // listenAddress clears it. The frontend maps the property and never resolves an adapter itself.
     Q_PROPERTY(QString listenInterface READ listenInterface WRITE setListenInterface NOTIFY listenInterfaceChanged)
     Q_PROPERTY(int port READ port WRITE setPort NOTIFY portChanged)
+    Q_PROPERTY(bool exclusiveClientControlEnabled READ exclusiveClientControlEnabled WRITE setExclusiveClientControlEnabled NOTIFY exclusiveClientControlEnabledChanged)
     Q_PROPERTY(bool remoteInputEnabled READ remoteInputEnabled WRITE setRemoteInputEnabled NOTIFY remoteInputEnabledChanged)
     Q_PROPERTY(SecurityProfile securityProfile READ securityProfile WRITE setSecurityProfile NOTIFY securityProfileChanged)
     Q_PROPERTY(QString securityConfigFile READ securityConfigFile WRITE setSecurityConfigFile NOTIFY securityConfigFileChanged)
@@ -127,6 +128,8 @@ public:
     void setPort(int port);
 
     bool remoteInputEnabled() const noexcept;
+    bool exclusiveClientControlEnabled() const noexcept;
+    void setExclusiveClientControlEnabled(bool enabled);
     void setRemoteInputEnabled(bool enabled);
 
     SecurityProfile securityProfile() const noexcept;
@@ -163,6 +166,7 @@ public:
 
     // Same owner-thread, queued-only semantics as the C++ SDK.
     Q_INVOKABLE bool requestDisconnectClient(const QString &anonymousSessionId);
+    Q_INVOKABLE bool requestGrantClientControl(const QString &anonymousSessionId);
     Q_INVOKABLE bool requestRevokeClientControl(const QString &anonymousSessionId);
     Q_INVOKABLE QString clientControlState(const QString &anonymousSessionId) const;
 
@@ -181,6 +185,7 @@ signals:
     void listenInterfaceChanged();
     void portChanged();
     void remoteInputEnabledChanged();
+    void exclusiveClientControlEnabledChanged();
     void securityProfileChanged();
     void securityConfigFileChanged();
     // One notification for the five watermark properties: the policy is resolved as a whole, so a change to any

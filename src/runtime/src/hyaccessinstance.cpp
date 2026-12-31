@@ -896,6 +896,7 @@ struct AccessInstance::Impl
     QHostAddress listenAddress = QHostAddress::AnyIPv4;
     quint16 port = static_cast<quint16>(HYREMOTE_DEFAULT_PORT);
     bool remoteInputEnabled = false;
+    bool exclusiveClientControlEnabled = false;
     SecurityProfile securityProfile = SecurityProfile::Insecure;
     QString securityConfigFile;
     std::unique_ptr<InstanceScope> instanceScope;
@@ -1372,6 +1373,19 @@ bool AccessInstance::setRemoteInputEnabled(bool enabled)
     if (!m_impl || !m_impl->isConfigurable())
         return false;
     m_impl->remoteInputEnabled = enabled;
+    return true;
+}
+
+bool AccessInstance::exclusiveClientControlEnabled() const noexcept
+{
+    return m_impl && m_impl->exclusiveClientControlEnabled;
+}
+
+bool AccessInstance::setExclusiveClientControlEnabled(bool enabled)
+{
+    if (!m_impl || !m_impl->isConfigurable())
+        return false;
+    m_impl->exclusiveClientControlEnabled = enabled;
     return true;
 }
 
@@ -2006,6 +2020,14 @@ bool AccessInstance::requestRevokeClientControl(const QString &id)
         && m_impl->clientDisconnectRequests->requestControlRevocation(id);
 }
 
+bool AccessInstance::requestGrantClientControl(const QString &id)
+{
+    return m_impl && m_impl->clientDisconnectRequests && m_impl->runActive
+        && m_impl->runActive->load(std::memory_order_acquire)
+        && state() == AccessState::Running && m_impl->remoteInputEnabled
+        && m_impl->clientDisconnectRequests->requestControlGrant(id);
+}
+
 QString AccessInstance::clientControlState(const QString &id) const
 {
     if (!m_impl || !m_impl->clientDisconnectRequests || !m_impl->runActive
@@ -2349,7 +2371,7 @@ bool AccessInstance::Impl::composeAndStart(const QHostAddress &address, const de
     };
     // Create the run guard before the private transport factory receives its callback.
     runActive = std::make_shared<std::atomic<bool>>(false);
-    auto disconnectRequests = std::make_shared<detail::RfbClientDisconnectRequests>();
+    auto disconnectRequests = std::make_shared<detail::RfbClientDisconnectRequests>(exclusiveClientControlEnabled);
     effectiveSecurity.clientDisconnectRequests = disconnectRequests;
     effectiveSecurity.clientSessionObserver = [this, activity = runActive](const QString &id, bool connected) {
         const std::lock_guard<std::mutex> lock(clientSessionsMutex);
