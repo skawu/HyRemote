@@ -961,6 +961,7 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
         CHECK(access.setListenAddress(QHostAddress::LocalHost)); CHECK(access.setPort(port));
         CHECK(access.setSecurityConfigFile(descriptor));
         CHECK(access.setSecurityProfile(HyRemote::RemoteSecurityProfile::Authenticated));
+        CHECK(access.setRemoteInputEnabled(true));
         std::vector<HyRemote::RemoteAccess::ClientSessions> events;
         auto sub=access.subscribeClientSessionsChanged([&](const auto &event){
             CHECK(QThread::currentThread()==target.thread()); events.push_back(event);
@@ -987,6 +988,13 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
         CHECK(authenticatePeer(bad,port,"wrong",false));
         settle(); CHECK(access.clientSessions().revision==revision && access.connectedClientCount()==2);
         const QString toRemove = both.value(1);
+        CHECK(access.clientControlState(toRemove)==QStringLiteral("allowed"));
+        CHECK(!access.requestRevokeClientControl(QStringLiteral("not-a-session")));
+        CHECK(access.requestRevokeClientControl(toRemove));
+        CHECK(!access.requestRevokeClientControl(toRemove));
+        CHECK(waitUntil([&]{return access.clientControlState(toRemove)==QStringLiteral("revoked");}));
+        CHECK(access.clientSessions().ids==both && access.connectedClientCount()==2);
+        CHECK(access.clientControlState(first.value(0))==QStringLiteral("allowed"));
         CHECK(!access.requestDisconnectClient(QStringLiteral("not-a-session")));
         HyRemote::RemoteAccess foreign(&target);
         CHECK(!foreign.requestDisconnectClient(toRemove));
@@ -996,6 +1004,7 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
                                    && b.state()==QAbstractSocket::UnconnectedState;}));
         CHECK(access.connectedClientCount()==1 && a.state()==QAbstractSocket::ConnectedState);
         CHECK(!access.requestDisconnectClient(toRemove));
+        CHECK(access.clientControlState(toRemove)==QStringLiteral("unavailable"));
         QTcpSocket replacement; CHECK(authenticatePeer(replacement,port,pass,true));
         CHECK(waitUntil([&]{return access.clientSessions().ids.size()==2;}));
         CHECK(!access.clientSessions().ids.contains(toRemove));
@@ -1016,6 +1025,7 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
             access->setProperty("port",port);
             access->setProperty("securityConfigFile",descriptor);
             access->setProperty("securityProfile",1);
+            access->setProperty("remoteInputEnabled",true);
             access->setProperty("enabled",true);
             settle();
             if (access->property("state").toInt()!=2) {
@@ -1035,6 +1045,24 @@ void testRealAnonymousClientSessions(QQmlEngine &engine)
             CHECK(authenticatePeer(bad,port,"wrong",false)); settle();
             CHECK(access->property("clientSessionRevision").toULongLong()==revision);
             const QString toRemove = ids().value(1);
+            auto controlState = [&](const QString &id) {
+                QString result;
+                CHECK(QMetaObject::invokeMethod(access.get(), "clientControlState",
+                    Q_RETURN_ARG(QString,result), Q_ARG(QString,id)));
+                return result;
+            };
+            auto revoke = [&](const QString &id) {
+                bool result=false;
+                CHECK(QMetaObject::invokeMethod(access.get(), "requestRevokeClientControl",
+                    Q_RETURN_ARG(bool,result), Q_ARG(QString,id)));
+                return result;
+            };
+            CHECK(controlState(toRemove)==QStringLiteral("allowed"));
+            CHECK(!revoke(QStringLiteral("not-a-session")));
+            CHECK(revoke(toRemove)); CHECK(!revoke(toRemove));
+            CHECK(waitUntil([&]{return controlState(toRemove)==QStringLiteral("revoked");}));
+            CHECK(ids().size()==2 && access->property("connectedClientCount").toInt()==2);
+            CHECK(controlState(first.value(0))==QStringLiteral("allowed"));
             auto request = [&](const QString &id) {
                 bool result = false;
                 CHECK(QMetaObject::invokeMethod(access.get(), "requestDisconnectClient",

@@ -1998,6 +1998,22 @@ bool AccessInstance::requestDisconnectClient(const QString &id)
         && m_impl->clientDisconnectRequests->request(id);
 }
 
+bool AccessInstance::requestRevokeClientControl(const QString &id)
+{
+    return m_impl && m_impl->clientDisconnectRequests && m_impl->runActive
+        && m_impl->runActive->load(std::memory_order_acquire)
+        && state() == AccessState::Running
+        && m_impl->clientDisconnectRequests->requestControlRevocation(id);
+}
+
+QString AccessInstance::clientControlState(const QString &id) const
+{
+    if (!m_impl || !m_impl->clientDisconnectRequests || !m_impl->runActive
+        || !m_impl->runActive->load(std::memory_order_acquire) || state() != AccessState::Running)
+        return QStringLiteral("unavailable");
+    return m_impl->clientDisconnectRequests->controlState(id);
+}
+
 void AccessInstance::clearError()
 {
     if (!m_impl)

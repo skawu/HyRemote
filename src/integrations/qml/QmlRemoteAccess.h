@@ -163,6 +163,8 @@ public:
 
     // Same owner-thread, queued-only semantics as the C++ SDK.
     Q_INVOKABLE bool requestDisconnectClient(const QString &anonymousSessionId);
+    Q_INVOKABLE bool requestRevokeClientControl(const QString &anonymousSessionId);
+    Q_INVOKABLE QString clientControlState(const QString &anonymousSessionId) const;
 
     // Select one named Runtime scope atomically before the first start and watermark request.
     // The same accepted scope may be selected again while stopped; it is never replaced in place.

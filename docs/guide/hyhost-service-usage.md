@@ -109,6 +109,8 @@ sessions.reset();
 
 宿主可通过 `remote.requestDisconnectClient(id)` 请求结束当前匿名 RFB 会话；应由用户在本应用中明确选择并确认当前列表中的会话。返回 true 表示请求已受理（工作线程异步处理），不是已经断开；应观察该 ID 从 `clientSessions()` 或订阅集合中移除后再显示完成。无效、已受理、已退役、其他实例或监听停止的 ID 返回 false。只影响选中会话；不是封禁该用户或永久阻止重连。重连将得到新 ID。调用必须在宿主线程，不等同认证、跨模块授权或 Control-only 撤销。
 
+**只撤销控制、保留观看（develop）**：宿主确认所选当前匿名会话后调用 `remote.requestRevokeClientControl(id)`（QML 同名方法）。返回 true 仅为受理；宿主可在等待期间通过 `clientControlState(id)` 查询 `pending`，只有 `revoked` 才表示工作线程已阻止该会话新输入并提交其已有按键/按钮释放。它仍在成员列表中并可接收画面；其他会话不受影响。查询状态还包括 `allowed`（原宿主输入配置允许）、`view-only`（原配置不允许输入）、`unavailable`（无当前有效会话/断开中/停止）。只有 `allowed` 可提交；重复或旧 ID 返回 false。该 API 不增加控制权限，同一连接不可重新授予；重连产生新 ID 并遵循原宿主配置。不能撤回已提交给下游的输入，`revoked` 不代表目标应用或设备已确认释放；它不是身份认证、独占控制或完整 T1/T2 资格。
+
 **QML（develop SDK）**：在现有窗口内加入以下对象，`configPath` 是应用提供的实际路径。完成配置后再通过应用的启用操作设置 `access.enabled = true`；停止设置为 false。
 
 ```qml

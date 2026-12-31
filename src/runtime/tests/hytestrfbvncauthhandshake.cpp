@@ -16,6 +16,7 @@
 #include "transport/hyvncauth_p.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <iostream>
 #include <memory>
@@ -153,6 +154,8 @@ struct Fixture
     std::unique_ptr<hyremote::Transport> transport;
     std::unique_ptr<QTcpSocket> client;
     std::shared_ptr<EventRecorder> events = std::make_shared<EventRecorder>();
+    std::shared_ptr<HyRemote::detail::RfbClientDisconnectRequests> commands =
+        std::make_shared<HyRemote::detail::RfbClientDisconnectRequests>();
 };
 
 bool startFixture(Fixture &fixture, const QByteArray &password, bool authenticationRequired)
@@ -166,6 +169,7 @@ bool startFixture(Fixture &fixture, const QByteArray &password, bool authenticat
     security.password = password;
     security.initialFramebufferWidth = 16;
     security.initialFramebufferHeight = 16;
+    security.clientDisconnectRequests = fixture.commands;
     fixture.port = port;
     security.clientSessionObserver = [events = fixture.events](const QString &id, bool connected) {
         events->recordSession(id, connected);
@@ -269,6 +273,8 @@ void testAnonymousSessionAdmissions()
     if (joined.size()==2) {
         CHECK(!joined[0].first.isEmpty() && !joined[1].first.isEmpty());
         CHECK(joined[0].first!=joined[1].first && joined[0].second && joined[1].second);
+        CHECK(fixture.commands->controlState(joined[0].first)==QStringLiteral("view-only"));
+        CHECK(!fixture.commands->requestControlRevocation(joined[0].first));
     }
     QTcpSocket rejected;
     rejected.connectToHost(QHostAddress::LocalHost,fixture.port);
@@ -335,6 +341,20 @@ void testSingleSessionRetirement()
     security.clientSessionObserver=[&](const QString &id,bool connected){events.recordSession(id,connected);};
     security.frameUpdateWrittenObserver=[&](auto viewer,auto id,auto,auto) {
         std::lock_guard<std::mutex> lock(observations); writes.emplace_back(viewer,id);
+    };
+    std::atomic<unsigned> observedChangedFrames{0};
+    security.frameChangeObserver=[&](bool changed) {
+        if (changed) ++observedChangedFrames;
+    };
+    // Real cursor callback can queue retirement in the middle of a
+    // PointerEvent; the old path wrongly continued to publish that input.
+    std::atomic<bool> retireDuringCursor{false};
+    QString cursorRetirementId;
+    std::atomic<bool> cursorRetirementAccepted{false};
+    security.cursorProvider=[&](int,int,std::uint32_t,std::uint32_t) {
+        if (retireDuringCursor.exchange(false))
+            cursorRetirementAccepted.store(commands->request(cursorRetirementId));
+        return HyRemote::detail::RfbCursorSnapshot{};
     };
     auto transport = HyRemote::detail::createRfbTransport(QHostAddress::LocalHost,port,security);
     CHECK(transport != nullptr);
@@ -433,6 +453,66 @@ void testSingleSessionRetirement()
     b.abort();
     CHECK(wait([&]{return events.sessionEvents().size()==6
                            && inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::C,false)==1;}));
+
+    // Current real shared holders: revoke only C's control, not its view.
+    QTcpSocket c,d;
+    CHECK(join(c)); CHECK(wait([&]{return events.sessionEvents().size()==7;}));
+    CHECK(join(d)); CHECK(wait([&]{return events.sessionEvents().size()==8;}));
+    const auto active=events.sessionEvents();
+    if (active.size()!=8) { transport->stop(); return; }
+    const QString cId=active[6].first, dId=active[7].first;
+    CHECK(commands->controlState(cId)==QStringLiteral("allowed"));
+    CHECK(!commands->requestControlRevocation(initial[0].first));
+    CHECK(commands->controlState(initial[0].first)==QStringLiteral("unavailable"));
+    CHECK(send(c,full)); CHECK(readFrame(c));
+    CHECK(send(d,full)); CHECK(readFrame(d));
+    // Both hold key G and right button. Different actual pointer coordinates
+    // and a later FBU act as wire processing barriers.
+    CHECK(send(c,QByteArray::fromHex("0401000000000067050400040004")+full)); CHECK(readFrame(c));
+    CHECK(send(d,QByteArray::fromHex("0401000000000067050400050005")+full)); CHECK(readFrame(d));
+    CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::G,true)==1);
+    const auto buttonUpsBefore=inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::G,false);
+    CHECK(commands->requestControlRevocation(cId));
+    CHECK(!commands->requestControlRevocation(cId));
+    CHECK(wait([&]{return commands->controlState(cId)==QStringLiteral("revoked");}));
+    CHECK(commands->controlState(dId)==QStringLiteral("allowed"));
+    CHECK(events.sessionEvents().size()==8);
+    CHECK(c.state()==QAbstractSocket::ConnectedState && d.state()==QAbstractSocket::ConnectedState);
+    CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::G,false)==0);
+    CHECK(inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::G,false)==buttonUpsBefore);
+    std::size_t countBefore=0;
+    { std::lock_guard<std::mutex> lock(observations); countBefore=inputs.size(); }
+    const auto changedBefore=observedChangedFrames.load();
+    transport->enqueueFrame(frame(4));
+    CHECK(wait([&]{return observedChangedFrames.load()>changedBefore;}));
+    // New key/text, release, pointer move/button and wheel must ALL be ignored,
+    // but C's real framebuffer request remains processed.
+    CHECK(send(c,QByteArray::fromHex("04010000000000680400000000000067050b00080008")+full)); CHECK(readFrame(c));
+    { std::lock_guard<std::mutex> lock(observations);
+      CHECK(inputs.size()==countBefore);
+      CHECK(std::find(writes.begin(),writes.end(),std::make_pair(std::uint64_t(4),std::uint64_t(4)))!=writes.end());
+    }
+    CHECK(send(d,QByteArray::fromHex("0400000000000067050000050005")+full)); CHECK(readFrame(d));
+    CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::G,false)==1);
+    CHECK(inputCount(hyremote::InputEventKind::PointerButton,hyremote::KeyCode::G,false)==buttonUpsBefore+1);
+    CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::H,true)==0);
+    // The other peer continues to control, then real cursor callback triggers
+    // retirement *inside* pointer processing. No post-fence input is admitted.
+    CHECK(send(d,QByteArray::fromHex("04010000000000690400000000000069")+full)); CHECK(readFrame(d));
+    CHECK(inputCount(hyremote::InputEventKind::Key,hyremote::KeyCode::I,true)==1);
+    { std::lock_guard<std::mutex> lock(observations); countBefore=inputs.size(); }
+    cursorRetirementId=dId;
+    retireDuringCursor.store(true);
+    CHECK(send(d,QByteArray::fromHex("02000001ffffff11050100090009")));
+    CHECK(disconnectedWithin(d,3000));
+    CHECK(wait([&]{return events.sessionEvents().size()==9;}));
+    CHECK(cursorRetirementAccepted.load());
+    { std::lock_guard<std::mutex> lock(observations); CHECK(inputs.size()==countBefore); }
+    CHECK(commands->controlState(dId)==QStringLiteral("unavailable"));
+    CHECK(c.state()==QAbstractSocket::ConnectedState);
+    c.abort();
+    CHECK(wait([&]{return events.sessionEvents().size()==10;}));
+    CHECK(commands->controlState(cId)==QStringLiteral("unavailable"));
     transport->stop();
 }
 

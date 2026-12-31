@@ -608,6 +608,7 @@ struct ClientState
     std::uint16_t lastPointerY = 0;
     bool pointerPositionKnown = false;
     bool connectedEventSent = false;
+    bool controlRevoked = false;
     QString anonymousSessionId;
     // #158 occupancy bookkeeping. Timestamps are only read by the synchronous sweep, never retained by a
     // queued callback, so a client that disconnects in between cannot be observed through a raw pointer.
@@ -1236,6 +1237,23 @@ private:
         return client.phase == ClientPhase::Retiring;
     }
 
+    // Only the worker fences input and submits held releases. An owner
+    // request never enters the input/transport callback while holding a lock.
+    bool inputRevoked(ClientState &client)
+    {
+        if (m_stopping || retirementPending(client))
+            return true;
+        if (!client.controlRevoked && client.phase == ClientPhase::Normal
+            && m_security.clientDisconnectRequests
+            && m_security.clientDisconnectRequests->controlRevocationRequested(client.anonymousSessionId)) {
+            client.controlRevoked = true; // fence before balancing the existing held state
+            releaseHeldInput(client);
+            if (!m_stopping)
+                m_security.clientDisconnectRequests->controlRevoked(client.anonymousSessionId);
+        }
+        return client.controlRevoked;
+    }
+
     void protocolFailure(ClientState &client, const char *message)
     {
         retireClient(client, hyremote::TransportEventCode::RecoverableFailure, message);
@@ -1274,6 +1292,7 @@ private:
             ClientState &client = *entry.second;
             if (retirementPending(client) || client.phase != ClientPhase::Normal || client.expiryScheduled)
                 continue;
+            (void)inputRevoked(client);
             if (client.partialMessagePending
                 && elapsedMs(client.partialMessageSince) >= kPartialMessageDeadlineMs) {
                 client.expiryScheduled = true;
@@ -1709,7 +1728,7 @@ private:
                 const bool pressed = byteAt(client.input, 1) != 0;
                 const std::uint32_t keysym = readU32(client.input, 4);
                 consumeClientMessage(client, 8);
-                if (!deliverKey(client, keysym, pressed))
+                if (!inputRevoked(client) && !deliverKey(client, keysym, pressed))
                     return;
                 continue;
             }
@@ -1721,7 +1740,8 @@ private:
                 const std::uint16_t x = readU16(client.input, 2);
                 const std::uint16_t y = readU16(client.input, 4);
                 consumeClientMessage(client, 6);
-                deliverPointer(client, mask, x, y);
+                if (!inputRevoked(client))
+                    deliverPointer(client, mask, x, y);
                 continue;
             }
 
@@ -1778,7 +1798,7 @@ private:
         const auto anonymousSessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (m_security.clientDisconnectRequests) {
             bool registered = false;
-            try { registered = m_security.clientDisconnectRequests->admit(anonymousSessionId); }
+            try { registered = m_security.clientDisconnectRequests->admit(anonymousSessionId, m_security.remoteInputEnabled); }
             catch (...) { /* Admission without a controllable ID is not allowed. */ }
             if (!registered) {
                 protocolFailure(client, "RFB client admission registry unavailable");
@@ -2083,11 +2103,28 @@ private:
         if (!hyremote::isValidInputViewport(viewport))
             return;
 
+        const auto previousViewport = client.lastPointerViewport;
+        const auto previousX = client.lastPointerX;
+        const auto previousY = client.lastPointerY;
+        const auto previousKnown = client.pointerPositionKnown;
         client.lastPointerViewport = viewport;
         client.lastPointerX = x;
         client.lastPointerY = y;
         client.pointerPositionKnown = true;
         refreshCursor(client);
+        // refreshCursor can observe a queued disconnect or fail a wire write.
+        // Restore the last authorized pointer before any held release.
+        if (m_stopping || client.phase == ClientPhase::Retiring
+            || (m_security.clientDisconnectRequests
+                && (m_security.clientDisconnectRequests->requested(client.anonymousSessionId)
+                    || m_security.clientDisconnectRequests->controlRevocationRequested(client.anonymousSessionId)))) {
+            client.lastPointerViewport = previousViewport;
+            client.lastPointerX = previousX;
+            client.lastPointerY = previousY;
+            client.pointerPositionKnown = previousKnown;
+            if (inputRevoked(client))
+                return;
+        }
         const hyremote::InputModifiers modifiers = aggregateModifiers();
 
         hyremote::InputEvent move;
