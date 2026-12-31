@@ -74,25 +74,62 @@ using RfbUpdateWrittenObserver = std::function<void(
 class RfbClientDisconnectRequests
 {
 public:
-    bool admit(const QString &id)
+    enum class ControlState { ViewOnly, Allowed, Pending, Revoked };
+    bool admit(const QString &id, bool controlEnabled)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        return m_clients.emplace(id, false).second;
+        return m_clients.emplace(id, Entry{false, controlEnabled ? ControlState::Allowed : ControlState::ViewOnly}).second;
     }
     bool request(const QString &id)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto it = m_clients.find(id);
-        if (it == m_clients.end() || it->second)
+        if (it == m_clients.end() || it->second.disconnect)
             return false;
-        it->second = true;
+        it->second.disconnect = true;
         return true;
     }
     bool requested(const QString &id)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto it = m_clients.find(id);
-        return it != m_clients.end() && it->second;
+        return it != m_clients.end() && it->second.disconnect;
+    }
+    bool requestControlRevocation(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        if (it == m_clients.end() || it->second.disconnect || it->second.control != ControlState::Allowed)
+            return false;
+        it->second.control = ControlState::Pending;
+        return true;
+    }
+    bool controlRevocationRequested(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        return it != m_clients.end() && it->second.control == ControlState::Pending;
+    }
+    void controlRevoked(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        if (it != m_clients.end() && it->second.control == ControlState::Pending)
+            it->second.control = ControlState::Revoked;
+    }
+    QString controlState(const QString &id)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const auto it = m_clients.find(id);
+        if (it == m_clients.end() || it->second.disconnect)
+            return QStringLiteral("unavailable");
+        switch (it->second.control) {
+        case ControlState::ViewOnly: return QStringLiteral("view-only");
+        case ControlState::Allowed: return QStringLiteral("allowed");
+        case ControlState::Pending: return QStringLiteral("pending");
+        case ControlState::Revoked: return QStringLiteral("revoked");
+        }
+        return QStringLiteral("unavailable");
     }
     void retire(const QString &id)
     {
@@ -106,7 +143,8 @@ public:
     }
 private:
     std::mutex m_mutex;
-    std::map<QString, bool> m_clients;
+    struct Entry { bool disconnect; ControlState control; };
+    std::map<QString, Entry> m_clients;
 };
 
 struct RfbSecurityConfig

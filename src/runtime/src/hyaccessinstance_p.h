@@ -114,6 +114,8 @@ public:
     AccessState state() const;
     std::size_t connectedClientCount() const noexcept;
     bool requestDisconnectClient(const QString &anonymousSessionId);
+    bool requestRevokeClientControl(const QString &anonymousSessionId);
+    QString clientControlState(const QString &anonymousSessionId) const;
     std::optional<Error> lastError() const;
     void clearError();
 

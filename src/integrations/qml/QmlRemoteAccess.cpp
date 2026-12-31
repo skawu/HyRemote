@@ -593,6 +593,19 @@ bool QmlRemoteAccess::requestDisconnectClient(const QString &anonymousSessionId)
         && m_access->requestDisconnectClient(anonymousSessionId);
 }
 
+bool QmlRemoteAccess::requestRevokeClientControl(const QString &anonymousSessionId)
+{
+    return m_access && QThread::currentThread() == thread()
+        && m_access->requestRevokeClientControl(anonymousSessionId);
+}
+
+QString QmlRemoteAccess::clientControlState(const QString &anonymousSessionId) const
+{
+    if (!m_access || QThread::currentThread() != thread())
+        return QStringLiteral("unavailable");
+    return m_access->clientControlState(anonymousSessionId);
+}
+
 void QmlRemoteAccess::clearError()
 {
     if (m_access)

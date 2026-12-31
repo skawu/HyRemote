@@ -238,6 +238,14 @@ public:
     // removal from clientSessions(). No permanent ban or identity lookup.
     // An unknown, stale, already requested or unavailable ID returns false.
     bool requestDisconnectClient(const QString &anonymousSessionId);
+    // Owner thread only: request a one-way input fence on the current RFB
+    // admission, without disconnecting or stopping its framebuffer updates.
+    // true means queued; check clientControlState() for actual worker state.
+    // States: unavailable, view-only, allowed, pending, revoked.
+    // revoked confirms the worker fence and release submission, not target
+    // input application/ACK; previously submitted input cannot be withdrawn.
+    bool requestRevokeClientControl(const QString &anonymousSessionId);
+    QString clientControlState(const QString &anonymousSessionId) const;
     RemoteAccessStatusSubscription subscribeClientSessionsChanged(
         std::function<void(const ClientSessions &)> callback);
 

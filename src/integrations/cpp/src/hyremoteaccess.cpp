@@ -609,6 +609,19 @@ bool RemoteAccess::requestDisconnectClient(const QString &anonymousSessionId)
         && m_impl->access.requestDisconnectClient(anonymousSessionId);
 }
 
+bool RemoteAccess::requestRevokeClientControl(const QString &anonymousSessionId)
+{
+    return m_impl && QThread::currentThread() == m_impl->ownerThread
+        && m_impl->access.requestRevokeClientControl(anonymousSessionId);
+}
+
+QString RemoteAccess::clientControlState(const QString &anonymousSessionId) const
+{
+    if (!m_impl || QThread::currentThread() != m_impl->ownerThread)
+        return QStringLiteral("unavailable");
+    return m_impl->access.clientControlState(anonymousSessionId);
+}
+
 RemoteAccessStatusSubscription RemoteAccess::subscribeClientSessionsChanged(
     std::function<void(const ClientSessions &)> callback)
 {
